@@ -4,10 +4,17 @@ package io.github.kotlinmania.jiff.civil.weekday
 import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.shared.util.itime.IWeekday
 import io.github.kotlinmania.jiff.util.rangeint.RInto
-import io.github.kotlinmania.jiff.util.t.C
 import io.github.kotlinmania.jiff.util.t.NoUnits
 import io.github.kotlinmania.jiff.util.t.WeekdayOne
 import io.github.kotlinmania.jiff.util.t.WeekdayZero
+import io.github.kotlinmania.jiff.util.t.c
+import io.github.kotlinmania.rustlang.core.array.iter.IntoIter
+import io.github.kotlinmania.rustlang.core.iter.adapters.cycle.Cycle
+import io.github.kotlinmania.rustlang.core.mem.PrimitiveLayouts
+import io.github.kotlinmania.rustlang.core.mem.TransparentTypeLayout
+import io.github.kotlinmania.rustlang.core.mem.TypeLayout
+import io.github.kotlinmania.rustlang.core.num.wrappingAdd
+import io.github.kotlinmania.rustlang.core.num.wrappingSub
 import io.github.kotlinmania.rustlang.core.ops.arith.Add
 import io.github.kotlinmania.rustlang.core.ops.arith.AddAssign
 import io.github.kotlinmania.rustlang.core.ops.arith.Sub
@@ -304,8 +311,8 @@ public sealed class Weekday(
     public open fun wrappingAdd(days: Long): Weekday {
         val start = NoUnits.rfrom(this.toMondayZeroOffsetRanged())
         // OK because all i64 values fit in a NoUnits.
-        val rhs = NoUnits.new(days).unwrap()
-        val end = start.wrappingAdd(rhs) % C(7)
+        val rhs = NoUnits.new(days)!!
+        val end = start.wrappingAdd(rhs) % c(7L)
         return Weekday.fromMondayZeroOffsetRanged(end)
     }
 
@@ -370,7 +377,7 @@ public sealed class Weekday(
      */
     public open fun cycleForward(): WeekdaysForward {
         val nexts = listOf(this, this.wrappingAdd(1), this.wrappingAdd(2), this.wrappingAdd(3), this.wrappingAdd(4), this.wrappingAdd(5), this.wrappingAdd(6))
-        return WeekdaysForward(it = ArrayDeque((nexts).toList()).cycle())
+        return WeekdaysForward(it = ArrayDeque(nexts).cycle())
     }
 
     /**
@@ -395,20 +402,20 @@ public sealed class Weekday(
      */
     public open fun cycleReverse(): WeekdaysReverse {
         val nexts = listOf(this, this.wrappingSub(1), this.wrappingSub(2), this.wrappingSub(3), this.wrappingSub(4), this.wrappingSub(5), this.wrappingSub(6))
-        return WeekdaysReverse(it = ArrayDeque((nexts).toList()).cycle())
+        return WeekdaysReverse(it = ArrayDeque(nexts).cycle())
     }
 
-    public open fun toMondayZeroOffsetRanged(): WeekdayZero = (this.toMondayOneOffsetRanged() - C(1)).rinto()
+    public open fun toMondayZeroOffsetRanged(): WeekdayZero = (this.toMondayOneOffsetRanged() - c(1L)).rinto()
 
     public open fun toMondayOneOffsetRanged(): WeekdayOne = WeekdayOne.newUnchecked(this.toByte())
 
-    public open fun toSundayZeroOffsetRanged(): WeekdayZero = (this.toMondayZeroOffsetRanged() + C(1)) % C(7)
+    public open fun toSundayZeroOffsetRanged(): WeekdayZero = (this.toMondayZeroOffsetRanged() + c(1L)) % c(7L)
 
-    public open fun toSundayOneOffsetRanged(): WeekdayOne = (this.toSundayZeroOffsetRanged() + C(1)).rinto()
+    public open fun toSundayOneOffsetRanged(): WeekdayOne = (this.toSundayZeroOffsetRanged() + c(1L)).rinto()
 
     public open fun toIweekday(): IWeekday = IWeekday.fromMondayOneOffset(this.toMondayOneOffset())
 
-    public open fun sinceRanged(other: Weekday): WeekdayZero = (this.toMondayZeroOffsetRanged() - other.toMondayZeroOffsetRanged()) % C(7)
+    public open fun sinceRanged(other: Weekday): WeekdayZero = (this.toMondayZeroOffsetRanged() - other.toMondayZeroOffsetRanged()) % c(7L)
 
     public open fun untilRanged(other: Weekday): WeekdayZero = other.sinceRanged(this)
 
@@ -420,22 +427,22 @@ public sealed class Weekday(
 
     public override fun add(rhs: Long): Weekday = this.wrappingAdd(rhs)
 
-    public open fun addAssign(rhs: Byte) {
+    public override fun addAssign(rhs: Byte) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
 
-    public open fun addAssign(rhs: Short) {
+    public override fun addAssign(rhs: Short) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
 
-    public open fun addAssign(rhs: Int) {
+    public override fun addAssign(rhs: Int) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
 
-    public open fun addAssign(rhs: Long) {
+    public override fun addAssign(rhs: Long) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -451,27 +458,57 @@ public sealed class Weekday(
 
     public override fun sub(rhs: Long): Weekday = this.wrappingSub(rhs)
 
-    public open fun subAssign(rhs: Byte) {
+    public override fun subAssign(rhs: Byte) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
 
-    public open fun subAssign(rhs: Short) {
+    public override fun subAssign(rhs: Short) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
 
-    public open fun subAssign(rhs: Int) {
+    public override fun subAssign(rhs: Int) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
 
-    public open fun subAssign(rhs: Long) {
+    public override fun subAssign(rhs: Long) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
+
+    public override operator fun plus(rhs: Byte): Weekday = this.add(rhs)
+
+    public override operator fun plus(rhs: Short): Weekday = this.add(rhs)
+
+    public override operator fun plus(rhs: Int): Weekday = this.add(rhs)
+
+    public override operator fun plus(rhs: Long): Weekday = this.add(rhs)
+
+    public override operator fun minus(rhs: Byte): Weekday = this.sub(rhs)
+
+    public override operator fun minus(rhs: Short): Weekday = this.sub(rhs)
+
+    public override operator fun minus(rhs: Int): Weekday = this.sub(rhs)
+
+    public override operator fun minus(rhs: Long): Weekday = this.sub(rhs)
 
     public companion object {
+        public fun typeLayout(): TypeLayout<Weekday> =
+            TransparentTypeLayout<Weekday, UByte>(PrimitiveLayouts.U8, { discriminant ->
+                when (discriminant) {
+                    Weekday.Monday.value -> Weekday.Monday
+                    Weekday.Tuesday.value -> Weekday.Tuesday
+                    Weekday.Wednesday.value -> Weekday.Wednesday
+                    Weekday.Thursday.value -> Weekday.Thursday
+                    Weekday.Friday.value -> Weekday.Friday
+                    Weekday.Saturday.value -> Weekday.Saturday
+                    Weekday.Sunday.value -> Weekday.Sunday
+                    else -> throw IllegalArgumentException("Invalid Weekday discriminant: " + discriminant)
+                }
+            }, { it.value })
+
         /**
          * Convert an offset to a structured `Weekday`.
          *
@@ -486,16 +523,18 @@ public sealed class Weekday(
          * # Example
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.civil.Weekday
          *
-         * val weekday = Weekday.fromMondayZeroOffset(3).getOrElse { return Result.failure(it) }
+         * val weekday = when (val tryResult = Weekday.fromMondayZeroOffset(3)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(weekday == Weekday.Thursday)
          * check(Weekday.fromMondayZeroOffset(7).isErr())
          * check(Weekday.fromMondayZeroOffset(-1).isErr())
+         * return Result.Ok(Unit)
          * ```
          */
         public fun fromMondayZeroOffset(offset: Byte): Result<Weekday, Error> {
-            val offset1 = when (val tryResult = WeekdayZero.tryNew("weekday", offset)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Weekday, Error>(tryResult.errValue()) }
+            val offset1 = when (val tryResult = WeekdayZero.tryNew("weekday", offset)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Weekday, Error>(tryResult.errValue()) }
             return Result.Ok<Weekday, Error>(Weekday.fromMondayZeroOffsetRanged(offset1))
         }
 
@@ -513,16 +552,18 @@ public sealed class Weekday(
          * # Example
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.civil.Weekday
          *
-         * val weekday = Weekday.fromMondayOneOffset(4).getOrElse { return Result.failure(it) }
+         * val weekday = when (val tryResult = Weekday.fromMondayOneOffset(4)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(weekday == Weekday.Thursday)
          * check(Weekday.fromMondayOneOffset(8).isErr())
          * check(Weekday.fromMondayOneOffset(0).isErr())
+         * return Result.Ok(Unit)
          * ```
          */
         public fun fromMondayOneOffset(offset: Byte): Result<Weekday, Error> {
-            val offset1 = when (val tryResult = WeekdayOne.tryNew("weekday", offset)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Weekday, Error>(tryResult.errValue()) }
+            val offset1 = when (val tryResult = WeekdayOne.tryNew("weekday", offset)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Weekday, Error>(tryResult.errValue()) }
             return Result.Ok<Weekday, Error>(Weekday.fromMondayOneOffsetRanged(offset1))
         }
 
@@ -540,16 +581,18 @@ public sealed class Weekday(
          * # Example
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.civil.Weekday
          *
-         * val weekday = Weekday.fromSundayZeroOffset(4).getOrElse { return Result.failure(it) }
+         * val weekday = when (val tryResult = Weekday.fromSundayZeroOffset(4)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(weekday == Weekday.Thursday)
          * check(Weekday.fromSundayZeroOffset(7).isErr())
          * check(Weekday.fromSundayZeroOffset(-1).isErr())
+         * return Result.Ok(Unit)
          * ```
          */
         public fun fromSundayZeroOffset(offset: Byte): Result<Weekday, Error> {
-            val offset1 = when (val tryResult = WeekdayZero.tryNew("weekday", offset)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Weekday, Error>(tryResult.errValue()) }
+            val offset1 = when (val tryResult = WeekdayZero.tryNew("weekday", offset)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Weekday, Error>(tryResult.errValue()) }
             return Result.Ok<Weekday, Error>(Weekday.fromSundayZeroOffsetRanged(offset1))
         }
 
@@ -567,16 +610,18 @@ public sealed class Weekday(
          * # Example
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.civil.Weekday
          *
-         * val weekday = Weekday.fromSundayOneOffset(5).getOrElse { return Result.failure(it) }
+         * val weekday = when (val tryResult = Weekday.fromSundayOneOffset(5)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(weekday == Weekday.Thursday)
          * check(Weekday.fromSundayOneOffset(8).isErr())
          * check(Weekday.fromSundayOneOffset(0).isErr())
+         * return Result.Ok(Unit)
          * ```
          */
         public fun fromSundayOneOffset(offset: Byte): Result<Weekday, Error> {
-            val offset1 = when (val tryResult = WeekdayOne.tryNew("weekday", offset)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Weekday, Error>(tryResult.errValue()) }
+            val offset1 = when (val tryResult = WeekdayOne.tryNew("weekday", offset)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Weekday, Error>(tryResult.errValue()) }
             return Result.Ok<Weekday, Error>(Weekday.fromSundayOneOffsetRanged(offset1))
         }
 
@@ -593,17 +638,17 @@ public sealed class Weekday(
             }
 
         public fun fromMondayOneOffsetRanged(offset: RInto<WeekdayOne>): Weekday {
-            val offsetZero = offset.rinto() - C(1)
+            val offsetZero = offset.rinto() - c(1L)
             return Weekday.fromMondayZeroOffsetRanged(offsetZero)
         }
 
         public fun fromSundayZeroOffsetRanged(offset: RInto<WeekdayZero>): Weekday {
-            val offsetSunday = (offset.rinto() - C(1)) % C(7)
+            val offsetSunday = (offset.rinto() - c(1L)) % c(7L)
             return Weekday.fromMondayZeroOffsetRanged(offsetSunday)
         }
 
         public fun fromSundayOneOffsetRanged(offset: RInto<WeekdayOne>): Weekday {
-            val offsetZero = offset.rinto() - C(1)
+            val offsetZero = offset.rinto() - c(1L)
             return Weekday.fromSundayZeroOffsetRanged(offsetZero)
         }
 

@@ -1,7 +1,9 @@
 // port-lint: source shared/util/utf8.rs
 package io.github.kotlinmania.jiff.shared.util.utf8
 
+import io.github.kotlinmania.jiff.shared.util.error.err
 import io.github.kotlinmania.rustlang.core.result.Result
+import io.github.kotlinmania.rustlang.core.str.fromUtf8
 
 /**
  * Decodes the next UTF-8 encoded codepoint from the given byte slice.
@@ -43,29 +45,26 @@ public fun decode(bytes: List<UByte>): Result<Char, UByte>? {
     if (bytes.isEmpty()) {
         return null
     }
-    val len2 =
+    val len1 =
         run {
             val matchVal = utf8Len(bytes[0])
             when {
-                matchVal == null -> { return Result.Err(bytes[0]) }
-                matchVal != null && matchVal > bytes.size -> {
-                    val len = matchVal
-                    return Result.Err(bytes[0])
-                }
-                matchVal != null && matchVal == 1 -> { return Result.Ok(Char.from(bytes[0])) }
+                matchVal == null -> { return err(bytes[0]) }
+                matchVal != null && matchVal > bytes.size -> { return err(bytes[0]) }
+                matchVal != null && matchVal == 1 -> { return Result.Ok(bytes[0].toInt().toChar()) }
                 else -> {
-                    val len1 = matchVal
-                    len1
+                    val len = matchVal
+                    len
                 }
             }
         }
     return run {
-        val matchVal1 = String.fromUtf8(((bytes).subList(0, len2)))
-        when (matchVal1) { is Result.Ok<*, *> -> {
+        val matchVal1 = fromUtf8(((bytes).subList(0, len1)))
+        when (matchVal1) { is Result.Ok -> {
             val s = matchVal1.okValue()
             Result.Ok(s.chars().next()!!)
-        }; is Result.Err<*, *> -> {
-            Result.Err(bytes[0])
+        }; is Result.Err -> {
+            err(bytes[0])
         } }
     }
 }

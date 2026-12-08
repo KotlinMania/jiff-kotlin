@@ -9,6 +9,7 @@ import io.github.kotlinmania.jiff.shared.PosixRule
 import io.github.kotlinmania.jiff.shared.PosixTime
 import io.github.kotlinmania.jiff.shared.PosixTimeZone
 import io.github.kotlinmania.jiff.shared.util.arraystr.Abbreviation
+import io.github.kotlinmania.jiff.shared.util.arraystr.ArrayStr
 import io.github.kotlinmania.jiff.shared.util.error.Error
 import io.github.kotlinmania.jiff.shared.util.error.err
 import io.github.kotlinmania.jiff.shared.util.escape.Byte
@@ -27,6 +28,7 @@ import io.github.kotlinmania.rustlang.core.char.methods.isAsciiAlphanumeric
 import io.github.kotlinmania.rustlang.core.char.methods.isAsciiDigit
 import io.github.kotlinmania.rustlang.core.convert.num.from
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
+import io.github.kotlinmania.rustlang.core.fmt.fmt
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.num.checkedMul
 import io.github.kotlinmania.rustlang.core.num.checkedSub
@@ -35,32 +37,8 @@ import io.github.kotlinmania.rustlang.core.num.remEuclid
 import io.github.kotlinmania.rustlang.core.num.saturatingNeg
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.slice.len
+import io.github.kotlinmania.rustlang.core.str.fromUtf8
 import io.github.kotlinmania.rustlang.core.str.len
-
-/**
- * Parse a POSIX `TZ` environment variable, assuming it's a rule and not
- * an implementation defined value, from the given bytes.
- */
-public fun PosixTimeZone.Companion.parse(bytes: List<UByte>): Result<PosixTimeZone<Abbreviation>, Error> {
-    // We enable the IANA v3+ extensions here. (Namely, that the time
-    // specification hour value has the range `- 167 ..= 167` instead of
-    // `0 ..= 24`.) Requiring strict POSIX rules doesn't seem necessary
-    // since the extension is a strict superset. Plus, GNU tooling
-    // seems to accept the extension.
-    val parser = Parser.new(bytes).copy(ianav3plus = true)
-    return parser.parse()
-}
-
-// only-jiff-start
-
-/**
- * Like parse, but parses a prefix of the input given and returns whatever
- * is remaining.
- */
-public fun PosixTimeZone.Companion.parsePrefix(bytes: List<UByte>): Result<Pair<PosixTimeZone<Abbreviation>, List<UByte>>, Error> {
-    val parser = Parser.new(bytes).copy(ianav3plus = true)
-    return parser.parsePrefix()
-}
 
 /**
  * Returns the appropriate time zone offset to use for the given
@@ -71,7 +49,7 @@ public fun PosixTimeZone.Companion.parsePrefix(bytes: List<UByte>): Result<Pair<
  * But that API may be more expensive to use, so only use it if you need
  * the additional data.
  */
-public fun PosixTimeZone<Abbrev>.toOffset(timestamp: ITimestamp): IOffset {
+public fun PosixTimeZone<String>.toOffset(timestamp: ITimestamp): IOffset {
     val stdOffset = this.stdOffset.toIoffset()
     if (this.dst == null) {
         return stdOffset
@@ -88,15 +66,15 @@ public fun PosixTimeZone<Abbrev>.toOffset(timestamp: ITimestamp): IOffset {
  * to be "DST" or not, along with the time zone abbreviation (e.g., EST
  * for standard time in New York, and EDT for DST in New York).
  */
-public fun PosixTimeZone<Abbrev>.toOffsetInfo(timestamp: ITimestamp): Triple<IOffset, String, Boolean> {
+public fun PosixTimeZone<String>.toOffsetInfo(timestamp: ITimestamp): Triple<IOffset, String, Boolean> {
     val stdOffset = this.stdOffset.toIoffset()
     if (this.dst == null) {
-        return Triple(stdOffset, this.stdAbbrev.asRef(), false)
+        return Triple(stdOffset, this.stdAbbrev, false)
     }
     val dt = timestamp.toDatetime(IOffset.UTC)
     return (this.dstInfoUtc(dt.date.year).filter({ dstInfo -> dstInfo.inDst(dt) })?.let({ dstInfo ->
-        Triple(dstInfo.offset().toIoffset(), dstInfo.dst.abbrev.asRef(), true)
-    }) ?: Triple(stdOffset, this.stdAbbrev.asRef(), false))
+        Triple(dstInfo.offset().toIoffset(), dstInfo.dst.abbrev, true)
+    }) ?: Triple(stdOffset, this.stdAbbrev, false))
 }
 
 /**
@@ -112,7 +90,7 @@ public fun PosixTimeZone<Abbrev>.toOffsetInfo(timestamp: ITimestamp): Triple<IOf
  * repeated) or as a "gap" (when a particular wall clock time is skipped
  * entirely).
  */
-public fun PosixTimeZone<Abbrev>.toAmbiguousKind(dt: IDateTime): IAmbiguousOffset {
+public fun PosixTimeZone<String>.toAmbiguousKind(dt: IDateTime): IAmbiguousOffset {
     val year = dt.date.year
     val stdOffset = this.stdOffset.toIoffset()
     val dstInfo = this.dstInfoWall(year) ?: return IAmbiguousOffset.Unambiguous(offset = stdOffset)
@@ -180,7 +158,7 @@ public fun PosixTimeZone<Abbrev>.toAmbiguousKind(dt: IDateTime): IAmbiguousOffse
  * Returns the timestamp of the most recent time zone transition prior
  * to the timestamp given. If one doesn't exist, `None` is returned.
  */
-public fun PosixTimeZone<Abbrev>.previousTransition(timestamp: ITimestamp): List<Any?>? {
+public fun PosixTimeZone<String>.previousTransition(timestamp: ITimestamp): List<Any?>? {
     val dt = timestamp.toDatetime(IOffset.UTC)
     val dstInfo = (this.dstInfoUtc(dt.date.year) ?: return null)
     val (earlier, later) = dstInfo.ordered()
@@ -199,9 +177,9 @@ public fun PosixTimeZone<Abbrev>.previousTransition(timestamp: ITimestamp): List
     val dt1 = timestamp1.toDatetime(IOffset.UTC)
     val (offset, abbrev, dst) =
         if (dstInfo2.inDst(dt1)) {
-            Triple(dstInfo2.offset(), dstInfo2.dst.abbrev.asRef(), true)
+            Triple(dstInfo2.offset(), dstInfo2.dst.abbrev, true)
         } else {
-            Triple(this.stdOffset, this.stdAbbrev.asRef(), false)
+            Triple(this.stdOffset, this.stdAbbrev, false)
         }
     return listOf(timestamp1, offset.toIoffset(), abbrev, dst)
 }
@@ -210,7 +188,7 @@ public fun PosixTimeZone<Abbrev>.previousTransition(timestamp: ITimestamp): List
  * Returns the timestamp of the soonest time zone transition after the
  * timestamp given. If one doesn't exist, `None` is returned.
  */
-public fun PosixTimeZone<Abbrev>.nextTransition(timestamp: ITimestamp): List<Any?>? {
+public fun PosixTimeZone<String>.nextTransition(timestamp: ITimestamp): List<Any?>? {
     val dt = timestamp.toDatetime(IOffset.UTC)
     val dstInfo = (this.dstInfoUtc(dt.date.year) ?: return null)
     val (earlier, later) = dstInfo.ordered()
@@ -229,9 +207,9 @@ public fun PosixTimeZone<Abbrev>.nextTransition(timestamp: ITimestamp): List<Any
     val dt1 = timestamp1.toDatetime(IOffset.UTC)
     val (offset, abbrev, dst) =
         if (dstInfo2.inDst(dt1)) {
-            Triple(dstInfo2.offset(), dstInfo2.dst.abbrev.asRef(), true)
+            Triple(dstInfo2.offset(), dstInfo2.dst.abbrev, true)
         } else {
-            Triple(this.stdOffset, this.stdAbbrev.asRef(), false)
+            Triple(this.stdOffset, this.stdAbbrev, false)
         }
     return listOf(timestamp1, offset.toIoffset(), abbrev, dst)
 }
@@ -242,8 +220,8 @@ public fun PosixTimeZone<Abbrev>.nextTransition(timestamp: ITimestamp): List<Any
  * The civil datetimes returned are in UTC. This is useful for determining
  * whether a timestamp is in DST or not.
  */
-public fun PosixTimeZone<Abbrev>.dstInfoUtc(year: Short): DstInfo? {
-    val dst = (this.dst.asRef() ?: return null)
+public fun PosixTimeZone<String>.dstInfoUtc(year: Short): DstInfo? {
+    val dst = (this.dst ?: return null)
     // DST time starts with respect to standard time, so offset it by the
     // standard offset.
     val start = dst.rule.start.toDatetime(year, this.stdOffset.toIoffset())
@@ -260,8 +238,8 @@ public fun PosixTimeZone<Abbrev>.dstInfoUtc(year: Short): DstInfo? {
  * represent the transitions as they are seen from humans reading a clock
  * within the geographic location of that time zone.
  */
-public fun PosixTimeZone<Abbrev>.dstInfoWall(year: Short): DstInfo? {
-    val dst = (this.dst.asRef() ?: return null)
+public fun PosixTimeZone<String>.dstInfoWall(year: Short): DstInfo? {
+    val dst = (this.dst ?: return null)
     // POSIX time zones express their DST transitions in terms of wall
     // clock time. Since this method specifically is returning wall
     // clock times, we don't want to offset our datetimes at all.
@@ -270,19 +248,20 @@ public fun PosixTimeZone<Abbrev>.dstInfoWall(year: Short): DstInfo? {
     return DstInfo(dst = dst, start = start, end = end)
 }
 
-public fun PosixTimeZone<Abbrev>.fmt(f: StringBuilder) {
-    f.append("${AbbreviationDisplay(this.stdAbbrev.asRef())}${this.stdOffset}")
+public fun PosixTimeZone<String>.fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
+    f.append("${AbbreviationDisplay(this.stdAbbrev)}${this.stdOffset}")
     when (val matchVal = this.dst) {
         null -> {}
         else -> {
             val dst = matchVal
-            dst.display(this.stdOffset, f)
+            when (val tryResult = dst.display(this.stdOffset, f)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(tryResult.errValue()) }
         }
     }
+    return Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit)
 }
 
-public fun PosixDst<Abbrev>.display(stdOffset: PosixOffset, f: StringBuilder) {
-    f.append("${AbbreviationDisplay(this.abbrev.asRef())}")
+public fun PosixDst<String>.display(stdOffset: PosixOffset, f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
+    f.append("${AbbreviationDisplay(this.abbrev)}")
     // The overwhelming common case is that DST is exactly one hour ahead
     // of standard time. So common that this is the default. So don't write
     // the offset if we don't need to.
@@ -291,11 +270,10 @@ public fun PosixDst<Abbrev>.display(stdOffset: PosixOffset, f: StringBuilder) {
         f.append("${this.offset}")
     }
     f.append(",${this.rule}")
+    return Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit)
 }
 
-public fun PosixRule.fmt(f: StringBuilder) {
-    f.append("${this.start},${this.end}")
-}
+public fun PosixRule.fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append("${this.start},${this.end}"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
 /**
  * Turns this POSIX datetime spec into a civil datetime in the year given
@@ -337,13 +315,14 @@ public fun PosixDayTime.toDatetime(year: Short, offset: IOffset): IDateTime {
     }
 }
 
-public fun PosixDayTime.fmt(f: StringBuilder) {
+public fun PosixDayTime.fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
     f.append("${this.date}")
     // This is the default time, so don't write it if we
     // don't need to.
     if (this.time != PosixTime.DEFAULT) {
         f.append("/${this.time}")
     }
+    return Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit)
 }
 
 /**
@@ -357,14 +336,14 @@ public fun PosixDayTime.fmt(f: StringBuilder) {
 public fun PosixDay.toDate(year: Short): IDate? =
     when (this) {
         is PosixDay.JulianOne -> {
-            val (day) = this as PosixDay.JulianOne
+            val (day) = this
             // Parsing validates that our day is 1-365 which will always
             // succeed for all possible year values. That is, every valid
             // year has a December 31.
             IDate.fromDayOfYearNoLeap(year, day).expect("Julian `J day` should be in bounds")
         }
         is PosixDay.JulianZero -> {
-            val (day1) = this as PosixDay.JulianZero
+            val (day1) = this
             // OK because our value for `day` is validated to be `0 ..= 365`,
             // and since it is an `Short`, it is always valid to add 1.
             //
@@ -374,12 +353,12 @@ public fun PosixDay.toDate(year: Short): IDate? =
             // caller to make a decision for how to deal with it. Why does
             // POSIX go out of its way to specifically not specify behavior
             // in error cases?
-            IDate.fromDayOfYear(year, (day1 + 1).toShort()).ok()
+            IDate.fromDayOfYear(year, (day1 + 1.toShort()).toShort()).ok()
         }
         is PosixDay.WeekdayOfMonth -> {
-            val month = (this as PosixDay.WeekdayOfMonth).month
-            val week = (this as PosixDay.WeekdayOfMonth).week
-            val weekday = (this as PosixDay.WeekdayOfMonth).weekday
+            val month = this.month
+            val week = this.week
+            val weekday = this.weekday
             val weekday1 = IWeekday.fromSundayZeroOffset(weekday)
             val first = IDate(year = year, month = month, day = 1)
             val week1 =
@@ -407,49 +386,49 @@ public fun PosixDay.toDate(year: Short): IDate? =
         }
     }
 
-public fun PosixDay.fmt(f: StringBuilder) {
+public fun PosixDay.fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
     when (this) {
         is PosixDay.JulianOne -> {
-            val (n) = this as PosixDay.JulianOne
-            f.append("J$n")
+            val (n) = this
+            run { f.append("J$n"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
         }
         is PosixDay.JulianZero -> {
-            val (n1) = this as PosixDay.JulianZero
-            f.append("$n")
+            val (n1) = this
+            run { f.append("$n1"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
         }
         is PosixDay.WeekdayOfMonth -> {
-            val month = (this as PosixDay.WeekdayOfMonth).month
-            val week = (this as PosixDay.WeekdayOfMonth).week
-            val weekday = (this as PosixDay.WeekdayOfMonth).weekday
-            f.append("M$month.$week.$weekday")
+            val month = this.month
+            val week = this.week
+            val weekday = this.weekday
+            run { f.append("M$month.$week.$weekday"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
         }
     }
-}
 
 public val DEFAULT: PosixTime = PosixTime(second = 2 * 60 * 60)
 
-public fun PosixTime.fmt(f: StringBuilder) {
+public fun PosixTime.fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
     if (this.second.isNegative()) {
         f.append("-")
         // The default is positive, so when
         // positive, we write nothing.
     }
     val second = this.second.unsignedAbs()
-    val h = second / 3600
-    val m = (second / 60) % 60
-    val s = second % 60
+    val h = second / 3600u
+    val m = (second / 60u) % 60u
+    val s = second % 60u
     f.append("$h")
-    if (m != 0 || s != 0) {
+    if (m != 0u || s != 0u) {
         f.append(":$m")
-        if (s != 0) {
+        if (s != 0u) {
             f.append(":$s")
         }
     }
+    return Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit)
 }
 
 public fun PosixOffset.toIoffset(): IOffset = IOffset(second = this.second)
 
-public fun PosixOffset.fmt(f: StringBuilder) {
+public fun PosixOffset.fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
     // Yes, this is backwards. Blame POSIX.
     // N.B. `+` is the default, so we don't
     // need to write that out.
@@ -457,16 +436,17 @@ public fun PosixOffset.fmt(f: StringBuilder) {
         f.append("-")
     }
     val second = this.second.unsignedAbs()
-    val h = second / 3600
-    val m = (second / 60) % 60
-    val s = second % 60
+    val h = second / 3600u
+    val m = (second / 60u) % 60u
+    val s = second % 60u
     f.append("$h")
-    if (m != 0 || s != 0) {
+    if (m != 0u || s != 0u) {
         f.append(":$m")
-        if (s != 0) {
+        if (s != 0u) {
             f.append(":$s")
         }
     }
+    return Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit)
 }
 
 /**
@@ -487,12 +467,12 @@ public open class AbbreviationDisplay<S>(
     public companion object
 }
 
-public fun AbbreviationDisplay<S>.fmt(f: StringBuilder) {
+public fun AbbreviationDisplay<String>.fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
     val s = this.value
-    if (s.chars().any({ ch -> ch == '+' || ch == '-' })) {
-        f.append("<$s>")
+    return if (s.chars().any({ ch -> ch == '+' || ch == '-' })) {
+        run { f.append("<$s>"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
     } else {
-        f.append("$s")
+        run { f.append("$s"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
     }
 }
 
@@ -560,12 +540,15 @@ public open class DstInfo<Abbrev>(
 /**
  * A parser for POSIX time zones.
  */
-public open class Parser internal constructor(
+public open class Parser(
     /**
      * The `TZ` string that we're parsing.
      */
     public var tz: List<UByte>,
-    posCtorArg: Cell<Int>,
+    /**
+     * The parser's current position in `tz`.
+     */
+    internal var pos: Cell<Int>,
     /**
      * Whether to use IANA rules, i.e., when parsing a TZ string in a TZif
      * file of version 3 or greater. From `tzfile(5)`:
@@ -584,20 +567,14 @@ public open class Parser internal constructor(
     public var ianav3plus: Boolean,
 ) {
     /**
-     * The parser's current position in `tz`.
-     */
-    public var pos: Cell<Int> = posCtorArg
-        internal set
-
-    /**
      * Parses a POSIX time zone from the current position of the parser and
      * ensures that the entire TZ string corresponds to a single valid POSIX
      * time zone.
      */
     public open fun parse(): Result<PosixTimeZone<Abbreviation>, Error> {
-        val (timeZone, remaining) = when (val tryResult = this.parsePrefix()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixTimeZone<Abbreviation>, Error>(tryResult.errValue()) }
+        val (timeZone, remaining) = when (val tryResult = this.parsePrefix()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixTimeZone<Abbreviation>, Error>(tryResult.errValue()) }
         if (!remaining.isEmpty()) {
-            return Result.Err<PosixTimeZone<Abbreviation>, Error>(err("expected entire TZ string to be a valid POSIX time zone, but found `{}` after what would otherwise be a valid POSIX TZ string", Bytes(remaining)))
+            return err(err("expected entire TZ string to be a valid POSIX time zone, but found `{}` after what would otherwise be a valid POSIX TZ string", Bytes(remaining)))
         }
         return Result.Ok<PosixTimeZone<Abbreviation>, Error>(timeZone)
     }
@@ -607,7 +584,7 @@ public open class Parser internal constructor(
      * returns the remaining input.
      */
     public open fun parsePrefix(): Result<Pair<PosixTimeZone<Abbreviation>, List<UByte>>, Error> {
-        val timeZone = when (val tryResult = this.parsePosixTimeZone()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<PosixTimeZone<Abbreviation>, List<UByte>>, Error>(tryResult.errValue()) }
+        val timeZone = when (val tryResult = this.parsePosixTimeZone()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<PosixTimeZone<Abbreviation>, List<UByte>>, Error>(tryResult.errValue()) }
         return Result.Ok<Pair<PosixTimeZone<Abbreviation>, List<UByte>>, Error>(Pair(timeZone, this.remaining()))
     }
 
@@ -618,11 +595,11 @@ public open class Parser internal constructor(
      * TZ string.
      */
     public open fun parsePosixTimeZone(): Result<PosixTimeZone<Abbreviation>, Error> {
-        val stdAbbrev = when (val tryResult = this.parseAbbreviation().mapErr({ e -> err("failed to parse standard abbreviation: {e}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixTimeZone<Abbreviation>, Error>(tryResult.errValue()) }
-        val stdOffset = when (val tryResult = this.parsePosixOffset().mapErr({ e -> err("failed to parse standard offset: {e}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixTimeZone<Abbreviation>, Error>(tryResult.errValue()) }
+        val stdAbbrev = when (val tryResult = this.parseAbbreviation().mapErr({ e -> err("failed to parse standard abbreviation: {e}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixTimeZone<Abbreviation>, Error>(tryResult.errValue()) }
+        val stdOffset = when (val tryResult = this.parsePosixOffset().mapErr({ e -> err("failed to parse standard offset: {e}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixTimeZone<Abbreviation>, Error>(tryResult.errValue()) }
         var dst = null
         if (!this.isDone() && (this.byte().isAsciiAlphabetic() || this.byte() == 60u.toUByte())) {
-            dst = when (val tryResult = this.parsePosixDst(stdOffset)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixTimeZone<Abbreviation>, Error>(tryResult.errValue()) }
+            dst = when (val tryResult = this.parsePosixDst(stdOffset)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixTimeZone<Abbreviation>, Error>(tryResult.errValue()) }
         }
         return Result.Ok<PosixTimeZone<Abbreviation>, Error>(PosixTimeZone(stdAbbrev = stdAbbrev, stdOffset = stdOffset, dst = dst))
     }
@@ -638,27 +615,27 @@ public open class Parser internal constructor(
      * might also include explicit start/end datetime specifications).
      */
     public open fun parsePosixDst(stdOffset: PosixOffset): Result<PosixDst<Abbreviation>, Error> {
-        val abbrev = when (val tryResult = this.parseAbbreviation().mapErr({ e -> err("failed to parse DST abbreviation: {e}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixDst<Abbreviation>, Error>(tryResult.errValue()) }
+        val abbrev = when (val tryResult = this.parseAbbreviation().mapErr({ e -> err("failed to parse DST abbreviation: {e}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixDst<Abbreviation>, Error>(tryResult.errValue()) }
         if (this.isDone()) {
-            return Result.Err<PosixDst<Abbreviation>, Error>(err("found DST abbreviation `{abbrev}`, but no transition rule (this is technically allowed by POSIX, but has unspecified behavior)"))
+            return err(err("found DST abbreviation `{abbrev}`, but no transition rule (this is technically allowed by POSIX, but has unspecified behavior)"))
         }
         // This is the default: one hour ahead of standard time. We may
         // override this if the DST portion specifies an offset. (But it
         // usually doesn't.)
         var offset = PosixOffset(second = stdOffset.second + 3600)
         if (this.byte() != 44u.toUByte()) {
-            offset = when (val tryResult = this.parsePosixOffset().mapErr({ e -> err("failed to parse DST offset: {e}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixDst<Abbreviation>, Error>(tryResult.errValue()) }
+            offset = when (val tryResult = this.parsePosixOffset().mapErr({ e -> err("failed to parse DST offset: {e}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixDst<Abbreviation>, Error>(tryResult.errValue()) }
             if (this.isDone()) {
-                return Result.Err<PosixDst<Abbreviation>, Error>(err("found DST abbreviation `{abbrev}` and offset `{offset}s`, but no transition rule (this is technically allowed by POSIX, but has unspecified behavior)", offset = offset.second))
+                return err(err("found DST abbreviation `{abbrev}` and offset `{offset}s`, but no transition rule (this is technically allowed by POSIX, but has unspecified behavior)", offset = offset.second))
             }
         }
         if (this.byte() != 44u.toUByte()) {
-            return Result.Err<PosixDst<Abbreviation>, Error>(err("after parsing DST offset in POSIX time zone string, found `{}` but expected a ','", Byte(this.byte())))
+            return err(err("after parsing DST offset in POSIX time zone string, found `{}` but expected a ','", Byte(this.byte())))
         }
         if (!this.bump()) {
-            return Result.Err<PosixDst<Abbreviation>, Error>(err("after parsing DST offset in POSIX time zone string, found end of string after a trailing ','"))
+            return err(err("after parsing DST offset in POSIX time zone string, found end of string after a trailing ','"))
         }
-        val rule = when (val tryResult = this.parseRule()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixDst<Abbreviation>, Error>(tryResult.errValue()) }
+        val rule = when (val tryResult = this.parseRule()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixDst<Abbreviation>, Error>(tryResult.errValue()) }
         return Result.Ok<PosixDst<Abbreviation>, Error>(PosixDst(abbrev = abbrev, offset = offset, rule = rule))
     }
 
@@ -679,7 +656,7 @@ public open class Parser internal constructor(
     public open fun parseAbbreviation(): Result<Abbreviation, Error> {
         return if (this.byte() == 60u.toUByte()) {
             if (!this.bump()) {
-                return Result.Err<Abbreviation, Error>(err("found opening '<' quote for abbreviation in POSIX time zone string, and expected a name following it, but found the end of string instead"))
+                return err(err("found opening '<' quote for abbreviation in POSIX time zone string, and expected a name following it, but found the end of string instead"))
             }
             this.parseQuotedAbbreviation()
         } else {
@@ -706,8 +683,8 @@ public open class Parser internal constructor(
             if (!this.byte().isAsciiAlphabetic()) {
                 break
             }
-            if (i >= Abbreviation.capacity()) {
-                return Result.Err<Abbreviation, Error>(err("expected abbreviation with at most {} bytes, but found a longer abbreviation beginning with `{}`", Abbreviation.capacity(), Bytes(((this.tz).subList(start, i)))))
+            if (i >= ArrayStr.capacity()) {
+                return err(err("expected abbreviation with at most {} bytes, but found a longer abbreviation beginning with `{}`", ArrayStr.capacity(), Bytes(((this.tz).subList(start, i)))))
             }
             if (!this.bump()) {
                 break
@@ -715,7 +692,7 @@ public open class Parser internal constructor(
         }
         val end = this.pos()
         val abbrev =
-            when (val tryResult = String.fromUtf8(((this.tz).subList(start, end))).mapErr({
+            when (val tryResult = fromUtf8(((this.tz).subList(start, end))).mapErr({
                 // NOTE: I believe this error is technically impossible
                 // since the loop above restricts letters in an
                 // abbreviation to ASCII. So everything from `start` to
@@ -723,13 +700,13 @@ public open class Parser internal constructor(
                 // cost us anything to report an error here in case the
                 // code above evolves somehow.
                 err("found abbreviation `{}`, but it is not valid UTF-8", Bytes(((this.tz).subList(start, end))))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Abbreviation, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Abbreviation, Error>(tryResult.errValue()) }
         if (abbrev.len() < 3) {
-            return Result.Err<Abbreviation, Error>(err("expected abbreviation with 3 or more bytes, but found abbreviation {:?} with {} bytes", abbrev, abbrev.len()))
+            return err(err("expected abbreviation with 3 or more bytes, but found abbreviation {:?} with {} bytes", abbrev, abbrev.len()))
         }
         // OK because we verified above that the abbreviation
         // does not exceed `Abbreviation.capacity`.
-        return Result.Ok<Abbreviation, Error>(Abbreviation.new(abbrev).unwrap())
+        return Result.Ok<Abbreviation, Error>(ArrayStr.new(abbrev)!!)
     }
 
     /**
@@ -751,8 +728,8 @@ public open class Parser internal constructor(
             if (!this.byte().isAsciiAlphanumeric() && this.byte() != 43u.toUByte() && this.byte() != 45u.toUByte()) {
                 break
             }
-            if (i >= Abbreviation.capacity()) {
-                return Result.Err<Abbreviation, Error>(err("expected abbreviation with at most {} bytes, but found a longer abbreviation beginning with `{}`", Abbreviation.capacity(), Bytes(((this.tz).subList(start, i)))))
+            if (i >= ArrayStr.capacity()) {
+                return err(err("expected abbreviation with at most {} bytes, but found a longer abbreviation beginning with `{}`", ArrayStr.capacity(), Bytes(((this.tz).subList(start, i)))))
             }
             if (!this.bump()) {
                 break
@@ -760,7 +737,7 @@ public open class Parser internal constructor(
         }
         val end = this.pos()
         val abbrev =
-            when (val tryResult = String.fromUtf8(((this.tz).subList(start, end))).mapErr({
+            when (val tryResult = fromUtf8(((this.tz).subList(start, end))).mapErr({
                 // NOTE: I believe this error is technically impossible
                 // since the loop above restricts letters in an
                 // abbreviation to ASCII. So everything from `start` to
@@ -768,20 +745,20 @@ public open class Parser internal constructor(
                 // cost us anything to report an error here in case the
                 // code above evolves somehow.
                 err("found abbreviation `{}`, but it is not valid UTF-8", Bytes(((this.tz).subList(start, end))))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Abbreviation, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Abbreviation, Error>(tryResult.errValue()) }
         if (this.isDone()) {
-            return Result.Err<Abbreviation, Error>(err("found non-empty quoted abbreviation {abbrev:?}, but did not find expected end-of-quoted abbreviation '>' character"))
+            return err(err("found non-empty quoted abbreviation {abbrev:?}, but did not find expected end-of-quoted abbreviation '>' character"))
         }
         if (this.byte() != 62u.toUByte()) {
-            return Result.Err<Abbreviation, Error>(err("found non-empty quoted abbreviation {abbrev:?}, but found `{}` instead of end-of-quoted abbreviation '>' character", Byte(this.byte())))
+            return err(err("found non-empty quoted abbreviation {abbrev:?}, but found `{}` instead of end-of-quoted abbreviation '>' character", Byte(this.byte())))
         }
         this.bump()
         if (abbrev.len() < 3) {
-            return Result.Err<Abbreviation, Error>(err("expected abbreviation with 3 or more bytes, but found abbreviation {abbrev:?} with {} bytes", abbrev.len()))
+            return err(err("expected abbreviation with 3 or more bytes, but found abbreviation {abbrev:?} with {} bytes", abbrev.len()))
         }
         // OK because we verified above that the abbreviation
         // does not exceed `Abbreviation.capacity`.
-        return Result.Ok<Abbreviation, Error>(Abbreviation.new(abbrev).unwrap())
+        return Result.Ok<Abbreviation, Error>(ArrayStr.new(abbrev)!!)
     }
 
     /**
@@ -796,29 +773,29 @@ public open class Parser internal constructor(
      */
     public open fun parsePosixOffset(): Result<PosixOffset, Error> {
         val sign =
-            when (val tryResult = this.parseOptionalSign().mapErr({ e ->
+            (when (val tryResult = this.parseOptionalSign().mapErr({ e ->
                 err("failed to parse sign for time offset in POSIX time zone string: {e}")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixOffset, Error>(tryResult.errValue()) }.unwrapOr(1)
-        val hour = when (val tryResult = this.parseHourPosix()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixOffset, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixOffset, Error>(tryResult.errValue()) } ?: 1)
+        val hour = when (val tryResult = this.parseHourPosix()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixOffset, Error>(tryResult.errValue()) }
         var (minute, second) = Pair(0, 0)
         if (this.maybeByte() == 58u.toUByte()) {
             if (!this.bump()) {
-                return Result.Err<PosixOffset, Error>(err("incomplete time in POSIX timezone (missing minutes)"))
+                return err(err("incomplete time in POSIX timezone (missing minutes)"))
             }
-            minute = when (val tryResult = this.parseMinute()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixOffset, Error>(tryResult.errValue()) }
+            minute = when (val tryResult = this.parseMinute()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixOffset, Error>(tryResult.errValue()) }
             if (this.maybeByte() == 58u.toUByte()) {
                 if (!this.bump()) {
-                    return Result.Err<PosixOffset, Error>(err("incomplete time in POSIX timezone (missing seconds)"))
+                    return err(err("incomplete time in POSIX timezone (missing seconds)"))
                 }
-                second = when (val tryResult = this.parseSecond()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixOffset, Error>(tryResult.errValue()) }
+                second = when (val tryResult = this.parseSecond()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixOffset, Error>(tryResult.errValue()) }
             }
         }
-        val offset = PosixOffset(second = Int.from(hour) * 3600)
+        val offset = PosixOffset(second = hour.toInt() * 3600)
         offset.second += Int.from(minute) * 60
         offset.second += Int.from(second)
         // Yes, we flip the sign, because POSIX is backwards.
         // For example, `EST5` corresponds to `- 05: 00`.
-        offset.second *= Int.from(-sign)
+        offset.second *= ((-sign).toByte()).toInt()
         // Must be true because the parsing routines for hours, minutes
         // and seconds enforce they are in the ranges -24..=24, 0..=59
         // and 0..=59, respectively.
@@ -841,14 +818,14 @@ public open class Parser internal constructor(
         val start =
             when (val tryResult = this.parsePosixDatetime().mapErr({ e ->
                 err("failed to parse start of DST transition rule: {e}")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixRule, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixRule, Error>(tryResult.errValue()) }
         if (this.maybeByte() != 44u.toUByte() || !this.bump()) {
-            return Result.Err<PosixRule, Error>(err("expected end of DST rule after parsing the start of the DST rule"))
+            return err(err("expected end of DST rule after parsing the start of the DST rule"))
         }
         val end =
             when (val tryResult = this.parsePosixDatetime().mapErr({ e ->
                 err("failed to parse end of DST transition rule: {e}")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixRule, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixRule, Error>(tryResult.errValue()) }
         return Result.Ok<PosixRule, Error>(PosixRule(start = start, end = end))
     }
 
@@ -863,14 +840,14 @@ public open class Parser internal constructor(
      * if it's present, the time part of the specification.
      */
     public open fun parsePosixDatetime(): Result<PosixDayTime, Error> {
-        val daytime = PosixDayTime(date = when (val tryResult = this.parsePosixDate()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixDayTime, Error>(tryResult.errValue()) }, time = PosixTime.DEFAULT)
+        val daytime = PosixDayTime(date = when (val tryResult = this.parsePosixDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixDayTime, Error>(tryResult.errValue()) }, time = PosixTime.DEFAULT)
         if (this.maybeByte() != 47u.toUByte()) {
             return Result.Ok<PosixDayTime, Error>(daytime)
         }
         if (!this.bump()) {
-            return Result.Err<PosixDayTime, Error>(err("expected time specification after '/' following a date\n                 specification in a POSIX time zone DST transition rule"))
+            return err(err("expected time specification after '/' following a date\n                 specification in a POSIX time zone DST transition rule"))
         }
-        daytime.time = when (val tryResult = this.parsePosixTime()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixDayTime, Error>(tryResult.errValue()) }
+        daytime.time = when (val tryResult = this.parsePosixTime()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixDayTime, Error>(tryResult.errValue()) }
         return Result.Ok<PosixDayTime, Error>(daytime)
     }
 
@@ -893,19 +870,19 @@ public open class Parser internal constructor(
         return when (this.byte()) {
             74u.toUByte() -> {
                 if (!this.bump()) {
-                    return Result.Err<PosixDay, Error>(err("expected one-based Julian day after 'J' in date specification of a POSIX time zone DST transition rule, but got the end of the string instead"))
+                    return err(err("expected one-based Julian day after 'J' in date specification of a POSIX time zone DST transition rule, but got the end of the string instead"))
                 }
-                Result.Ok<PosixDay, Error>(PosixDay.JulianOne(when (val tryResult = this.parsePosixJulianDayNoLeap()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixDay, Error>(tryResult.errValue()) }))
+                Result.Ok<PosixDay, Error>(PosixDay.JulianOne(when (val tryResult = this.parsePosixJulianDayNoLeap()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixDay, Error>(tryResult.errValue()) }))
             }
-            in 48u.toUByte()..57u.toUByte() -> Result.Ok<PosixDay, Error>(PosixDay.JulianZero(when (val tryResult = this.parsePosixJulianDayWithLeap()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixDay, Error>(tryResult.errValue()) }))
+            in 48u.toUByte()..57u.toUByte() -> Result.Ok<PosixDay, Error>(PosixDay.JulianZero(when (val tryResult = this.parsePosixJulianDayWithLeap()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixDay, Error>(tryResult.errValue()) }))
             77u.toUByte() -> {
                 if (!this.bump()) {
-                    return Result.Err<PosixDay, Error>(err("expected month-week-weekday after 'M' in date specification of a POSIX time zone DST transition rule, but got the end of the string instead"))
+                    return err(err("expected month-week-weekday after 'M' in date specification of a POSIX time zone DST transition rule, but got the end of the string instead"))
                 }
-                val (month, week, weekday) = when (val tryResult = this.parseWeekdayOfMonth()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixDay, Error>(tryResult.errValue()) }
+                val (month, week, weekday) = when (val tryResult = this.parseWeekdayOfMonth()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixDay, Error>(tryResult.errValue()) }
                 Result.Ok<PosixDay, Error>(PosixDay.WeekdayOfMonth(month = month, week = week, weekday = weekday))
             }
-            else -> Result.Err<PosixDay, Error>(err("expected 'J', a digit or 'M' at the beginning of a date specification of a POSIX time zone DST transition rule, but got `{}` instead", Byte(this.byte())))
+            else -> err(err("expected 'J', a digit or 'M' at the beginning of a date specification of a POSIX time zone DST transition rule, but got `{}` instead", Byte(this.byte())))
         }
     }
 
@@ -918,13 +895,13 @@ public open class Parser internal constructor(
      * positioned immediately following the day number.
      */
     public open fun parsePosixJulianDayNoLeap(): Result<Short, Error> {
-        val number = when (val tryResult = this.parseNumberWithUptoNDigits(3).mapErr({ e -> err("invalid one based Julian day: {e}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Short, Error>(tryResult.errValue()) }
+        val number = when (val tryResult = this.parseNumberWithUptoNDigits(3).mapErr({ e -> err("invalid one based Julian day: {e}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Short, Error>(tryResult.errValue()) }
         val number1 =
             when (val tryResult = Short.tryFrom(number).mapErr({
                 err("one based Julian day `{number}` in POSIX time zone does not fit into 16-bit integer")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Short, Error>(tryResult.errValue()) }
-        if (!(1 <= number1 && number1 <= 365)) {
-            return Result.Err<Short, Error>(err("parsed one based Julian day `{number}`, but one based Julian day in POSIX time zone must be in range 1..=365"))
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Short, Error>(tryResult.errValue()) }
+        if (!(1.toShort() <= number1 && number1 <= 365.toShort())) {
+            return err(err("parsed one based Julian day `{number}`, but one based Julian day in POSIX time zone must be in range 1..=365"))
         }
         return Result.Ok<Short, Error>(number1)
     }
@@ -938,13 +915,13 @@ public open class Parser internal constructor(
      * following the day number.
      */
     public open fun parsePosixJulianDayWithLeap(): Result<Short, Error> {
-        val number = when (val tryResult = this.parseNumberWithUptoNDigits(3).mapErr({ e -> err("invalid zero based Julian day: {e}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Short, Error>(tryResult.errValue()) }
+        val number = when (val tryResult = this.parseNumberWithUptoNDigits(3).mapErr({ e -> err("invalid zero based Julian day: {e}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Short, Error>(tryResult.errValue()) }
         val number1 =
             when (val tryResult = Short.tryFrom(number).mapErr({
                 err("zero based Julian day `{number}` in POSIX time zone does not fit into 16-bit integer")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Short, Error>(tryResult.errValue()) }
-        if (!(0 <= number1 && number1 <= 365)) {
-            return Result.Err<Short, Error>(err("parsed zero based Julian day `{number}`, but zero based Julian day in POSIX time zone must be in range 0..=365"))
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Short, Error>(tryResult.errValue()) }
+        if (!(0.toShort() <= number1 && number1 <= 365.toShort())) {
+            return err(err("parsed zero based Julian day `{number}`, but zero based Julian day in POSIX time zone must be in range 0..=365"))
         }
         return Result.Ok<Short, Error>(number1)
     }
@@ -961,21 +938,21 @@ public open class Parser internal constructor(
      * (0..=6 with 0=Sunday).
      */
     public open fun parseWeekdayOfMonth(): Result<Triple<Byte, Byte, Byte>, Error> {
-        val month = when (val tryResult = this.parseMonth()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Triple<Byte, Byte, Byte>, Error>(tryResult.errValue()) }
+        val month = when (val tryResult = this.parseMonth()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Triple<Byte, Byte, Byte>, Error>(tryResult.errValue()) }
         if (this.maybeByte() != 46u.toUByte()) {
-            return Result.Err<Triple<Byte, Byte, Byte>, Error>(err("expected '.' after month `{month}` in POSIX time zone rule"))
+            return err(err("expected '.' after month `{month}` in POSIX time zone rule"))
         }
         if (!this.bump()) {
-            return Result.Err<Triple<Byte, Byte, Byte>, Error>(err("expected week after month `{month}` in POSIX time zone rule"))
+            return err(err("expected week after month `{month}` in POSIX time zone rule"))
         }
-        val week = when (val tryResult = this.parseWeek()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Triple<Byte, Byte, Byte>, Error>(tryResult.errValue()) }
+        val week = when (val tryResult = this.parseWeek()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Triple<Byte, Byte, Byte>, Error>(tryResult.errValue()) }
         if (this.maybeByte() != 46u.toUByte()) {
-            return Result.Err<Triple<Byte, Byte, Byte>, Error>(err("expected '.' after week `{week}` in POSIX time zone rule"))
+            return err(err("expected '.' after week `{week}` in POSIX time zone rule"))
         }
         if (!this.bump()) {
-            return Result.Err<Triple<Byte, Byte, Byte>, Error>(err("expected day-of-week after week `{week}` in POSIX time zone rule"))
+            return err(err("expected day-of-week after week `{week}` in POSIX time zone rule"))
         }
-        val weekday = when (val tryResult = this.parseWeekday()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Triple<Byte, Byte, Byte>, Error>(tryResult.errValue()) }
+        val weekday = when (val tryResult = this.parseWeekday()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Triple<Byte, Byte, Byte>, Error>(tryResult.errValue()) }
         return Result.Ok<Triple<Byte, Byte, Byte>, Error>(Triple(month, week, weekday))
     }
 
@@ -991,31 +968,31 @@ public open class Parser internal constructor(
         val (sign1, hour1) =
             if (this.ianav3plus) {
                 val sign =
-                    when (val tryResult = this.parseOptionalSign().mapErr({ e ->
+                    (when (val tryResult = this.parseOptionalSign().mapErr({ e ->
                         err("failed to parse sign for transition time in POSIX time zone string: {e}")
-                    })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixTime, Error>(tryResult.errValue()) }.unwrapOr(1)
-                val hour = when (val tryResult = this.parseHourIanav3plus()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixTime, Error>(tryResult.errValue()) }
+                    })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixTime, Error>(tryResult.errValue()) } ?: 1)
+                val hour = when (val tryResult = this.parseHourIanav3plus()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixTime, Error>(tryResult.errValue()) }
                 Pair(sign, hour)
             } else {
-                Pair(1, Short.from(when (val tryResult = this.parseHourPosix()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixTime, Error>(tryResult.errValue()) }))
+                Pair(1, (when (val tryResult = this.parseHourPosix()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixTime, Error>(tryResult.errValue()) }).toShort())
             }
         var (minute, second) = Pair(0, 0)
         if (this.maybeByte() == 58u.toUByte()) {
             if (!this.bump()) {
-                return Result.Err<PosixTime, Error>(err("incomplete transition time in POSIX time zone string (missing minutes)"))
+                return err(err("incomplete transition time in POSIX time zone string (missing minutes)"))
             }
-            minute = when (val tryResult = this.parseMinute()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixTime, Error>(tryResult.errValue()) }
+            minute = when (val tryResult = this.parseMinute()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixTime, Error>(tryResult.errValue()) }
             if (this.maybeByte() == 58u.toUByte()) {
                 if (!this.bump()) {
-                    return Result.Err<PosixTime, Error>(err("incomplete transition time in POSIX time zone string (missing seconds)"))
+                    return err(err("incomplete transition time in POSIX time zone string (missing seconds)"))
                 }
-                second = when (val tryResult = this.parseSecond()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PosixTime, Error>(tryResult.errValue()) }
+                second = when (val tryResult = this.parseSecond()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PosixTime, Error>(tryResult.errValue()) }
             }
         }
-        val time = PosixTime(second = Int.from(hour1) * 3600)
+        val time = PosixTime(second = hour1.toInt() * 3600)
         time.second += Int.from(minute) * 60
         time.second += Int.from(second)
-        time.second *= Int.from(sign1)
+        time.second *= sign1.toInt()
         // Must be true because the parsing routines for hours, minutes
         // and seconds enforce they are in the ranges -167..=167, 0..=59
         // and 0..=59, respectively.
@@ -1031,13 +1008,13 @@ public open class Parser internal constructor(
      * two digits).
      */
     public open fun parseMonth(): Result<Byte, Error> {
-        val number = when (val tryResult = this.parseNumberWithUptoNDigits(2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Byte, Error>(tryResult.errValue()) }
+        val number = when (val tryResult = this.parseNumberWithUptoNDigits(2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Byte, Error>(tryResult.errValue()) }
         val number1 =
             when (val tryResult = Byte.tryFrom(number).mapErr({
                 err("month `{number}` in POSIX time zone does not fit into 8-bit integer")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Byte, Error>(tryResult.errValue()) }
-        if (!(1 <= number1 && number1 <= 12)) {
-            return Result.Err<Byte, Error>(err("parsed month `{number}`, but month in POSIX time zone must be in range 1..=12"))
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Byte, Error>(tryResult.errValue()) }
+        if (!(1.toByte() <= number1 && number1 <= 12.toByte())) {
+            return err(err("parsed month `{number}`, but month in POSIX time zone must be in range 1..=12"))
         }
         return Result.Ok<Byte, Error>(number1)
     }
@@ -1049,13 +1026,13 @@ public open class Parser internal constructor(
      * the parser will be positioned after the week digit.
      */
     public open fun parseWeek(): Result<Byte, Error> {
-        val number = when (val tryResult = this.parseNumberWithExactlyNDigits(1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Byte, Error>(tryResult.errValue()) }
+        val number = when (val tryResult = this.parseNumberWithExactlyNDigits(1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Byte, Error>(tryResult.errValue()) }
         val number1 =
             when (val tryResult = Byte.tryFrom(number).mapErr({
                 err("week `{number}` in POSIX time zone does not fit into 8-bit integer")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Byte, Error>(tryResult.errValue()) }
-        if (!(1 <= number1 && number1 <= 5)) {
-            return Result.Err<Byte, Error>(err("parsed week `{number}`, but week in POSIX time zone must be in range 1..=5"))
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Byte, Error>(tryResult.errValue()) }
+        if (!(1.toByte() <= number1 && number1 <= 5.toByte())) {
+            return err(err("parsed week `{number}`, but week in POSIX time zone must be in range 1..=5"))
         }
         return Result.Ok<Byte, Error>(number1)
     }
@@ -1070,13 +1047,13 @@ public open class Parser internal constructor(
      * `0` corresponding to Sunday.
      */
     public open fun parseWeekday(): Result<Byte, Error> {
-        val number = when (val tryResult = this.parseNumberWithExactlyNDigits(1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Byte, Error>(tryResult.errValue()) }
+        val number = when (val tryResult = this.parseNumberWithExactlyNDigits(1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Byte, Error>(tryResult.errValue()) }
         val number1 =
             when (val tryResult = Byte.tryFrom(number).mapErr({
                 err("weekday `{number}` in POSIX time zone does not fit into 8-bit integer")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Byte, Error>(tryResult.errValue()) }
-        if (!(0 <= number1 && number1 <= 6)) {
-            return Result.Err<Byte, Error>(err("parsed weekday `{number}`, but weekday in POSIX time zone must be in range `0..=6` (with `0` corresponding to Sunday)"))
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Byte, Error>(tryResult.errValue()) }
+        if (!(0.toByte() <= number1 && number1 <= 6.toByte())) {
+            return err(err("parsed weekday `{number}`, but weekday in POSIX time zone must be in range `0..=6` (with `0` corresponding to Sunday)"))
         }
         return Result.Ok<Byte, Error>(number1)
     }
@@ -1098,16 +1075,16 @@ public open class Parser internal constructor(
         // Callers should only be using this method when IANA v3+ parsing
         // is enabled.
         check(this.ianav3plus)
-        val number = when (val tryResult = this.parseNumberWithUptoNDigits(3).mapErr({ e -> err("invalid hour digits: {e}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Short, Error>(tryResult.errValue()) }
+        val number = when (val tryResult = this.parseNumberWithUptoNDigits(3).mapErr({ e -> err("invalid hour digits: {e}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Short, Error>(tryResult.errValue()) }
         val number1 =
             when (val tryResult = Short.tryFrom(number).mapErr({
                 err("hour `{number}` in POSIX time zone does not fit into 16-bit integer")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Short, Error>(tryResult.errValue()) }
-        if (!(0 <= number1 && number1 <= 167)) {
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Short, Error>(tryResult.errValue()) }
+        if (!(0.toShort() <= number1 && number1 <= 167.toShort())) {
             // The error message says -167 but the check above uses 0.
             // This is because the caller is responsible for parsing
             // the sign.
-            return Result.Err<Short, Error>(err("parsed hour `{number}`, but hour in IANA v3+ POSIX time zone must be in range `-167..=167`"))
+            return err(err("parsed hour `{number}`, but hour in IANA v3+ POSIX time zone must be in range `-167..=167`"))
         }
         return Result.Ok<Short, Error>(number1)
     }
@@ -1124,13 +1101,13 @@ public open class Parser internal constructor(
      * positioned immediately after the last hour digit.
      */
     public open fun parseHourPosix(): Result<Byte, Error> {
-        val number = when (val tryResult = this.parseNumberWithUptoNDigits(2).mapErr({ e -> err("invalid hour digits: {e}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Byte, Error>(tryResult.errValue()) }
+        val number = when (val tryResult = this.parseNumberWithUptoNDigits(2).mapErr({ e -> err("invalid hour digits: {e}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Byte, Error>(tryResult.errValue()) }
         val number1 =
             when (val tryResult = Byte.tryFrom(number).mapErr({
                 err("hour `{number}` in POSIX time zone does not fit into 8-bit integer")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Byte, Error>(tryResult.errValue()) }
-        if (!(0 <= number1 && number1 <= 24)) {
-            return Result.Err<Byte, Error>(err("parsed hour `{number}`, but hour in POSIX time zone must be in range `0..=24`"))
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Byte, Error>(tryResult.errValue()) }
+        if (!(0.toByte() <= number1 && number1 <= 24.toByte())) {
+            return err(err("parsed hour `{number}`, but hour in POSIX time zone must be in range `0..=24`"))
         }
         return Result.Ok<Byte, Error>(number1)
     }
@@ -1145,13 +1122,13 @@ public open class Parser internal constructor(
      * positioned immediately after the second minute digit.
      */
     public open fun parseMinute(): Result<Byte, Error> {
-        val number = when (val tryResult = this.parseNumberWithExactlyNDigits(2).mapErr({ e -> err("invalid minute digits: {e}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Byte, Error>(tryResult.errValue()) }
+        val number = when (val tryResult = this.parseNumberWithExactlyNDigits(2).mapErr({ e -> err("invalid minute digits: {e}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Byte, Error>(tryResult.errValue()) }
         val number1 =
             when (val tryResult = Byte.tryFrom(number).mapErr({
                 err("minute `{number}` in POSIX time zone does not fit into 8-bit integer")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Byte, Error>(tryResult.errValue()) }
-        if (!(0 <= number1 && number1 <= 59)) {
-            return Result.Err<Byte, Error>(err("parsed minute `{number}`, but minute in POSIX time zone must be in range `0..=59`"))
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Byte, Error>(tryResult.errValue()) }
+        if (!(0.toByte() <= number1 && number1 <= 59.toByte())) {
+            return err(err("parsed minute `{number}`, but minute in POSIX time zone must be in range `0..=59`"))
         }
         return Result.Ok<Byte, Error>(number1)
     }
@@ -1166,13 +1143,13 @@ public open class Parser internal constructor(
      * positioned immediately after the second second digit.
      */
     public open fun parseSecond(): Result<Byte, Error> {
-        val number = when (val tryResult = this.parseNumberWithExactlyNDigits(2).mapErr({ e -> err("invalid second digits: {e}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Byte, Error>(tryResult.errValue()) }
+        val number = when (val tryResult = this.parseNumberWithExactlyNDigits(2).mapErr({ e -> err("invalid second digits: {e}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Byte, Error>(tryResult.errValue()) }
         val number1 =
             when (val tryResult = Byte.tryFrom(number).mapErr({
                 err("second `{number}` in POSIX time zone does not fit into 8-bit integer")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Byte, Error>(tryResult.errValue()) }
-        if (!(0 <= number1 && number1 <= 59)) {
-            return Result.Err<Byte, Error>(err("parsed second `{number}`, but second in POSIX time zone must be in range `0..=59`"))
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Byte, Error>(tryResult.errValue()) }
+        if (!(0.toByte() <= number1 && number1 <= 59.toByte())) {
+            return err(err("parsed second `{number}`, but second in POSIX time zone must be in range `0..=59`"))
         }
         return Result.Ok<Byte, Error>(number1)
     }
@@ -1193,28 +1170,27 @@ public open class Parser internal constructor(
         var number: Int = 0
         for (i in 0 until n) {
             if (this.isDone()) {
-                return Result.Err<Int, Error>(err("expected {n} digits, but found {i}"))
+                return err(err("expected {n} digits, but found {i}"))
             }
             val byte = this.byte()
-            val digit2 =
+            val digit1 =
                 run {
                     val matchVal = byte.checkedSub(48u.toUByte())
                     when {
                         matchVal == null -> {
-                            return Result.Err<Int, Error>(err("invalid digit, expected 0-9 but got {}", Byte(byte)))
+                            return err(err("invalid digit, expected 0-9 but got {}", Byte(byte)))
                         }
-                        matchVal != null && matchVal > 9 -> {
-                            val digit = matchVal
-                            return Result.Err<Int, Error>(err("invalid digit, expected 0-9 but got {}", Byte(byte)))
+                        matchVal != null && matchVal > 9u.toUByte() -> {
+                            return err(err("invalid digit, expected 0-9 but got {}", Byte(byte)))
                         }
                         else -> {
-                            val digit1 = matchVal
-                            check((0..9).contains(digit1))
-                            Int.from(digit1)
+                            val digit = matchVal
+                            check((0..9).contains(digit))
+                            digit.toInt()
                         }
                     }
                 }
-            number = when (val tryResult = (number.checkedMul(10)?.let({ n1 -> n1.checkedAdd(digit2) })?.let { Result.Ok(it) } ?: Result.Err(err("number `{}` too big to parse into 64-bit integer", Bytes(((this.tz).subList(start, i))))))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Int, Error>(tryResult.errValue()) }
+            number = when (val tryResult = (number.checkedMul(10)?.let({ n1 -> n1.checkedAdd(digit1) })?.let { Result.Ok<Int, Error>(it) } ?: Result.Err<Int, Error>(err("number `{}` too big to parse into 64-bit integer", Bytes(((this.tz).subList(start, i))))))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Int, Error>(tryResult.errValue()) }
             this.bump()
         }
         return Result.Ok<Int, Error>(number)
@@ -1235,12 +1211,12 @@ public open class Parser internal constructor(
         for (i in 0 until n) {
             if (this.isDone() || !this.byte().isAsciiDigit()) {
                 if (i == 0) {
-                    return Result.Err<Int, Error>(err("invalid number, no digits found"))
+                    return err(err("invalid number, no digits found"))
                 }
                 break
             }
-            val digit = Int.from(this.byte() - 48u.toUByte())
-            number = when (val tryResult = (number.checkedMul(10)?.let({ n1 -> n1.checkedAdd(digit) })?.let { Result.Ok(it) } ?: Result.Err(err("number `{}` too big to parse into 64-bit integer", Bytes(((this.tz).subList(start, i))))))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Int, Error>(tryResult.errValue()) }
+            val digit = ((this.byte() - 48u.toUByte()).toUByte()).toInt()
+            number = when (val tryResult = (number.checkedMul(10)?.let({ n1 -> n1.checkedAdd(digit) })?.let { Result.Ok<Int, Error>(it) } ?: Result.Err<Int, Error>(err("number `{}` too big to parse into 64-bit integer", Bytes(((this.tz).subList(start, i))))))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Int, Error>(tryResult.errValue()) }
             this.bump()
         }
         return Result.Ok<Int, Error>(number)
@@ -1262,13 +1238,13 @@ public open class Parser internal constructor(
         return Result.Ok<Byte?, Error>(when (this.byte()) {
             45u.toUByte() -> {
                 if (!this.bump()) {
-                    return Result.Err<Byte?, Error>(err("expected digit after '-' sign, but got end of input"))
+                    return err(err("expected digit after '-' sign, but got end of input"))
                 }
                 -1
             }
             43u.toUByte() -> {
                 if (!this.bump()) {
-                    return Result.Err<Byte?, Error>(err("expected digit after '+' sign, but got end of input"))
+                    return err(err("expected digit after '+' sign, but got end of input"))
                 }
                 1
             }
@@ -1326,16 +1302,6 @@ public open class Parser internal constructor(
     public open fun remaining(): List<UByte> = ((this.tz).subList(this.pos(), (this.tz).size))
 
     public companion object {
-        public operator fun invoke(
-            tz: List<UByte>,
-            pos: Cell<Int>,
-            ianav3plus: Boolean,
-        ): Parser = Parser(
-            tz = tz,
-            posCtorArg = pos,
-            ianav3plus = ianav3plus,
-        )
-
         /**
          * Create a new parser for extracting a POSIX time zone from the given
          * bytes.

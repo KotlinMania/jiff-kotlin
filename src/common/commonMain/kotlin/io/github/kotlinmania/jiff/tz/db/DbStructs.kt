@@ -2,8 +2,11 @@ package io.github.kotlinmania.jiff.tz.db
 
 import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.error.err
-import io.github.kotlinmania.jiff.tz.db.concatenated.disabled.Database
+import io.github.kotlinmania.jiff.tz.db.zoneinfo.disabled.Database
 import io.github.kotlinmania.jiff.tz.timezone.TimeZone
+import io.github.kotlinmania.rustlang.core.iter.sources.empty.Empty
+import io.github.kotlinmania.rustlang.core.iter.sources.empty.empty
+import io.github.kotlinmania.rustlang.core.marker.PhantomData
 import io.github.kotlinmania.rustlang.core.result.Result
 
 /**
@@ -84,7 +87,7 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * ```kotlin
  * import jiff.tz
  *
- * for (tzid in tz.db().available()) {
+ * for (tzid in jiff.tz.db().available()) {
  *     println("$tzid")
  * }
  * ```
@@ -110,34 +113,37 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * timestamp.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.fmt.temporal.DateTimeParser
  * import jiff.tz
+ * import jiff.tz.offset
  *
  * var PARSER: DateTimeParser = DateTimeParser.new()
  * // Open a version of tzdb from before Brazil announced its abolition
  * // of daylight saving time.
- * val tzdb2018 = TimeZoneDatabase.fromDir("path/to/tzdb-2018b").getOrElse { return Result.failure(it) }
+ * val tzdb2018 = when (val tryResult = TimeZoneDatabase.fromDir("path/to/tzdb-2018b")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // Open the system tzdb.
- * val tzdb = tz.db()
+ * val tzdb = jiff.tz.db()
  * // Parse the same datetime string with the same parser, but using two
  * // different versions of tzdb.
  * val dt = "2020-01-15T12:00[America/SaoPaulo]"
- * val zdt2018 = PARSER.parseZonedWith(tzdb2018, dt).getOrElse { return Result.failure(it) }
- * val zdt = PARSER.parseZonedWith(tzdb, dt).getOrElse { return Result.failure(it) }
+ * val zdt2018 = when (val tryResult = PARSER.parseZonedWith(tzdb2018, dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdt = when (val tryResult = PARSER.parseZonedWith(tzdb, dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // Before DST was abolished, 2020-01-15 was in DST, which corresponded
  * // to UTC offset -02. Since DST rules applied to datetimes in the
  * // future, the 2018 version of tzdb would lead one to interpret
  * // 2020-01-15 as being in DST.
- * check(zdt2018.offset() == tz.offset(-2))
+ * check(zdt2018.offset() == offset(-2))
  * // But DST was abolished in 2019, which means that 2020-01-15 was no
  * // no longer in DST. So after a tzdb update, the same datetime as above
  * // now has a different offset.
- * check(zdt.offset() == tz.offset(-3))
+ * check(zdt.offset() == offset(-3))
  * // So if you try to parse a datetime serialized from an older copy of
  * // tzdb, you'll get an error under the default configuration because
  * // of `OffsetConflict.Reject`. This would succeed if you parsed it
  * // using tzdb2018!
  * check(PARSER.parseZonedWith(tzdb, zdt2018.toString()).isErr())
+ * return Result.Ok(Unit)
  * ```
  */
 public open class TimeZoneDatabase(
@@ -157,21 +163,23 @@ public open class TimeZoneDatabase(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.tz
      *
-     * val tz = tz.db().get("america/NEW_YORK").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = jiff.tz.db().get("america/NEW_YORK")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tz.ianaName() == "America/NewYork")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun get(name: String): Result<TimeZone, Error> {
         val inner =
-            when (val tryResult = this.inner.okOrElse({
+            when (val tryResult = (this.inner?.let { Result.Ok<Kind, Error>(it) } ?: Result.Err<Kind, Error>(run {
                 if (false) {
                     err("failed to find time zone `{name}` since there is no time zone database configured")
                 } else {
                     err("failed to find time zone `{name}`, there is no global time zone database configured (and is currently impossible to do so without Jiff's `std` feature enabled, if you need this functionality, please file an issue on Jiff's tracker with your use case)")
                 }
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<TimeZone, Error>(tryResult.errValue()) }
+            }))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<TimeZone, Error>(tryResult.errValue()) }
         when (inner) {
             is Kind.ZoneInfo -> {
                 val (db) = inner
@@ -207,7 +215,7 @@ public open class TimeZoneDatabase(
                 }
             }
         }
-        return Result.Err<TimeZone, Error>(err("failed to find time zone `{name}` in time zone database"))
+        return err(err("failed to find time zone `{name}` in time zone database"))
     }
 
     /**
@@ -225,7 +233,7 @@ public open class TimeZoneDatabase(
      * ```kotlin
      * import jiff.tz
      *
-     * for (tzid in tz.db().available()) {
+     * for (tzid in jiff.tz.db().available()) {
      *     println("$tzid")
      * }
      * ```
@@ -312,9 +320,9 @@ public open class TimeZoneDatabase(
         }
     }
 
-    public open fun fmt(f: StringBuilder) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
         f.append("TimeZoneDatabase(")
-        val inner = this.inner ?: return f.append("unavailable)")
+        val inner = this.inner ?: return run { f.append("unavailable)"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
         when (inner) {
             is Kind.ZoneInfo -> {
                 val (db) = inner
@@ -322,14 +330,14 @@ public open class TimeZoneDatabase(
             }
             is Kind.Concatenated -> {
                 val (db1) = inner
-                f.append("$db")
+                f.append("$db1")
             }
             is Kind.Bundled -> {
                 val (db2) = inner
-                f.append("$db")
+                f.append("$db2")
             }
         }
-        f.append(")")
+        return run { f.append(")"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
     }
 
     public companion object {
@@ -389,20 +397,20 @@ public open class TimeZoneDatabase(
             // executed ~once generally, so it doesn't seem like a big deal to try.
             // And trying makes things a little more flexible I think.
             if (false) {
-                val db = Database.fromEnv()
+                val db = io.github.kotlinmania.jiff.tz.db.concatenated.disabled.Database.fromEnv()
                 if (!db.isDefinitivelyEmpty()) {
                     return TimeZoneDatabase.new(Kind.Concatenated(db))
                 }
-                val db1 = io.github.kotlinmania.jiff.tz.db.zoneinfo.disabled.Database.fromEnv()
+                val db1 = Database.fromEnv()
                 if (!db1.isDefinitivelyEmpty()) {
                     return TimeZoneDatabase.new(Kind.ZoneInfo(db1))
                 }
             } else {
-                val db2 = io.github.kotlinmania.jiff.tz.db.zoneinfo.disabled.Database.fromEnv()
+                val db2 = Database.fromEnv()
                 if (!db2.isDefinitivelyEmpty()) {
                     return TimeZoneDatabase.new(Kind.ZoneInfo(db2))
                 }
-                val db3 = Database.fromEnv()
+                val db3 = io.github.kotlinmania.jiff.tz.db.concatenated.disabled.Database.fromEnv()
                 if (!db3.isDefinitivelyEmpty()) {
                     return TimeZoneDatabase.new(Kind.Concatenated(db3))
                 }
@@ -413,66 +421,6 @@ public open class TimeZoneDatabase(
             }
             warn("could not find zoneinfo, concatenated tzdata or bundled time zone database")
             return TimeZoneDatabase.none()
-        }
-
-        /**
-         * Returns a time zone database initialized from the given directory.
-         *
-         * Unlike [TimeZoneDatabase.fromEnv], this always attempts to look for
-         * a copy of the Time Zone Database at the directory given. And if it
-         * fails to find one at that directory, then an error is returned.
-         *
-         * Basically, you should use this when you need to use a _specific_
-         * copy of the Time Zone Database, and use `TimeZoneDatabase.fromEnv`
-         * when you just want Jiff to try and "do the right thing for you."
-         *
-         * # Errors
-         *
-         * This returns an error if the given directory does not contain a valid
-         * copy of the Time Zone Database. Generally, this means a directory with
-         * at least one valid TZif file.
-         */
-        public fun fromDir(path: Path): Result<TimeZoneDatabase, Error> {
-            val path1 = path
-            val db = when (val tryResult = io.github.kotlinmania.jiff.tz.db.zoneinfo.disabled.Database.fromDir(path1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<TimeZoneDatabase, Error>(tryResult.errValue()) }
-            if (db.isDefinitivelyEmpty()) {
-                warn("could not find zoneinfo data at directory {path}", path1 = path1.display())
-            }
-            return Result.Ok<TimeZoneDatabase, Error>(TimeZoneDatabase.new(Kind.ZoneInfo(db)))
-        }
-
-        /**
-         * Returns a time zone database initialized from a path pointing to a
-         * concatenated `tzdata` file. This type of format is only known to be
-         * found on Android environments. The specific format for this file isn't
-         * defined formally anywhere, but Jiff parses the same format supported
-         * by the [Android Platform].
-         *
-         * Unlike [TimeZoneDatabase.fromEnv], this always attempts to look for
-         * a copy of the Time Zone Database at the path given. And if it
-         * fails to find one at that path, then an error is returned.
-         *
-         * Basically, you should use this when you need to use a _specific_
-         * copy of the Time Zone Database in its concatenated format, and use
-         * `TimeZoneDatabase.fromEnv` when you just want Jiff to try and "do the
-         * right thing for you." (`TimeZoneDatabase.fromEnv` will attempt to
-         * automatically detect the presence of a system concatenated `tzdata`
-         * file on Android.)
-         *
-         * # Errors
-         *
-         * This returns an error if the given path does not contain a valid
-         * copy of the concatenated Time Zone Database.
-         *
-         * [Android Platform]: https://android.googlesource.com/platform/libcore/+/jb-mr2-release/luni/src/main/java/libcore/util/ZoneInfoDB.java
-         */
-        public fun fromConcatenatedPath(path: Path): Result<TimeZoneDatabase, Error> {
-            val path1 = path
-            val db = when (val tryResult = Database.fromPath(path1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<TimeZoneDatabase, Error>(tryResult.errValue()) }
-            if (db.isDefinitivelyEmpty()) {
-                warn("could not find concatenated tzdata in file {path}", path1 = path1.display())
-            }
-            return Result.Ok<TimeZoneDatabase, Error>(TimeZoneDatabase.new(Kind.Concatenated(db)))
         }
 
         /**
@@ -568,9 +516,12 @@ public open class TimeZoneDatabase(
  * The scope parameter corresponds to the scope of the
  * `TimeZoneDatabase` from which this iterator was created.
  */
-public open class TimeZoneNameIter(
-    public var it: ArrayDeque<TimeZoneName>,
+public open class TimeZoneNameIter internal constructor(
+    itCtorArg: Empty<TimeZoneName>,
 ) : Iterable<TimeZoneName> {
+    public var it: Empty<TimeZoneName> = itCtorArg
+        internal set
+
     override fun iterator(): Iterator<TimeZoneName> = object : AbstractIterator<TimeZoneName>() {
         override fun computeNext() {
             when (val v = this@TimeZoneNameIter.next()) {
@@ -582,22 +533,19 @@ public open class TimeZoneNameIter(
 
     public open fun clone(): TimeZoneNameIter = TimeZoneNameIter(it)
 
-    public open fun next(): TimeZoneName? = this.it.removeFirstOrNull()
+    public open fun next(): TimeZoneName? = this.it.next()
 
     public companion object {
+        public operator fun invoke(
+            it: Empty<TimeZoneName>,
+        ): TimeZoneNameIter = TimeZoneNameIter(
+            itCtorArg = it,
+        )
+
         /**
          * Creates a time zone name iterator that never yields any elements.
          */
-        public fun empty(): TimeZoneNameIter = TimeZoneNameIter(it = ArrayDeque((mutableListOf()).toList()))
-
-        /**
-         * Creates a time zone name iterator that yields the elements from the
-         * iterator given. (They are collected into a `List`.)
-         */
-        public fun fromIter(it: Any): TimeZoneNameIter {
-            val names: List<TimeZoneName> = it.map({ name -> TimeZoneName.new(name.into()) }).toMutableList()
-            return TimeZoneNameIter(it = ArrayDeque(names))
-        }
+        public fun empty(): TimeZoneNameIter = TimeZoneNameIter(it = io.github.kotlinmania.rustlang.core.iter.sources.empty.empty())
     }
 }
 
@@ -609,7 +557,10 @@ public open class TimeZoneNameIter(
  * The scope parameter corresponds to the scope of the
  * `TimeZoneDatabase` from which this name was created.
  */
-public open class TimeZoneName(
+public open class TimeZoneName internal constructor(
+    lifetimeCtorArg: PhantomData<String>,
+    public var name: io.github.kotlinmania.rustlang.core.convert.Nothing,
+) {
     /**
      * The scope of the tzdb.
      *
@@ -618,9 +569,9 @@ public open class TimeZoneName(
      * return strings directly from the embedded data. Or perhaps a "compile
      * time" TZif or some such.
      */
-    public var lifetime: Unit,
-    public var name: String,
-) {
+    public var lifetime: PhantomData<String> = lifetimeCtorArg
+        internal set
+
     public open fun clone(): TimeZoneName = TimeZoneName(lifetime, name)
 
     /**
@@ -630,18 +581,19 @@ public open class TimeZoneName(
      * which may be shorter than the scope `d` of the originating
      * `TimeZoneDatabase`.
      */
-    public open fun asStr(): String = this.name
-
-    public open fun fmt(f: StringBuilder) {
-        f.append("${this.asStr()}")
+    public open fun asStr(): String {
+        error("unreachable")
     }
 
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append("${this.asStr()}"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
+
     public companion object {
-        /**
-         * Returns a new time zone name from the string given.
-         *
-         * The scope returned is inferred according to the caller's context.
-         */
-        public fun new(name: String): TimeZoneName = TimeZoneName(lifetime = Unit, name = name)
+        public operator fun invoke(
+            lifetime: PhantomData<String>,
+            name: io.github.kotlinmania.rustlang.core.convert.Nothing,
+        ): TimeZoneName = TimeZoneName(
+            lifetimeCtorArg = lifetime,
+            name = name,
+        )
     }
 }

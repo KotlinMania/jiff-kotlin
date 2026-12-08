@@ -1,8 +1,6 @@
 // port-lint: tests shared/util/itime.rs
 package io.github.kotlinmania.jiff.shared.util.itime
 
-import io.github.kotlinmania.rustlang.core.result.Result
-
 // This module defines the internal core time data types.
 //
 // This includes physical time (i.e., a timestamp) and civil time.
@@ -30,8 +28,8 @@ public class ItimeInlineTests {
     public fun roundtripEpochdayDate() {
         for (year in -9999..9999) {
             for (month in 1..12) {
-                for (day in 1..daysInMonth(year, month)) {
-                    val date = IDate(year = year, month = month, day = day)
+                for (day in 1..daysInMonth(year.toShort(), month.toByte())) {
+                    val date = IDate(year = year.toShort(), month = month.toByte(), day = day)
                     val epochDay = date.toEpochDay()
                     val dateRoundtrip = epochDay.toDate()
                     check(date == dateRoundtrip)
@@ -54,7 +52,7 @@ public class ItimeInlineTests {
     public fun roundtripNanosecondTime() {
         for (second in 0..86399) {
             for (nanosecond in listOf(0, 250000000, 500000000, 750000000, 900000000)) {
-                val nanosecond1 = ITimeNanosecond(nanosecond = (second * 1000000000L + nanosecond))
+                val nanosecond1 = ITimeNanosecond(nanosecond = (second * 1000000000 + nanosecond))
                 val time = nanosecond1.toTime()
                 val nanosecondRoundtrip = time.toNanosecond()
                 check(nanosecond1 == nanosecondRoundtrip)

@@ -13,38 +13,36 @@ import io.github.kotlinmania.jiff.duration.Duration
 import io.github.kotlinmania.jiff.duration.SDuration
 import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.fmt.StdFmtWrite
 import io.github.kotlinmania.jiff.fmt.strtime.Display
 import io.github.kotlinmania.jiff.fmt.strtime.parse
 import io.github.kotlinmania.jiff.fmt.temporal.DEFAULT_DATETIME_PARSER
 import io.github.kotlinmania.jiff.fmt.temporal.DateTimePrinter
-import io.github.kotlinmania.jiff.serde.Deserialize
-import io.github.kotlinmania.jiff.serde.Deserializer
-import io.github.kotlinmania.jiff.serde.Serialize
-import io.github.kotlinmania.jiff.serde.Serializer
-import io.github.kotlinmania.jiff.serde.de
 import io.github.kotlinmania.jiff.shared.util.itime.IDateTime
 import io.github.kotlinmania.jiff.signedduration.SignedDuration
 import io.github.kotlinmania.jiff.span.Span
 import io.github.kotlinmania.jiff.span.SpanRound
 import io.github.kotlinmania.jiff.span.Unit
 import io.github.kotlinmania.jiff.tz.ambiguous.AmbiguousOffset
-import io.github.kotlinmania.jiff.tz.db
+import io.github.kotlinmania.jiff.tz.db.db
 import io.github.kotlinmania.jiff.tz.timezone.TimeZone
 import io.github.kotlinmania.jiff.util.rangeint.Composite
 import io.github.kotlinmania.jiff.util.rangeint.RInto
+import io.github.kotlinmania.jiff.util.rangeint.unzip2
 import io.github.kotlinmania.jiff.util.round.increment.forDatetime
 import io.github.kotlinmania.jiff.util.round.mode.RoundMode
-import io.github.kotlinmania.jiff.util.t.C
 import io.github.kotlinmania.jiff.util.t.NANOS_PER_CIVIL_DAY
 import io.github.kotlinmania.jiff.util.t.NoUnits128
 import io.github.kotlinmania.jiff.util.t.SpanDays
 import io.github.kotlinmania.jiff.util.t.SpanNanoseconds
 import io.github.kotlinmania.jiff.util.t.ZonedDayNanoseconds
+import io.github.kotlinmania.jiff.util.t.c
 import io.github.kotlinmania.jiff.util.t.sign
 import io.github.kotlinmania.jiff.zoned.Zoned
-import io.github.kotlinmania.rustlang.core.cmp.max
+import io.github.kotlinmania.rustlang.core.convert.AsRef
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
+import io.github.kotlinmania.rustlang.core.fmt.precision
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.num.checkedMul
 import io.github.kotlinmania.rustlang.core.num.checkedSub
@@ -57,8 +55,6 @@ import io.github.kotlinmania.rustlang.core.ops.arith.Sub
 import io.github.kotlinmania.rustlang.core.ops.arith.SubAssign
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.time.Duration as UnsignedDuration
-
-public typealias Value = DateTime
 
 /**
  * A representation of a civil datetime in the Gregorian calendar.
@@ -84,20 +80,24 @@ public typealias Value = DateTime
  * [std.str.FromStr] and [std.fmt.Display]:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.DateTime
  *
- * val dt: DateTime = "2024-06-19 15:22:45".parse(DateTime.parse).getOrElse { return Result.failure(it) }
+ * val dt: DateTime = when (val tryResult = "2024-06-19 15:22:45".parse(DateTime.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(dt.toString() == "2024-06-19T15:22:45")
+ * return Result.Ok(Unit)
  * ```
  *
  * A civil `DateTime` can also be parsed from something that _contains_ a
  * datetime, but with perhaps other data (such as an offset or time zone):
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.DateTime
  *
- * val dt: DateTime = "2024-06-19T15:22:45-04[America/NewYork]".parse(DateTime.parse).getOrElse { return Result.failure(it) }
+ * val dt: DateTime = when (val tryResult = "2024-06-19T15:22:45-04[America/NewYork]".parse(DateTime.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(dt.toString() == "2024-06-19T15:22:45")
+ * return Result.Ok(Unit)
  * ```
  *
  * For more information on the specific format supported, see the
@@ -118,11 +118,13 @@ public typealias Value = DateTime
  * of `60`, then it is automatically constrained to `59`:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.DateTime
  * import jiff.civil.date
  *
- * val dt: DateTime = "2016-12-31 23:59:60".parse(DateTime.parse).getOrElse { return Result.failure(it) }
+ * val dt: DateTime = when (val tryResult = "2016-12-31 23:59:60".parse(DateTime.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(dt == date(2016, 12, 31).at(23, 59, 59, 0))
+ * return Result.Ok(Unit)
  * ```
  *
  * # Comparisons
@@ -182,18 +184,21 @@ public typealias Value = DateTime
  * (as exemplified above), but we can ask for bigger units:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.civil.date
  *
  * val datetime1 = date(2024, 5, 3).at(23, 30, 0, 0)
  * val datetime2 = date(2024, 2, 25).at(7, 0, 0, 0)
- * check(datetime1.since(Pair(Unit.Year, datetime2)).getOrElse { return Result.failure(it) } == 2.months().days(7).hours(16).minutes(30).fieldwise())
+ * check(when (val tryResult = datetime1.since(Pair(Unit.Year, datetime2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 2.months().days(7).hours(16).minutes(30).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * Or even round the span returned:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.ToSpan
  * import jiff.Unit
@@ -202,10 +207,11 @@ public typealias Value = DateTime
  *
  * val datetime1 = date(2024, 5, 3).at(23, 30, 0, 0)
  * val datetime2 = date(2024, 2, 25).at(7, 0, 0, 0)
- * check(datetime1.since(DateTimeDifference.new(datetime2).smallest(Unit.Day).largest(Unit.Year)).getOrElse { return Result.failure(it) } == 2.months().days(7).fieldwise())
+ * check(when (val tryResult = datetime1.since(DateTimeDifference.new(datetime2).smallest(Unit.Day).largest(Unit.Year))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 2.months().days(7).fieldwise())
  * // `DateTimeDifference` uses truncation as a rounding mode by default,
  * // but you can set the rounding mode to break ties away from zero:
- * check(datetime1.since(DateTimeDifference.new(datetime2).smallest(Unit.Day).largest(Unit.Year).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) } == 2.months().days(8).fieldwise())
+ * check(when (val tryResult = datetime1.since(DateTimeDifference.new(datetime2).smallest(Unit.Day).largest(Unit.Year).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 2.months().days(8).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * # Rounding
@@ -215,23 +221,25 @@ public typealias Value = DateTime
  * showing how to round to the nearest third hour:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Unit
  * import jiff.civil.DateTimeRound
  * import jiff.civil.date
  *
  * val dt = date(2024, 6, 19).at(16, 27, 29, 999999999)
- * check(dt.round(DateTimeRound.new().smallest(Unit.Hour).increment(3)).getOrElse { return Result.failure(it) } == date(2024, 6, 19).at(15, 0, 0, 0))
+ * check(when (val tryResult = dt.round(DateTimeRound.new().smallest(Unit.Hour).increment(3))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 19).at(15, 0, 0, 0))
  * // Or alternatively, make use of the `From<(Unit, Long)> for DateTimeRound`
  * // trait implementation:
- * check(dt.round(Pair(Unit.Hour, 3)).getOrElse { return Result.failure(it) } == date(2024, 6, 19).at(15, 0, 0, 0))
+ * check(when (val tryResult = dt.round(Pair(Unit.Hour, 3))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 19).at(15, 0, 0, 0))
+ * return Result.Ok(Unit)
  * ```
  *
  * See [DateTime.round] for more details.
  */
 public open class DateTime(
-    public var date: Date,
-    public var time: Time,
-) : FromStr<Error>, Add<Span, DateTime>, AddAssign<Span>, Sub<Span, DateTime>, SubAssign<Span>, Serialize, Deserialize {
+    internal var date: Date,
+    internal var time: Time,
+) : Add<Span, DateTime>, AddAssign<Span>, Sub<Span, DateTime>, SubAssign<Span> {
     public open fun clone(): DateTime = DateTime(date, time)
 
     /**
@@ -254,14 +262,16 @@ public open class DateTime(
      * But with the builder, you can set values in any order:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val dt1 = date(2024, 10, 31).at(0, 0, 0, 0)
-     * val dt2 = dt1.with().month(11).day(30).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().month(11).day(30).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2 == date(2024, 11, 30).at(0, 0, 0, 0))
      * val dt11 = date(2024, 4, 30).at(0, 0, 0, 0)
-     * val dt21 = dt11.with().day(31).month(7).build().getOrElse { return Result.failure(it) }
+     * val dt21 = when (val tryResult = dt11.with().day(31).month(7).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt21 == date(2024, 7, 31).at(0, 0, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun with(): DateTimeWith = DateTimeWith.new(this)
@@ -465,12 +475,14 @@ public open class DateTime(
      * fractional part as a nanosecond:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val dt1 = date(2000, 1, 2).at(3, 4, 5, 123456789)
      * check(dt1.subsecNanosecond() == 123456789)
-     * val dt2 = dt1.with().millisecond(333).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().millisecond(333).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.subsecNanosecond() == 333456789)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: nanoseconds from a timestamp
@@ -479,15 +491,16 @@ public open class DateTime(
      * manifests from a specific timestamp.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.civil
      *
      * // 1,234 nanoseconds after the Unix epoch.
-     * val zdt = Timestamp.new(0, 1234).getOrElse { return Result.failure(it) }.inTz("UTC").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = when (val tryResult = Timestamp.new(0, 1234)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.inTz("UTC")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val dt = zdt.datetime()
      * check(dt.subsecNanosecond() == 1234)
      * // 1,234 nanoseconds before the Unix epoch.
-     * val zdt1 = Timestamp.new(0, -1234).getOrElse { return Result.failure(it) }.inTz("UTC").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = when (val tryResult = Timestamp.new(0, -1234)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.inTz("UTC")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val dt1 = zdt1.datetime()
      * // The nanosecond is equal to `1_000_000_000 - 1_234`.
      * check(dt1.subsecNanosecond() == 999998766)
@@ -495,6 +508,7 @@ public open class DateTime(
      * check(dt1.hour() == 23)
      * check(dt1.minute() == 59)
      * check(dt1.second() == 59)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun subsecNanosecond(): Int = this.time().subsecNanosecond()
@@ -735,17 +749,19 @@ public open class DateTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.DateTime
      * import jiff.civil.date
      *
      * val dt = date(2024, 2, 28).at(7, 30, 0, 0)
-     * check(dt.tomorrow().getOrElse { return Result.failure(it) } == date(2024, 2, 29).at(7, 30, 0, 0))
+     * check(when (val tryResult = dt.tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 2, 29).at(7, 30, 0, 0))
      * // The max doesn't have a tomorrow.
      * check(DateTime.MAX.tomorrow().isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun tomorrow(): Result<DateTime, Error> {
-        return Result.Ok<DateTime, Error>(DateTime.fromParts(when (val tryResult = this.date().tomorrow()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }, this.time()))
+        return Result.Ok<DateTime, Error>(DateTime.fromParts(when (val tryResult = this.date().tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }, this.time()))
     }
 
     /**
@@ -760,17 +776,19 @@ public open class DateTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.DateTime
      * import jiff.civil.date
      *
      * val dt = date(2024, 3, 1).at(7, 30, 0, 0)
-     * check(dt.yesterday().getOrElse { return Result.failure(it) } == date(2024, 2, 29).at(7, 30, 0, 0))
+     * check(when (val tryResult = dt.yesterday()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 2, 29).at(7, 30, 0, 0))
      * // The min doesn't have a yesterday.
      * check(DateTime.MIN.yesterday().isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun yesterday(): Result<DateTime, Error> {
-        return Result.Ok<DateTime, Error>(DateTime.fromParts(when (val tryResult = this.date().yesterday()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }, this.time()))
+        return Result.Ok<DateTime, Error>(DateTime.fromParts(when (val tryResult = this.date().yesterday()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }, this.time()))
     }
 
     /**
@@ -795,46 +813,52 @@ public open class DateTime(
      * beginning of the month:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * val dt = date(2017, 3, 1).at(7, 30, 0, 0)
-     * val secondFriday = dt.nthWeekdayOfMonth(2, Weekday.Friday).getOrElse { return Result.failure(it) }
+     * val secondFriday = when (val tryResult = dt.nthWeekdayOfMonth(2, Weekday.Friday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(secondFriday == date(2017, 3, 10).at(7, 30, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * This shows how to do the reverse of the above. That is, the nth _last_
      * weekday in a month:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * val dt = date(2024, 3, 1).at(7, 30, 0, 0)
-     * val lastThursday = dt.nthWeekdayOfMonth(-1, Weekday.Thursday).getOrElse { return Result.failure(it) }
+     * val lastThursday = when (val tryResult = dt.nthWeekdayOfMonth(-1, Weekday.Thursday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(lastThursday == date(2024, 3, 28).at(7, 30, 0, 0))
-     * val secondLastThursday = dt.nthWeekdayOfMonth(-2, Weekday.Thursday).getOrElse { return Result.failure(it) }
+     * val secondLastThursday = when (val tryResult = dt.nthWeekdayOfMonth(-2, Weekday.Thursday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(secondLastThursday == date(2024, 3, 21).at(7, 30, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * This routine can return an error if there isn't an `nth` weekday
      * for this month. For example, March 2024 only has 4 Mondays:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * val dt = date(2024, 3, 25).at(7, 30, 0, 0)
-     * val fourthMonday = dt.nthWeekdayOfMonth(4, Weekday.Monday).getOrElse { return Result.failure(it) }
+     * val fourthMonday = when (val tryResult = dt.nthWeekdayOfMonth(4, Weekday.Monday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(fourthMonday == date(2024, 3, 25).at(7, 30, 0, 0))
      * // There is no 5th Monday.
      * check(dt.nthWeekdayOfMonth(5, Weekday.Monday).isErr())
      * // Same goes for counting backwards.
      * check(dt.nthWeekdayOfMonth(-5, Weekday.Monday).isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun nthWeekdayOfMonth(nth: Byte, weekday: Weekday): Result<DateTime, Error> {
-        val date = when (val tryResult = this.date().nthWeekdayOfMonth(nth, weekday)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+        val date = when (val tryResult = this.date().nthWeekdayOfMonth(nth, weekday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
         return Result.Ok<DateTime, Error>(DateTime.fromParts(date, this.time()))
     }
 
@@ -865,6 +889,7 @@ public open class DateTime(
      * time:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
@@ -872,21 +897,23 @@ public open class DateTime(
      * val dt = date(2024, 3, 10).at(7, 30, 0, 0)
      * check(dt.weekday() == Weekday.Sunday)
      * // The first next Monday is tomorrow!
-     * val nextMonday = dt.nthWeekday(1, Weekday.Monday).getOrElse { return Result.failure(it) }
+     * val nextMonday = when (val tryResult = dt.nthWeekday(1, Weekday.Monday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(nextMonday == date(2024, 3, 11).at(7, 30, 0, 0))
      * // But the next Sunday is a week away, because this doesn't
      * // include the current weekday.
-     * val nextSunday = dt.nthWeekday(1, Weekday.Sunday).getOrElse { return Result.failure(it) }
+     * val nextSunday = when (val tryResult = dt.nthWeekday(1, Weekday.Sunday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(nextSunday == date(2024, 3, 17).at(7, 30, 0, 0))
      * // "not this Thursday, but next Thursday"
-     * val nextNextThursday = dt.nthWeekday(2, Weekday.Thursday).getOrElse { return Result.failure(it) }
+     * val nextNextThursday = when (val tryResult = dt.nthWeekday(2, Weekday.Thursday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(nextNextThursday == date(2024, 3, 21).at(7, 30, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * This example shows how to find the "nth" weekday going backwards in
      * time:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
@@ -894,14 +921,15 @@ public open class DateTime(
      * val dt = date(2024, 3, 10).at(7, 30, 0, 0)
      * check(dt.weekday() == Weekday.Sunday)
      * // "last Saturday" was yesterday!
-     * val lastSaturday = dt.nthWeekday(-1, Weekday.Saturday).getOrElse { return Result.failure(it) }
+     * val lastSaturday = when (val tryResult = dt.nthWeekday(-1, Weekday.Saturday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(lastSaturday == date(2024, 3, 9).at(7, 30, 0, 0))
      * // "last Sunday" was a week ago.
-     * val lastSunday = dt.nthWeekday(-1, Weekday.Sunday).getOrElse { return Result.failure(it) }
+     * val lastSunday = when (val tryResult = dt.nthWeekday(-1, Weekday.Sunday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(lastSunday == date(2024, 3, 3).at(7, 30, 0, 0))
      * // "not last Thursday, but the one before"
-     * val prevPrevThursday = dt.nthWeekday(-2, Weekday.Thursday).getOrElse { return Result.failure(it) }
+     * val prevPrevThursday = when (val tryResult = dt.nthWeekday(-2, Weekday.Thursday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(prevPrevThursday == date(2024, 2, 29).at(7, 30, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * This example shows that overflow results in an error in either
@@ -927,13 +955,15 @@ public open class DateTime(
      * [DateTime.nthWeekdayOfMonth]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * val march = date(2024, 3, 1).at(0, 0, 0, 0)
-     * val lastSunday = march.nthWeekdayOfMonth(-1, Weekday.Sunday).getOrElse { return Result.failure(it) }
-     * val dstStartsOn = lastSunday.nthWeekday(-1, Weekday.Friday).getOrElse { return Result.failure(it) }
+     * val lastSunday = when (val tryResult = march.nthWeekdayOfMonth(-1, Weekday.Sunday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val dstStartsOn = when (val tryResult = lastSunday.nthWeekday(-1, Weekday.Friday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dstStartsOn == date(2024, 3, 29).at(0, 0, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: getting the start of the week
@@ -944,16 +974,18 @@ public open class DateTime(
      * both.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * val dt = date(2024, 3, 15).at(7, 30, 0, 0)
      * // For weeks starting with Sunday.
-     * val startOfWeek = dt.tomorrow().getOrElse { return Result.failure(it) }.nthWeekday(-1, Weekday.Sunday).getOrElse { return Result.failure(it) }
+     * val startOfWeek = when (val tryResult = when (val tryResult = dt.tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.nthWeekday(-1, Weekday.Sunday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(startOfWeek == date(2024, 3, 10).at(7, 30, 0, 0))
      * // For weeks starting with Monday.
-     * val startOfWeek1 = dt.tomorrow().getOrElse { return Result.failure(it) }.nthWeekday(-1, Weekday.Monday).getOrElse { return Result.failure(it) }
+     * val startOfWeek1 = when (val tryResult = when (val tryResult = dt.tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.nthWeekday(-1, Weekday.Monday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(startOfWeek1 == date(2024, 3, 11).at(7, 30, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * In the above example, we first get the date after the current one
@@ -961,22 +993,24 @@ public open class DateTime(
      * works as expected even at the boundaries of a week:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Time
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * // The start of the week.
      * val dt = date(2024, 3, 10).at(0, 0, 0, 0)
-     * val startOfWeek = dt.tomorrow().getOrElse { return Result.failure(it) }.nthWeekday(-1, Weekday.Sunday).getOrElse { return Result.failure(it) }
+     * val startOfWeek = when (val tryResult = when (val tryResult = dt.tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.nthWeekday(-1, Weekday.Sunday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(startOfWeek == date(2024, 3, 10).at(0, 0, 0, 0))
      * // The end of the week.
      * val dt1 = date(2024, 3, 16).at(23, 59, 59, 999999999)
-     * val startOfWeek1 = dt1.tomorrow().getOrElse { return Result.failure(it) }.nthWeekday(-1, Weekday.Sunday).getOrElse { return Result.failure(it) }.with().time(Time.midnight()).build().getOrElse { return Result.failure(it) }
+     * val startOfWeek1 = when (val tryResult = when (val tryResult = when (val tryResult = dt1.tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.nthWeekday(-1, Weekday.Sunday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.with().time(Time.midnight()).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(startOfWeek1 == date(2024, 3, 10).at(0, 0, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun nthWeekday(nth: Int, weekday: Weekday): Result<DateTime, Error> {
-        val date = when (val tryResult = this.date().nthWeekday(nth, weekday)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+        val date = when (val tryResult = this.date().nthWeekday(nth, weekday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
         return Result.Ok<DateTime, Error>(DateTime.fromParts(date, this.time()))
     }
 
@@ -1103,11 +1137,13 @@ public open class DateTime(
      * zone:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.DateTime
      *
-     * val dt: DateTime = "2024-06-20 15:06".parse(DateTime.parse).getOrElse { return Result.failure(it) }
-     * val zdt = dt.inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val dt: DateTime = when (val tryResult = "2024-06-20 15:06".parse(DateTime.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt = when (val tryResult = dt.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.toString() == "2024-06-20T15:06:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: dealing with ambiguity
@@ -1125,21 +1161,23 @@ public open class DateTime(
      * by default:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.DateTime
      *
      * // This is the gap, where by default we select the later time.
-     * val dt: DateTime = "2024-03-10 02:30".parse(DateTime.parse).getOrElse { return Result.failure(it) }
-     * val zdt = dt.inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val dt: DateTime = when (val tryResult = "2024-03-10 02:30".parse(DateTime.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt = when (val tryResult = dt.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.toString() == "2024-03-10T03:30:00-04:00[America/NewYork]")
      * // This is the fold, where by default we select the earlier time.
-     * val dt1: DateTime = "2024-11-03 01:30".parse(DateTime.parse).getOrElse { return Result.failure(it) }
-     * val zdt1 = dt1.inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val dt1: DateTime = when (val tryResult = "2024-11-03 01:30".parse(DateTime.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt1 = when (val tryResult = dt1.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Since this is a fold, the wall clock time is repeated. It might be
      * // hard to see that this is the earlier time, but notice the offset:
      * // it is the offset for DST time in New York. The later time, or the
      * // repetition of the 1 o'clock hour, would occur in standard time,
      * // which is an offset of -05 for New York.
      * check(zdt1.toString() == "2024-11-03T01:30:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: errors
@@ -1192,7 +1230,7 @@ public open class DateTime(
      * clock time.
      */
     public open fun inTz(timeZoneName: String): Result<Zoned, Error> {
-        val tz = when (val tryResult = db().get(timeZoneName)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val tz = when (val tryResult = db().get(timeZoneName)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return this.toZoned(tz)
     }
 
@@ -1227,15 +1265,18 @@ public open class DateTime(
      * offset:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
      * import jiff.tz.TimeZone
+     * import jiff.tz.offset
      *
-     * val tz = TimeZone.fixed(tz.offset(-4))
-     * val zdt = date(2024, 6, 20).at(17, 3, 0, 0).toZoned(tz).getOrElse { return Result.failure(it) }
+     * val tz = TimeZone.fixed(offset(-4))
+     * val zdt = when (val tryResult = date(2024, 6, 20).at(17, 3, 0, 0).toZoned(tz)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // A time zone annotation is still included in the printable version
      * // of the Zoned value, but it is fixed to a particular offset.
      * check(zdt.toString() == "2024-06-20T17:03:00-04:00[-04:00]")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: POSIX time zone strings
@@ -1246,17 +1287,19 @@ public open class DateTime(
      * minutes, which is atypical.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz.TimeZone
      *
-     * val tz = TimeZone.posix("NST3:30NDT,M3.2.0,M11.1.0").getOrElse { return Result.failure(it) }
-     * val zdt = date(2024, 6, 20).at(17, 3, 0, 0).toZoned(tz).getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = TimeZone.posix("NST3:30NDT,M3.2.0,M11.1.0")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt = when (val tryResult = date(2024, 6, 20).at(17, 3, 0, 0).toZoned(tz)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // There isn't any agreed upon mechanism for transmitting a POSIX time
      * // zone string within an RFC 9557 TZ annotation, so Jiff just emits the
      * // offset. In practice, POSIX TZ strings are rarely user facing anyway.
      * // (They are still in widespread use as an implementation detail of the
      * // IANA Time Zone Database however.)
      * check(zdt.toString() == "2024-06-20T17:03:00-02:30[-02:30]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toZoned(tz: TimeZone): Result<Zoned, Error> {
@@ -1299,19 +1342,19 @@ public open class DateTime(
             when (val matchVal = ambTs.offset()) {
                 is AmbiguousOffset.Unambiguous -> {
                     val offset = matchVal.offset
-                    val ts = when (val tryResult = offset.toTimestamp(dt)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+                    val ts = when (val tryResult = offset.toTimestamp(dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
                     Triple(offset, ts, dt)
                 }
                 is AmbiguousOffset.Gap -> {
                     val before = matchVal.before
-                    val ts1 = when (val tryResult = before.toTimestamp(dt)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+                    val ts1 = when (val tryResult = before.toTimestamp(dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
                     val offset1 = tz.toOffset(ts1)
                     val dt1 = offset1.toDatetime(ts1)
                     Triple(offset1, ts1, dt1)
                 }
                 is AmbiguousOffset.Fold -> {
                     val before1 = matchVal.before
-                    val ts2 = when (val tryResult = before1.toTimestamp(dt)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+                    val ts2 = when (val tryResult = before1.toTimestamp(dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
                     val offset2 = tz.toOffset(ts2)
                     val dt2 = offset2.toDatetime(ts2)
                     Triple(offset2, ts2, dt2)
@@ -1353,15 +1396,17 @@ public open class DateTime(
      * creation of spans.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
      * val dt = date(1995, 12, 7).at(3, 24, 30, 3500)
-     * val got = dt.checkedAdd(20.years().months(4).nanoseconds(500)).getOrElse { return Result.failure(it) }
+     * val got = when (val tryResult = dt.checkedAdd(20.years().months(4).nanoseconds(500))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(got == date(2016, 4, 7).at(3, 24, 30, 4000))
      * val dt1 = date(2019, 1, 31).at(15, 30, 0, 0)
-     * val got1 = dt1.checkedAdd(1.months()).getOrElse { return Result.failure(it) }
+     * val got1 = when (val tryResult = dt1.checkedAdd(1.months())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(got1 == date(2019, 2, 28).at(15, 30, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: available via addition operator
@@ -1381,11 +1426,13 @@ public open class DateTime(
      * # Example: negative spans are supported
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
      * val dt = date(2024, 3, 31).at(19, 5, 59, 999999999)
-     * check(dt.checkedAdd(-1.months()).getOrElse { return Result.failure(it) } == date(2024, 2, 29).at(19, 5, 59, 999999999))
+     * check(when (val tryResult = dt.checkedAdd(-1.months())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 2, 29).at(19, 5, 59, 999999999))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: error on overflow
@@ -1405,19 +1452,21 @@ public open class DateTime(
      * `DateTime`.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.civil.date
-     * import std.time.Duration
      *
      * val dt = date(2024, 2, 29).at(0, 0, 0, 0)
      * val dur = SignedDuration.fromHours(25)
-     * check(dt.checkedAdd(dur).getOrElse { return Result.failure(it) } == date(2024, 3, 1).at(1, 0, 0, 0))
-     * check(dt.checkedAdd(-dur).getOrElse { return Result.failure(it) } == date(2024, 2, 27).at(23, 0, 0, 0))
+     * check(when (val tryResult = dt.checkedAdd(dur)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 3, 1).at(1, 0, 0, 0))
+     * check(when (val tryResult = dt.checkedAdd(-dur)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 2, 27).at(23, 0, 0, 0))
      * val dur1 = Duration.fromSecs(25 * 60 * 60)
-     * check(dt.checkedAdd(dur1).getOrElse { return Result.failure(it) } == date(2024, 3, 1).at(1, 0, 0, 0))
+     * check(when (val tryResult = dt.checkedAdd(dur1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 3, 1).at(1, 0, 0, 0))
      * // One cannot negate an unsigned duration,
      * // but you can subtract it!
-     * check(dt.checkedSub(dur1).getOrElse { return Result.failure(it) } == date(2024, 2, 27).at(23, 0, 0, 0))
+     * check(when (val tryResult = dt.checkedSub(dur1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 2, 27).at(23, 0, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun checkedAdd(duration: DateTimeArithmetic): Result<DateTime, Error> {
@@ -1436,18 +1485,18 @@ public open class DateTime(
                     val newDate =
                         when (val tryResult = oldDate.checkedAdd(span).withContext({
                             err("failed to add {span} to {old_date}")
-                        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+                        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
                     Result.Ok<DateTime, Error>(DateTime.fromParts(newDate, oldTime))
                 }
                 matchVal.first == true && matchVal.second == false -> {
                     val (newTime, leftovers) =
                         when (val tryResult = oldTime.overflowingAdd(span).withContext({
                             err("failed to add {span} to {old_time}")
-                        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+                        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
                     val newDate1 =
                         when (val tryResult = oldDate.checkedAdd(leftovers).withContext({
                             err("failed to add overflowing span, {leftovers}, from adding {span} to {old_time}, to {old_date}")
-                        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+                        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
                     Result.Ok<DateTime, Error>(DateTime.fromParts(newDate1, newTime))
                 }
                 else -> this.checkedAddSpanGeneral(span)
@@ -1462,25 +1511,25 @@ public open class DateTime(
         val (newTime, leftovers) =
             when (val tryResult = oldTime.overflowingAdd(spanTime).withContext({
                 err("failed to add {span_time} to {old_time}")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
         val newDate =
             when (val tryResult = oldDate.checkedAdd(spanDate).withContext({
                 err("failed to add {span_date} to {old_date}")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
         val newDate1 =
             when (val tryResult = newDate.checkedAdd(leftovers).withContext({
                 err("failed to add overflowing span, {leftovers}, from adding {span_time} to {old_time}, to {new_date}")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
         return Result.Ok<DateTime, Error>(DateTime.fromParts(newDate1, newTime))
     }
 
     public open fun checkedAddDuration(duration: SignedDuration): Result<DateTime, Error> {
         val (date, time) = Pair(this.date(), this.time())
-        val (newTime, leftovers) = when (val tryResult = time.overflowingAddDuration(duration)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+        val (newTime, leftovers) = when (val tryResult = time.overflowingAddDuration(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
         val newDate =
             when (val tryResult = date.checkedAdd(leftovers).withContext({
                 err("failed to add overflowing signed duration, {leftovers:?}, from adding {duration:?} to {time},\n                 to {date}")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
         return Result.Ok<DateTime, Error>(DateTime.fromParts(newDate, newTime))
     }
 
@@ -1498,10 +1547,10 @@ public open class DateTime(
      * fails, it will result in a panic.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.civil.date
-     * import std.time.Duration
      *
      * val dt = date(1995, 12, 7).at(3, 24, 30, 3500)
      * check(dt - 20.years().months(4).nanoseconds(500) == date(1975, 8, 7).at(3, 24, 30, 3000))
@@ -1524,6 +1573,7 @@ public open class DateTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.civil.DateTime
@@ -1555,6 +1605,7 @@ public open class DateTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.civil.DateTime
@@ -1621,14 +1672,16 @@ public open class DateTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
      * val earlier = date(2006, 8, 24).at(22, 30, 0, 0)
      * val later = date(2019, 1, 31).at(21, 0, 0, 0)
-     * check(earlier.until(later).getOrElse { return Result.failure(it) } == 4542.days().hours(22).minutes(30).fieldwise())
+     * check(when (val tryResult = earlier.until(later)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 4542.days().hours(22).minutes(30).fieldwise())
      * // Flipping the dates is fine, but you'll get a negative span.
-     * check(later.until(earlier).getOrElse { return Result.failure(it) } == -4542.days().hours(22).minutes(30).fieldwise())
+     * check(when (val tryResult = later.until(earlier)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == -4542.days().hours(22).minutes(30).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: using bigger units
@@ -1638,6 +1691,7 @@ public open class DateTime(
      * trait implementation.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.date
@@ -1645,11 +1699,12 @@ public open class DateTime(
      * val dt1 = date(1995, 12, 7).at(3, 24, 30, 3500)
      * val dt2 = date(2019, 1, 31).at(15, 30, 0, 0)
      * // The default limits durations to using "days" as the biggest unit.
-     * val span = dt1.until(dt2).getOrElse { return Result.failure(it) }
+     * val span = when (val tryResult = dt1.until(dt2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span.toString() == "P8456DT12H5M29.9999965S")
      * // But we can ask for units all the way up to years.
-     * val span1 = dt1.until(Pair(Unit.Year, dt2)).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = dt1.until(Pair(Unit.Year, dt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1.toString() == "P23Y1M24DT12H5M29.9999965S")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: rounding the result
@@ -1661,6 +1716,8 @@ public open class DateTime(
      * in order to gain full configurability.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.DateTimeDifference
@@ -1668,11 +1725,12 @@ public open class DateTime(
      *
      * val dt1 = date(1995, 12, 7).at(3, 24, 30, 3500)
      * val dt2 = date(2019, 1, 31).at(15, 30, 0, 0)
-     * val span = dt1.until(DateTimeDifference.from(dt2).smallest(Unit.Second)).getOrElse { return Result.failure(it) }
-     * check("$span" == "8456d 12h 5m 29s")
+     * val span = when (val tryResult = dt1.until(DateTimeDifference.from(dt2).smallest(Unit.Second))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$span") == "8456d 12h 5m 29s")
      * // We can combine smallest and largest units too!
-     * val span1 = dt1.until(DateTimeDifference.from(dt2).smallest(Unit.Second).largest(Unit.Year)).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = dt1.until(DateTimeDifference.from(dt2).smallest(Unit.Second).largest(Unit.Year))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1.toString() == "P23Y1M24DT12H5M29S")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: units biggers than days inhibit reversibility
@@ -1682,23 +1740,25 @@ public open class DateTime(
      * original datetime. For example:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.date
      *
      * val dt1 = date(2024, 3, 2).at(0, 0, 0, 0)
      * val dt2 = date(2024, 5, 1).at(0, 0, 0, 0)
-     * val span = dt1.until(Pair(Unit.Month, dt2)).getOrElse { return Result.failure(it) }
+     * val span = when (val tryResult = dt1.until(Pair(Unit.Month, dt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span == 1.month().days(29).fieldwise())
-     * val maybeOriginal = dt2.checkedSub(span).getOrElse { return Result.failure(it) }
+     * val maybeOriginal = when (val tryResult = dt2.checkedSub(span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not the same as the original datetime!
      * check(maybeOriginal == date(2024, 3, 3).at(0, 0, 0, 0))
      * // But in the default configuration, days are always the biggest unit
      * // and reversibility is guaranteed.
-     * val span1 = dt1.until(dt2).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = dt1.until(dt2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1 == 60.days().fieldwise())
-     * val isOriginal = dt2.checkedSub(span1).getOrElse { return Result.failure(it) }
+     * val isOriginal = when (val tryResult = dt2.checkedSub(span1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(isOriginal == dt1)
+     * return Result.Ok(Unit)
      * ```
      *
      * This occurs because span are added as if by adding the biggest units
@@ -1709,7 +1769,7 @@ public open class DateTime(
      */
     public open fun until(other: DateTimeDifference): Result<Span, Error> {
         val args: DateTimeDifference = other
-        val span = when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val span = when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return if (args.roundingMayChangeSpan()) {
             span.round(args.round.relative(this))
         } else {
@@ -1742,7 +1802,7 @@ public open class DateTime(
      */
     public open fun since(other: DateTimeDifference): Result<Span, Error> {
         val args: DateTimeDifference = other
-        val span = -when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val span = -when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return if (args.roundingMayChangeSpan()) {
             span.round(args.round.relative(this))
         } else {
@@ -1800,6 +1860,7 @@ public open class DateTime(
      * be done for units like years or months.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.Span
      * import jiff.SpanRound
@@ -1809,7 +1870,7 @@ public open class DateTime(
      *
      * val dt1 = date(2024, 1, 1).at(0, 0, 0, 0)
      * val dt2 = date(2025, 4, 1).at(0, 0, 0, 0)
-     * val span = dt1.until(Pair(Unit.Year, dt2)).getOrElse { return Result.failure(it) }
+     * val span = when (val tryResult = dt1.until(Pair(Unit.Year, dt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span == 1.year().months(3).fieldwise())
      * val duration = dt1.durationUntil(dt2)
      * check(duration == SignedDuration.fromHours(456 * 24))
@@ -1818,8 +1879,9 @@ public open class DateTime(
      * // is the same length). Instead, you actually have to convert
      * // it to a span and then balance it by providing a relative date!
      * val options = SpanRound.new().largest(Unit.Year).relative(dt1)
-     * val span1 = Span.tryFrom(duration).getOrElse { return Result.failure(it) }.round(options).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = when (val tryResult = Span.tryFrom(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.round(options)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1 == 1.year().months(3).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: getting an unsigned duration
@@ -1829,17 +1891,19 @@ public open class DateTime(
      * [SignedDuration] and then convert it to a `std.time.Duration`:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.civil.date
-     * import std.time.Duration
      *
      * val dt1 = date(2024, 7, 1).at(0, 0, 0, 0)
      * val dt2 = date(2024, 8, 1).at(0, 0, 0, 0)
-     * val duration = Duration.tryFrom(dt1.durationUntil(dt2)).getOrElse { return Result.failure(it) }
+     * val duration = when (val tryResult = Duration.tryFrom(dt1.durationUntil(dt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(duration == Duration.fromSecs(31 * 24 * 60 * 60))
      * // Note that unsigned durations cannot represent all
      * // possible differences! If the duration would be negative,
      * // then the conversion fails:
      * check(Duration.tryFrom(dt2.durationUntil(dt1)).isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun durationUntil(other: DateTime): SignedDuration = SignedDuration.datetimeUntil(this, other)
@@ -1909,13 +1973,15 @@ public open class DateTime(
      * manually.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.civil.date
      *
      * val dt = date(2024, 6, 19).at(15, 0, 0, 0)
-     * check(dt.round(Unit.Day).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(0, 0, 0, 0))
+     * check(when (val tryResult = dt.round(Unit.Day)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 20).at(0, 0, 0, 0))
      * val dt1 = date(2024, 6, 19).at(10, 0, 0, 0)
-     * check(dt1.round(Unit.Day).getOrElse { return Result.failure(it) } == date(2024, 6, 19).at(0, 0, 0, 0))
+     * check(when (val tryResult = dt1.round(Unit.Day)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 19).at(0, 0, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: changing the rounding mode
@@ -1925,30 +1991,34 @@ public open class DateTime(
      * [RoundMode.Trunc] can be used too:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Unit
      * import jiff.civil.DateTimeRound
      * import jiff.civil.date
      *
      * val dt = date(2024, 6, 19).at(15, 0, 0, 0)
-     * check(dt.round(Unit.Day).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(0, 0, 0, 0))
+     * check(when (val tryResult = dt.round(Unit.Day)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 20).at(0, 0, 0, 0))
      * // The default will round up to the next day for any time past noon,
      * // but using truncation rounding will always round down.
-     * check(dt.round(DateTimeRound.new().smallest(Unit.Day).mode(RoundMode.Trunc)).getOrElse { return Result.failure(it) } == date(2024, 6, 19).at(0, 0, 0, 0))
+     * check(when (val tryResult = dt.round(DateTimeRound.new().smallest(Unit.Day).mode(RoundMode.Trunc))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 19).at(0, 0, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: rounding to the nearest 5 minute increment
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.civil.date
      *
      * // rounds down
      * val dt = date(2024, 6, 19).at(15, 27, 29, 999999999)
-     * check(dt.round(Pair(Unit.Minute, 5)).getOrElse { return Result.failure(it) } == date(2024, 6, 19).at(15, 25, 0, 0))
+     * check(when (val tryResult = dt.round(Pair(Unit.Minute, 5))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 19).at(15, 25, 0, 0))
      * // rounds up
      * val dt1 = date(2024, 6, 19).at(15, 27, 30, 0)
-     * check(dt1.round(Pair(Unit.Minute, 5)).getOrElse { return Result.failure(it) } == date(2024, 6, 19).at(15, 30, 0, 0))
+     * check(when (val tryResult = dt1.round(Pair(Unit.Minute, 5))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 19).at(15, 30, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: overflow error
@@ -1974,6 +2044,7 @@ public open class DateTime(
      * never fail:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Unit
      * import jiff.civil.DateTime
@@ -1981,8 +2052,9 @@ public open class DateTime(
      * import jiff.civil.date
      *
      * val round = DateTimeRound.new().smallest(Unit.Day).mode(RoundMode.Trunc)
-     * check(DateTime.MAX.round(round).getOrElse { return Result.failure(it) } == date(9999, 12, 31).at(0, 0, 0, 0))
-     * check(DateTime.MIN.round(round).getOrElse { return Result.failure(it) } == date(-9999, 1, 1).at(0, 0, 0, 0))
+     * check(when (val tryResult = DateTime.MAX.round(round)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(9999, 12, 31).at(0, 0, 0, 0))
+     * check(when (val tryResult = DateTime.MIN.round(round)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(-9999, 1, 1).at(0, 0, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun round(options: DateTimeRound): Result<DateTime, Error> {
@@ -2006,16 +2078,18 @@ public open class DateTime(
      * installation:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.datetime
      *
      * val start = datetime(2023, 7, 15, 16, 30, 0, 0)
-     * val end = start.checkedAdd(2.days()).getOrElse { return Result.failure(it) }
-     * var scanTimes = mutableListOf()
+     * val end = when (val tryResult = start.checkedAdd(2.days())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val scanTimes = Vec.new()
      * for (dt in start.series(5.hours()).takeWhile({ dt -> dt <= end })) {
-     *     scanTimes.add(dt)
+     *     scanTimes.push(dt)
      * }
-     * check(scanTimes == mutableListOf(datetime(2023, 7, 15, 16, 30, 0, 0), datetime(2023, 7, 15, 21, 30, 0, 0), datetime(2023, 7, 16, 2, 30, 0, 0), datetime(2023, 7, 16, 7, 30, 0, 0), datetime(2023, 7, 16, 12, 30, 0, 0), datetime(2023, 7, 16, 17, 30, 0, 0), datetime(2023, 7, 16, 22, 30, 0, 0), datetime(2023, 7, 17, 3, 30, 0, 0), datetime(2023, 7, 17, 8, 30, 0, 0), datetime(2023, 7, 17, 13, 30, 0, 0)))
+     * check(scanTimes == Vec.from(listOf(datetime(2023, 7, 15, 16, 30, 0, 0), datetime(2023, 7, 15, 21, 30, 0, 0), datetime(2023, 7, 16, 2, 30, 0, 0), datetime(2023, 7, 16, 7, 30, 0, 0), datetime(2023, 7, 16, 12, 30, 0, 0), datetime(2023, 7, 16, 17, 30, 0, 0), datetime(2023, 7, 16, 22, 30, 0, 0), datetime(2023, 7, 17, 3, 30, 0, 0), datetime(2023, 7, 17, 8, 30, 0, 0), datetime(2023, 7, 17, 13, 30, 0, 0))))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun series(period: Span): DateTimeSeries = DateTimeSeries(start = this, period = period, step = 0L)
@@ -2070,7 +2144,7 @@ public open class DateTime(
      * check(string == "Monday, July 15, 2024 at 16:24:59")
      * ```
      */
-    public open fun strftime(format: List<UByte>): Display = Display(fmt = format, tm = this.into())
+    public open fun strftime(format: List<UByte>): Display = Display(fmt = format, tm = BrokenDownTime.from((this)))
 
     /**
      * Converts a `DateTime` into a human readable datetime string.
@@ -2086,20 +2160,19 @@ public open class DateTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      * import jiff.civil.date
      *
      * val dt = date(2024, 6, 15).at(7, 0, 0, 123000000)
-     * check("$dt" == "2024-06-15T07:00:00.123000")
+     * check(RustAllocString.from("$dt") == "2024-06-15T07:00:00.123000")
      * // Precision values greater than 9 are clamped to 9.
-     * check("$dt" == "2024-06-15T07:00:00.123000000")
+     * check(RustAllocString.from("$dt") == "2024-06-15T07:00:00.123000000")
      * // A precision of 0 implies the entire fractional
      * // component is always truncated.
-     * check("$dt" == "2024-06-15T07:00:00")
+     * check(RustAllocString.from("$dt") == "2024-06-15T07:00:00")
      * ```
      */
-    public open fun fmt(f: StringBuilder) {
-        f.append((this).toString())
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append((this).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     /**
      * Converts a `DateTime` into an ISO 8601 compliant string.
@@ -2112,20 +2185,21 @@ public open class DateTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      * import jiff.civil.date
      *
      * val dt = date(2024, 6, 15).at(7, 0, 0, 123000000)
-     * check("$dt" == "2024-06-15T07:00:00.123000")
+     * check(RustAllocString.from("$dt") == "2024-06-15T07:00:00.123000")
      * // Precision values greater than 9 are clamped to 9.
-     * check("$dt" == "2024-06-15T07:00:00.123000000")
+     * check(RustAllocString.from("$dt") == "2024-06-15T07:00:00.123000000")
      * // A precision of 0 implies the entire fractional
      * // component is always truncated.
-     * check("$dt" == "2024-06-15T07:00:00")
+     * check(RustAllocString.from("$dt") == "2024-06-15T07:00:00")
      * ```
      */
-    public open fun fmtDisplay(f: StringBuilder) {
-        val precision = f.precision().map({ p -> UByte.tryFrom(p).unwrapOr(UByte.MAX_VALUE) })
-        DateTimePrinter.new().precision(precision).printDatetime(this, StdFmtWrite(f)).mapErr({ fmt.Error })
+    public open fun fmtDisplay(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
+        val precision = f.precision()?.let({ p -> UByte.tryFrom(p).unwrapOr(UByte.MAX_VALUE) })
+        return DateTimePrinter.new().precision(precision).printDatetime(this, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
     }
 
     /**
@@ -2142,7 +2216,7 @@ public open class DateTime(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [DateTime.checkedAdd].
      */
-    public open fun addAssign(rhs: Span) {
+    public override fun addAssign(rhs: Span) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -2161,7 +2235,7 @@ public open class DateTime(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [DateTime.checkedSub].
      */
-    public open fun subAssign(rhs: Span) {
+    public override fun subAssign(rhs: Span) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
@@ -2197,7 +2271,7 @@ public open class DateTime(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [DateTime.checkedAdd].
      */
-    public open fun addAssign(rhs: SignedDuration) {
+    public override fun addAssign(rhs: SignedDuration) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -2216,7 +2290,7 @@ public open class DateTime(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [DateTime.checkedSub].
      */
-    public open fun subAssign(rhs: SignedDuration) {
+    public override fun subAssign(rhs: SignedDuration) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
@@ -2235,7 +2309,7 @@ public open class DateTime(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [DateTime.checkedAdd].
      */
-    public open fun addAssign(rhs: UnsignedDuration) {
+    public override fun addAssign(rhs: UnsignedDuration) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -2254,12 +2328,24 @@ public open class DateTime(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [DateTime.checkedSub].
      */
-    public open fun subAssign(rhs: UnsignedDuration) {
+    public override fun subAssign(rhs: UnsignedDuration) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
 
-    public open fun <S : Serializer> serialize(serializer: S): Result<Ok, Error> = serializer.collectStr(this)
+    public override operator fun plus(rhs: Span): DateTime = this.add(rhs)
+
+    public override operator fun minus(rhs: Span): DateTime = this.sub(rhs)
+
+    public override operator fun minus(rhs: DateTime): Span = this.sub(rhs)
+
+    public override operator fun plus(rhs: SignedDuration): DateTime = this.add(rhs)
+
+    public override operator fun minus(rhs: SignedDuration): DateTime = this.sub(rhs)
+
+    public override operator fun plus(rhs: UnsignedDuration): DateTime = this.add(rhs)
+
+    public override operator fun minus(rhs: UnsignedDuration): DateTime = this.sub(rhs)
 
     public companion object {
         /**
@@ -2348,8 +2434,8 @@ public open class DateTime(
          * ```
          */
         public fun new(year: Short, month: Byte, day: Byte, hour: Byte, minute: Byte, second: Byte, subsecNanosecond: Int): Result<DateTime, Error> {
-            val date = when (val tryResult = Date.new(year, month, day)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
-            val time = when (val tryResult = Time.new(hour, minute, second, subsecNanosecond)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+            val date = when (val tryResult = Date.new(year, month, day)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+            val time = when (val tryResult = Time.new(hour, minute, second, subsecNanosecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
             return Result.Ok<DateTime, Error>(DateTime(date = date, time = time))
         }
 
@@ -2467,10 +2553,12 @@ public open class DateTime(
          * This example shows how to parse a civil datetime:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.civil.DateTime
          *
-         * val dt = DateTime.strptime("%F %H:%M", "2024-07-14 21:14").getOrElse { return Result.failure(it) }
+         * val dt = when (val tryResult = DateTime.strptime("%F %H:%M", "2024-07-14 21:14")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(dt.toString() == "2024-07-14T21:14:00")
+         * return Result.Ok(Unit)
          * ```
          */
         public fun strptime(format: AsRef<List<UByte>>, input: AsRef<List<UByte>>): Result<DateTime, Error> = parse(format, input).andThen({ tm -> tm.toDatetime() })
@@ -2493,19 +2581,6 @@ public open class DateTime(
          * Converts a [`Zoned`](Zoned) to a [DateTime].
          */
         public fun fromZoned(zdt: Zoned): DateTime = zdt.datetime()
-
-        public fun <D : Deserializer> deserialize(deserializer: D): Result<DateTime, Error> {
-            open class DateTimeVisitor : de.Visitor {
-                public open fun expecting(f: StringBuilder) {
-                    f.append("a datetime string")
-                }
-
-                public open fun <E : de.Error> visitBytes(value: List<UByte>): Result<DateTime, E> = DEFAULT_DATETIME_PARSER.parseDatetime(value).mapErr(de.Error::custom)
-
-                public open fun <E : de.Error> visitStr(value: String): Result<DateTime, E> = this.visitBytes(value.encodeToByteArray().map { it.toUByte() })
-            }
-            return deserializer.deserializeStr(DateTimeVisitor())
-        }
     }
 }
 
@@ -2560,15 +2635,17 @@ public open class DateTimeSeries(
  * # Example
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.core.time.Duration
  * import jiff.SignedDuration
  * import jiff.ToSpan
  * import jiff.civil.date
- * import std.time.Duration
  *
  * val dt = date(2024, 2, 29).at(0, 0, 0, 0)
- * check(dt.checkedAdd(1.year()).getOrElse { return Result.failure(it) } == date(2025, 2, 28).at(0, 0, 0, 0))
- * check(dt.checkedAdd(SignedDuration.fromHours(24)).getOrElse { return Result.failure(it) } == date(2024, 3, 1).at(0, 0, 0, 0))
- * check(dt.checkedAdd(Duration.fromSecs(24 * 60 * 60)).getOrElse { return Result.failure(it) } == date(2024, 3, 1).at(0, 0, 0, 0))
+ * check(when (val tryResult = dt.checkedAdd(1.year())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2025, 2, 28).at(0, 0, 0, 0))
+ * check(when (val tryResult = dt.checkedAdd(SignedDuration.fromHours(24))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 3, 1).at(0, 0, 0, 0))
+ * check(when (val tryResult = dt.checkedAdd(Duration.fromSecs(24 * 60 * 60))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 3, 1).at(0, 0, 0, 0))
+ * return Result.Ok(Unit)
  * ```
  */
 public open class DateTimeArithmetic(
@@ -2577,7 +2654,7 @@ public open class DateTimeArithmetic(
     public open fun clone(): DateTimeArithmetic = DateTimeArithmetic(duration)
 
     public open fun checkedAdd(dt: DateTime): Result<DateTime, Error> {
-        return when (val matchVal = when (val tryResult = this.duration.toSigned()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }) {
+        return when (val matchVal = when (val tryResult = this.duration.toSigned()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }) {
             is SDuration.Span -> {
                 val (span) = matchVal
                 dt.checkedAddSpan(span)
@@ -2590,7 +2667,7 @@ public open class DateTimeArithmetic(
     }
 
     public open fun checkedNeg(): Result<DateTimeArithmetic, Error> {
-        val duration = when (val tryResult = this.duration.checkedNeg()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTimeArithmetic, Error>(tryResult.errValue()) }
+        val duration = when (val tryResult = this.duration.checkedNeg()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTimeArithmetic, Error>(tryResult.errValue()) }
         return Result.Ok<DateTimeArithmetic, Error>(DateTimeArithmetic(duration = duration))
     }
 
@@ -2661,16 +2738,18 @@ public open class DateTimeArithmetic(
  * half-hour, with ties breaking away from zero.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.civil.DateTime
  * import jiff.civil.DateTimeDifference
  *
- * val dt1 = "2024-03-15 08:14:00.123456789".parse<DateTime>().getOrElse { return Result.failure(it) }
- * val dt2 = "2030-03-22 15:00".parse<DateTime>().getOrElse { return Result.failure(it) }
- * val span = dt1.until(DateTimeDifference.new(dt2).smallest(Unit.Minute).largest(Unit.Year).mode(RoundMode.HalfExpand).increment(30)).getOrElse { return Result.failure(it) }
+ * val dt1 = when (val tryResult = "2024-03-15 08:14:00.123456789".parse<DateTime>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val dt2 = when (val tryResult = "2030-03-22 15:00".parse<DateTime>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val span = when (val tryResult = dt1.until(DateTimeDifference.new(dt2).smallest(Unit.Minute).largest(Unit.Year).mode(RoundMode.HalfExpand).increment(30))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(span == 6.years().days(7).hours(7).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  */
 public open class DateTimeDifference(
@@ -2698,19 +2777,21 @@ public open class DateTimeDifference(
      * number of weeks.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.DateTime
      * import jiff.civil.DateTimeDifference
      *
-     * val dt1 = "2024-03-15 08:14".parse<DateTime>().getOrElse { return Result.failure(it) }
-     * val dt2 = "2030-11-22 08:30".parse<DateTime>().getOrElse { return Result.failure(it) }
-     * val span = dt1.until(DateTimeDifference.new(dt2).smallest(Unit.Week).largest(Unit.Week).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) }
+     * val dt1 = when (val tryResult = "2024-03-15 08:14".parse<DateTime>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val dt2 = when (val tryResult = "2030-11-22 08:30".parse<DateTime>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = dt1.until(DateTimeDifference.new(dt2).smallest(Unit.Week).largest(Unit.Week).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span == 349.weeks().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun smallest(unit: Unit): DateTimeDifference = this.copy(round = this.round.smallest(unit))
+    public open fun smallest(unit: Unit): DateTimeDifference = this.let { structBase0 -> DateTimeDifference(datetime = structBase0.datetime, round = this.round.smallest(unit)) }
 
     /**
      * Set the largest units allowed in the span returned.
@@ -2736,18 +2817,20 @@ public open class DateTimeDifference(
      * bigger than seconds.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.DateTime
      * import jiff.civil.DateTimeDifference
      *
-     * val dt1 = "2024-03-15 08:14".parse<DateTime>().getOrElse { return Result.failure(it) }
-     * val dt2 = "2030-11-22 08:30".parse<DateTime>().getOrElse { return Result.failure(it) }
-     * val span = dt1.until(DateTimeDifference.new(dt2).largest(Unit.Second)).getOrElse { return Result.failure(it) }
+     * val dt1 = when (val tryResult = "2024-03-15 08:14".parse<DateTime>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val dt2 = when (val tryResult = "2030-11-22 08:30".parse<DateTime>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = dt1.until(DateTimeDifference.new(dt2).largest(Unit.Second))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span == 211076160.seconds().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun largest(unit: Unit): DateTimeDifference = this.copy(round = this.round.largest(unit))
+    public open fun largest(unit: Unit): DateTimeDifference = this.let { structBase1 -> DateTimeDifference(datetime = structBase1.datetime, round = this.round.largest(unit)) }
 
     /**
      * Set the rounding mode.
@@ -2764,24 +2847,26 @@ public open class DateTimeDifference(
      * This shows how to always round "up" towards positive infinity.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.DateTime
      * import jiff.civil.DateTimeDifference
      *
-     * val dt1 = "2024-03-15 08:10".parse<DateTime>().getOrElse { return Result.failure(it) }
-     * val dt2 = "2024-03-15 08:11".parse<DateTime>().getOrElse { return Result.failure(it) }
-     * val span = dt1.until(DateTimeDifference.new(dt2).smallest(Unit.Hour).mode(RoundMode.Ceil)).getOrElse { return Result.failure(it) }
+     * val dt1 = when (val tryResult = "2024-03-15 08:10".parse<DateTime>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val dt2 = when (val tryResult = "2024-03-15 08:11".parse<DateTime>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = dt1.until(DateTimeDifference.new(dt2).smallest(Unit.Hour).mode(RoundMode.Ceil))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Only one minute elapsed, but we asked to always round up!
      * check(span == 1.hour().fieldwise())
      * // Since `Ceil` always rounds toward positive infinity, the behavior
      * // flips for a negative span.
-     * val span1 = dt1.since(DateTimeDifference.new(dt2).smallest(Unit.Hour).mode(RoundMode.Ceil)).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = dt1.since(DateTimeDifference.new(dt2).smallest(Unit.Hour).mode(RoundMode.Ceil))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1 == 0.hour().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun mode(mode: RoundMode): DateTimeDifference = this.copy(round = this.round.mode(mode))
+    public open fun mode(mode: RoundMode): DateTimeDifference = this.let { structBase2 -> DateTimeDifference(datetime = structBase2.datetime, round = this.round.mode(mode)) }
 
     /**
      * Set the rounding increment for the smallest unit.
@@ -2811,19 +2896,21 @@ public open class DateTimeDifference(
      * 5 minute increment.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.DateTime
      * import jiff.civil.DateTimeDifference
      *
-     * val dt1 = "2024-03-15 08:19".parse<DateTime>().getOrElse { return Result.failure(it) }
-     * val dt2 = "2024-03-15 12:52".parse<DateTime>().getOrElse { return Result.failure(it) }
-     * val span = dt1.until(DateTimeDifference.new(dt2).smallest(Unit.Minute).increment(5).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) }
+     * val dt1 = when (val tryResult = "2024-03-15 08:19".parse<DateTime>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val dt2 = when (val tryResult = "2024-03-15 12:52".parse<DateTime>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = dt1.until(DateTimeDifference.new(dt2).smallest(Unit.Minute).increment(5).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span == 4.hour().minutes(35).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun increment(increment: Long): DateTimeDifference = this.copy(round = this.round.increment(increment))
+    public open fun increment(increment: Long): DateTimeDifference = this.let { structBase3 -> DateTimeDifference(datetime = structBase3.datetime, round = this.round.increment(increment)) }
 
     /**
      * Returns true if and only if this configuration could change the span
@@ -2838,7 +2925,7 @@ public open class DateTimeDifference(
      */
     public open fun untilWithLargestUnit(dt1: DateTime): Result<Span, Error> {
         val dt2 = this.datetime
-        val largest = this.round.getLargest().unwrapOrElse({ this.round.getSmallest().max(Unit.Day) })
+        val largest = (this.round.getLargest() ?: this.round.getSmallest().max(Unit.Day))
         if (largest <= Unit.Day) {
             val diff = dt2.toNanosecond() - dt1.toNanosecond()
             // Note that this can fail! If largest unit is nanoseconds and the
@@ -2868,7 +2955,7 @@ public open class DateTimeDifference(
             }
             timeDiff += SpanNanoseconds.rfrom(NANOS_PER_CIVIL_DAY) * sign
         }
-        val dateSpan = when (val tryResult = d1.until(Pair(largest, d2))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val dateSpan = when (val tryResult = d1.until(Pair(largest, d2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(Span.fromInvariantNanoseconds(largest, timeDiff).expect("difference between time always fits in span").yearsRanged(dateSpan.getYearsRanged()).monthsRanged(dateSpan.getMonthsRanged()).weeksRanged(dateSpan.getWeeksRanged()).daysRanged(dateSpan.getDaysRanged()))
     }
 
@@ -2940,12 +3027,14 @@ public open class DateTimeDifference(
  * This example shows how to round a datetime to the nearest second:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Unit
  * import jiff.civil.DateTime
  * import jiff.civil.date
  *
- * val dt: DateTime = "2024-06-20 16:24:59.5".parse(DateTime.parse).getOrElse { return Result.failure(it) }
- * check(dt.round(Unit.Second).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(16, 25, 0, 0))
+ * val dt: DateTime = when (val tryResult = "2024-06-20 16:24:59.5".parse(DateTime.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = dt.round(Unit.Second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 20).at(16, 25, 0, 0))
+ * return Result.Ok(Unit)
  * ```
  *
  * The above makes use of the fact that `Unit` implements
@@ -2955,20 +3044,22 @@ public open class DateTimeDifference(
  * [RoundMode].
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.Unit
  * import jiff.civil.DateTime
  * import jiff.civil.DateTimeRound
  * import jiff.civil.date
  *
- * val dt: DateTime = "2024-06-20 16:24:59.5".parse(DateTime.parse).getOrElse { return Result.failure(it) }
- * check(dt.round(DateTimeRound.new().smallest(Unit.Second).mode(RoundMode.Trunc)).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(16, 24, 59, 0))
+ * val dt: DateTime = when (val tryResult = "2024-06-20 16:24:59.5".parse(DateTime.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = dt.round(DateTimeRound.new().smallest(Unit.Second).mode(RoundMode.Trunc))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 20).at(16, 24, 59, 0))
+ * return Result.Ok(Unit)
  * ```
  */
 public open class DateTimeRound(
-    public var smallest: Unit,
-    public var mode: RoundMode,
-    public var increment: Long,
+    internal var smallest: Unit,
+    internal var mode: RoundMode,
+    internal var increment: Long,
 ) {
     public open fun clone(): DateTimeRound = DateTimeRound(smallest, mode, increment)
 
@@ -2992,17 +3083,19 @@ public open class DateTimeRound(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.civil.DateTimeRound
      * import jiff.civil.date
      *
      * val dt = date(2024, 6, 20).at(3, 25, 30, 0)
-     * check(dt.round(DateTimeRound.new().smallest(Unit.Minute)).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(3, 26, 0, 0))
+     * check(when (val tryResult = dt.round(DateTimeRound.new().smallest(Unit.Minute))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 20).at(3, 26, 0, 0))
      * // Or, utilize the `From<Unit> for DateTimeRound` impl:
-     * check(dt.round(Unit.Minute).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(3, 26, 0, 0))
+     * check(when (val tryResult = dt.round(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 20).at(3, 26, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun smallest(unit: Unit): DateTimeRound = this.copy(smallest = unit)
+    public open fun smallest(unit: Unit): DateTimeRound = this.let { structBase4 -> DateTimeRound(smallest = unit, mode = structBase4.mode, increment = structBase4.increment) }
 
     /**
      * Set the rounding mode.
@@ -3016,17 +3109,19 @@ public open class DateTimeRound(
      * This shows how to always round datetimes up towards positive infinity.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Unit
      * import jiff.civil.DateTime
      * import jiff.civil.DateTimeRound
      * import jiff.civil.date
      *
-     * val dt: DateTime = "2024-06-20 03:25:01".parse(DateTime.parse).getOrElse { return Result.failure(it) }
-     * check(dt.round(DateTimeRound.new().smallest(Unit.Minute).mode(RoundMode.Ceil)).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(3, 26, 0, 0))
+     * val dt: DateTime = when (val tryResult = "2024-06-20 03:25:01".parse(DateTime.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = dt.round(DateTimeRound.new().smallest(Unit.Minute).mode(RoundMode.Ceil))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 20).at(3, 26, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun mode(mode: RoundMode): DateTimeRound = this.copy(mode = mode)
+    public open fun mode(mode: RoundMode): DateTimeRound = this.let { structBase5 -> DateTimeRound(smallest = structBase5.smallest, mode = mode, increment = structBase5.increment) }
 
     /**
      * Set the rounding increment for the smallest unit.
@@ -3056,17 +3151,19 @@ public open class DateTimeRound(
      * increment.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Unit
      * import jiff.civil.DateTime
      * import jiff.civil.DateTimeRound
      * import jiff.civil.date
      *
-     * val dt: DateTime = "2024-06-20 03:24:59".parse(DateTime.parse).getOrElse { return Result.failure(it) }
-     * check(dt.round(Pair(Unit.Minute, 10)).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(3, 20, 0, 0))
+     * val dt: DateTime = when (val tryResult = "2024-06-20 03:24:59".parse(DateTime.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = dt.round(Pair(Unit.Minute, 10))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 6, 20).at(3, 20, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun increment(increment: Long): DateTimeRound = this.copy(increment = increment)
+    public open fun increment(increment: Long): DateTimeRound = this.let { structBase6 -> DateTimeRound(smallest = structBase6.smallest, mode = structBase6.mode, increment = increment) }
 
     /**
      * Does the actual rounding.
@@ -3079,7 +3176,7 @@ public open class DateTimeRound(
     public open fun round(dayLength: RInto<ZonedDayNanoseconds>, dt: DateTime): Result<DateTime, Error> {
         // ref: https://tc39.es/proposal-temporal/#sec-temporal.plaindatetime.prototype.round
         val dayLength1 = NoUnits128.rfrom(dayLength.rinto())
-        val increment = when (val tryResult = forDatetime(this.smallest, this.increment)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+        val increment = when (val tryResult = forDatetime(this.smallest, this.increment)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
         // We permit rounding to any time unit and days, but nothing else.
         // We should support this, but Temporal doesn't. So for now, we're
         // sticking to what Temporal does because they're probably not doing
@@ -3088,7 +3185,7 @@ public open class DateTimeRound(
             val matchVal = this.smallest
             when {
                 matchVal == Unit.Year || matchVal == Unit.Month || matchVal == Unit.Week -> {
-                    return Result.Err<DateTime, Error>(err("rounding datetimes does not support {unit}", unit = this.smallest.plural()))
+                    return err(err("rounding datetimes does not support {unit}", unit = this.smallest.plural()))
                 }
                 // We don't do any rounding in this case, so just bail now.
                 matchVal == Unit.Nanosecond && increment == 1 -> {
@@ -3107,7 +3204,7 @@ public open class DateTimeRound(
         // OK because days is limited by the fact that the length of a day
         // can't be any smaller than 1 second, and the number of nanoseconds in
         // a civil day is capped.
-        val daysLen = (dateDays - C(1)) + days
+        val daysLen = (dateDays - c(1L)) + days
         // OK because the first day of any month is always valid.
         val start = dt.date().firstOfMonth()
         // `days` should basically always be <= 1, and so `daysLen` should
@@ -3121,7 +3218,7 @@ public open class DateTimeRound(
         val end =
             when (val tryResult = start.checkedAdd(Span.new().daysRanged(daysLen)).withContext({
                 err("adding {days_len} days to {start} failed")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
         return Result.Ok<DateTime, Error>(DateTime.fromParts(end, time))
     }
 
@@ -3159,14 +3256,16 @@ public open class DateTimeRound(
  * But with the builder, you can set values in any order:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  *
  * val dt1 = date(2024, 10, 31).at(0, 0, 0, 0)
- * val dt2 = dt1.with().month(11).day(30).build().getOrElse { return Result.failure(it) }
+ * val dt2 = when (val tryResult = dt1.with().month(11).day(30).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(dt2 == date(2024, 11, 30).at(0, 0, 0, 0))
  * val dt11 = date(2024, 4, 30).at(0, 0, 0, 0)
- * val dt21 = dt11.with().day(31).month(7).build().getOrElse { return Result.failure(it) }
+ * val dt21 = when (val tryResult = dt11.with().day(31).month(7).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(dt21 == date(2024, 7, 31).at(0, 0, 0, 0))
+ * return Result.Ok(Unit)
  * ```
  */
 public open class DateTimeWith(
@@ -3191,13 +3290,15 @@ public open class DateTimeWith(
      * noon:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val dt = date(2023, 1, 1).at(12, 0, 0, 0)
-     * check(dt.with().dayOfYearNoLeap(365).build().getOrElse { return Result.failure(it) } == date(2023, 12, 31).at(12, 0, 0, 0))
+     * check(when (val tryResult = dt.with().dayOfYearNoLeap(365).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2023, 12, 31).at(12, 0, 0, 0))
      * // It also works with leap years for the same input:
      * val dt1 = date(2024, 1, 1).at(12, 0, 0, 0)
-     * check(dt1.with().dayOfYearNoLeap(365).build().getOrElse { return Result.failure(it) } == date(2024, 12, 31).at(12, 0, 0, 0))
+     * check(when (val tryResult = dt1.with().dayOfYearNoLeap(365).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 12, 31).at(12, 0, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: error for invalid datetime
@@ -3215,8 +3316,8 @@ public open class DateTimeWith(
      * ```
      */
     public open fun build(): Result<DateTime, Error> {
-        val date = when (val tryResult = this.dateWith.build()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
-        val time = when (val tryResult = this.timeWith.build()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+        val date = when (val tryResult = this.dateWith.build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+        val time = when (val tryResult = this.timeWith.build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
         return Result.Ok<DateTime, Error>(DateTime.fromParts(date, time))
     }
 
@@ -3230,15 +3331,17 @@ public open class DateTimeWith(
      * This shows how to create a new datetime with a different date:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val dt1 = date(2005, 11, 5).at(15, 30, 0, 0)
-     * val dt2 = dt1.with().date(date(2017, 10, 31)).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().date(date(2017, 10, 31)).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // The date changes but the time remains the same.
      * check(dt2 == date(2017, 10, 31).at(15, 30, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun date(date: Date): DateTimeWith = this.copy(dateWith = date.with())
+    public open fun date(date: Date): DateTimeWith = this.let { structBase7 -> DateTimeWith(dateWith = date.with(), timeWith = structBase7.timeWith) }
 
     /**
      * Set the hour, minute, second, millisecond, microsecond and nanosecond
@@ -3252,16 +3355,18 @@ public open class DateTimeWith(
      * This shows how to create a new datetime with a different time:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.civil.time
      *
      * val dt1 = date(2005, 11, 5).at(15, 30, 0, 0)
-     * val dt2 = dt1.with().time(time(23, 59, 59, 123456789)).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().time(time(23, 59, 59, 123456789)).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // The time changes but the date remains the same.
      * check(dt2 == date(2005, 11, 5).at(23, 59, 59, 123456789))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun time(time: Time): DateTimeWith = this.copy(timeWith = time.with())
+    public open fun time(time: Time): DateTimeWith = this.let { structBase8 -> DateTimeWith(dateWith = structBase8.dateWith, timeWith = time.with()) }
 
     /**
      * Set the year field on a [DateTime].
@@ -3281,12 +3386,14 @@ public open class DateTimeWith(
      * This shows how to create a new datetime with a different year:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val dt1 = date(2005, 11, 5).at(15, 30, 0, 0)
      * check(dt1.year() == 2005)
-     * val dt2 = dt1.with().year(2007).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().year(2007).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.year() == 2007)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: only changing the year can fail
@@ -3301,7 +3408,7 @@ public open class DateTimeWith(
      * check(dt.with().year(2023).build().isErr())
      * ```
      */
-    public open fun year(year: Short): DateTimeWith = this.copy(dateWith = this.dateWith.year(year))
+    public open fun year(year: Short): DateTimeWith = this.let { structBase9 -> DateTimeWith(dateWith = this.dateWith.year(year), timeWith = structBase9.timeWith) }
 
     /**
      * Set year of a datetime via its era and its non-negative numeric
@@ -3321,37 +3428,41 @@ public open class DateTimeWith(
      * crate:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Era
      * import jiff.civil.date
      *
      * val dt1 = date(2005, 11, 5).at(8, 0, 0, 0)
      * check(dt1.year() == 2005)
-     * val dt2 = dt1.with().eraYear(2007, Era.CE).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().eraYear(2007, Era.CE).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.year() == 2007)
      * // CE years are always positive and can be at most 9999:
      * check(dt1.with().eraYear(-5, Era.CE).build().isErr())
      * check(dt1.with().eraYear(10000, Era.CE).build().isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * But `BCE` years always correspond to years less than or equal to `0`
      * in this crate:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Era
      * import jiff.civil.date
      *
      * val dt1 = date(-27, 7, 1).at(8, 22, 30, 0)
      * check(dt1.year() == -27)
      * check(dt1.eraYear() == Pair(28, Era.BCE))
-     * val dt2 = dt1.with().eraYear(509, Era.BCE).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().eraYear(509, Era.BCE).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.year() == -508)
      * check(dt2.eraYear() == Pair(509, Era.BCE))
-     * val dt21 = dt1.with().eraYear(10000, Era.BCE).build().getOrElse { return Result.failure(it) }
+     * val dt21 = when (val tryResult = dt1.with().eraYear(10000, Era.BCE).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt21.year() == -9999)
      * check(dt21.eraYear() == Pair(10000, Era.BCE))
      * // BCE years are always positive and can be at most 10000:
      * check(dt1.with().eraYear(-5, Era.BCE).build().isErr())
      * check(dt1.with().eraYear(10001, Era.BCE).build().isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: overrides `DateTimeWith.year`
@@ -3360,27 +3471,31 @@ public open class DateTimeWith(
      * option:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Era
      * import jiff.civil.date
      *
      * val dt1 = date(2024, 7, 2).at(10, 27, 10, 123)
-     * val dt2 = dt1.with().year(2000).eraYear(1900, Era.CE).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().year(2000).eraYear(1900, Era.CE).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2 == date(1900, 7, 2).at(10, 27, 10, 123))
+     * return Result.Ok(Unit)
      * ```
      *
      * Similarly, `DateTimeWith.year` will override any previous call to
      * `DateTimeWith.eraYear`:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Era
      * import jiff.civil.date
      *
      * val dt1 = date(2024, 7, 2).at(19, 0, 1, 1)
-     * val dt2 = dt1.with().eraYear(1900, Era.CE).year(2000).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().eraYear(1900, Era.CE).year(2000).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2 == date(2000, 7, 2).at(19, 0, 1, 1))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun eraYear(year: Short, era: Era): DateTimeWith = this.copy(dateWith = this.dateWith.eraYear(year, era))
+    public open fun eraYear(year: Short, era: Era): DateTimeWith = this.let { structBase10 -> DateTimeWith(dateWith = this.dateWith.eraYear(year, era), timeWith = structBase10.timeWith) }
 
     /**
      * Set the month field on a [DateTime].
@@ -3400,12 +3515,14 @@ public open class DateTimeWith(
      * This shows how to create a new datetime with a different month:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val dt1 = date(2005, 11, 5).at(18, 3, 59, 123456789)
      * check(dt1.month() == 11)
-     * val dt2 = dt1.with().month(6).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().month(6).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.month() == 6)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: only changing the month can fail
@@ -3420,7 +3537,7 @@ public open class DateTimeWith(
      * check(dt.with().month(11).build().isErr())
      * ```
      */
-    public open fun month(month: Byte): DateTimeWith = this.copy(dateWith = this.dateWith.month(month))
+    public open fun month(month: Byte): DateTimeWith = this.let { structBase11 -> DateTimeWith(dateWith = this.dateWith.month(month), timeWith = structBase11.timeWith) }
 
     /**
      * Set the day field on a [DateTime].
@@ -3440,14 +3557,16 @@ public open class DateTimeWith(
      * This shows some examples of setting the day, including a leap day:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val dt1 = date(2024, 2, 5).at(21, 59, 1, 999)
      * check(dt1.day() == 5)
-     * val dt2 = dt1.with().day(10).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().day(10).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.day() == 10)
-     * val dt3 = dt1.with().day(29).build().getOrElse { return Result.failure(it) }
+     * val dt3 = when (val tryResult = dt1.with().day(29).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt3.day() == 29)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: changing only the day can fail
@@ -3465,7 +3584,7 @@ public open class DateTimeWith(
      * check(dt11.with().day(31).build().isErr())
      * ```
      */
-    public open fun day(day: Byte): DateTimeWith = this.copy(dateWith = this.dateWith.day(day))
+    public open fun day(day: Byte): DateTimeWith = this.let { structBase12 -> DateTimeWith(dateWith = this.dateWith.day(day), timeWith = structBase12.timeWith) }
 
     /**
      * Set the day field on a [DateTime] via the ordinal number of a day
@@ -3491,19 +3610,23 @@ public open class DateTimeWith(
      * to February 29:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val dt = date(2024, 1, 1).at(23, 59, 59, 999999999)
-     * check(dt.with().dayOfYear(60).build().getOrElse { return Result.failure(it) } == date(2024, 2, 29).at(23, 59, 59, 999999999))
+     * check(when (val tryResult = dt.with().dayOfYear(60).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 2, 29).at(23, 59, 59, 999999999))
+     * return Result.Ok(Unit)
      * ```
      *
      * But for non-leap years, day 60 is March 1:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val dt = date(2023, 1, 1).at(23, 59, 59, 999999999)
-     * check(dt.with().dayOfYear(60).build().getOrElse { return Result.failure(it) } == date(2023, 3, 1).at(23, 59, 59, 999999999))
+     * check(when (val tryResult = dt.with().dayOfYear(60).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2023, 3, 1).at(23, 59, 59, 999999999))
+     * return Result.Ok(Unit)
      * ```
      *
      * And using `366` for a non-leap year will result in an error, since
@@ -3519,7 +3642,7 @@ public open class DateTimeWith(
      * check(dt1.with().dayOfYear(366).build().isErr())
      * ```
      */
-    public open fun dayOfYear(day: Short): DateTimeWith = this.copy(dateWith = this.dateWith.dayOfYear(day))
+    public open fun dayOfYear(day: Short): DateTimeWith = this.let { structBase13 -> DateTimeWith(dateWith = this.dateWith.dayOfYear(day), timeWith = structBase13.timeWith) }
 
     /**
      * Set the day field on a [DateTime] via the ordinal number of a day
@@ -3546,26 +3669,30 @@ public open class DateTimeWith(
      * whether the year is a leap year or not:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val dt = date(2023, 1, 1).at(23, 59, 59, 999999999)
-     * check(dt.with().dayOfYearNoLeap(60).build().getOrElse { return Result.failure(it) } == date(2023, 3, 1).at(23, 59, 59, 999999999))
+     * check(when (val tryResult = dt.with().dayOfYearNoLeap(60).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2023, 3, 1).at(23, 59, 59, 999999999))
      * val dt1 = date(2024, 1, 1).at(23, 59, 59, 999999999)
-     * check(dt1.with().dayOfYearNoLeap(60).build().getOrElse { return Result.failure(it) } == date(2024, 3, 1).at(23, 59, 59, 999999999))
+     * check(when (val tryResult = dt1.with().dayOfYearNoLeap(60).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 3, 1).at(23, 59, 59, 999999999))
+     * return Result.Ok(Unit)
      * ```
      *
      * And using `365` for any year will always yield the last day of the
      * year:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val dt = date(2023, 1, 1).at(23, 59, 59, 999999999)
-     * check(dt.with().dayOfYearNoLeap(365).build().getOrElse { return Result.failure(it) } == dt.lastOfYear())
+     * check(when (val tryResult = dt.with().dayOfYearNoLeap(365).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == dt.lastOfYear())
      * val dt1 = date(2024, 1, 1).at(23, 59, 59, 999999999)
-     * check(dt1.with().dayOfYearNoLeap(365).build().getOrElse { return Result.failure(it) } == dt1.lastOfYear())
+     * check(when (val tryResult = dt1.with().dayOfYearNoLeap(365).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == dt1.lastOfYear())
      * val dt2 = date(9999, 1, 1).at(23, 59, 59, 999999999)
-     * check(dt2.with().dayOfYearNoLeap(365).build().getOrElse { return Result.failure(it) } == dt2.lastOfYear())
+     * check(when (val tryResult = dt2.with().dayOfYearNoLeap(365).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == dt2.lastOfYear())
+     * return Result.Ok(Unit)
      * ```
      *
      * A value of `366` is out of bounds, even for leap years:
@@ -3577,7 +3704,7 @@ public open class DateTimeWith(
      * check(dt.with().dayOfYearNoLeap(366).build().isErr())
      * ```
      */
-    public open fun dayOfYearNoLeap(day: Short): DateTimeWith = this.copy(dateWith = this.dateWith.dayOfYearNoLeap(day))
+    public open fun dayOfYearNoLeap(day: Short): DateTimeWith = this.let { structBase14 -> DateTimeWith(dateWith = this.dateWith.dayOfYearNoLeap(day), timeWith = structBase14.timeWith) }
 
     /**
      * Set the hour field on a [DateTime].
@@ -3594,15 +3721,17 @@ public open class DateTimeWith(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val dt1 = time(15, 21, 59, 0).on(2010, 6, 1)
      * check(dt1.hour() == 15)
-     * val dt2 = dt1.with().hour(3).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().hour(3).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.hour() == 3)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun hour(hour: Byte): DateTimeWith = this.copy(timeWith = this.timeWith.hour(hour))
+    public open fun hour(hour: Byte): DateTimeWith = this.let { structBase15 -> DateTimeWith(dateWith = structBase15.dateWith, timeWith = this.timeWith.hour(hour)) }
 
     /**
      * Set the minute field on a [DateTime].
@@ -3619,15 +3748,17 @@ public open class DateTimeWith(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val dt1 = time(15, 21, 59, 0).on(2010, 6, 1)
      * check(dt1.minute() == 21)
-     * val dt2 = dt1.with().minute(3).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().minute(3).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.minute() == 3)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun minute(minute: Byte): DateTimeWith = this.copy(timeWith = this.timeWith.minute(minute))
+    public open fun minute(minute: Byte): DateTimeWith = this.let { structBase16 -> DateTimeWith(dateWith = structBase16.dateWith, timeWith = this.timeWith.minute(minute)) }
 
     /**
      * Set the second field on a [DateTime].
@@ -3644,15 +3775,17 @@ public open class DateTimeWith(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val dt1 = time(15, 21, 59, 0).on(2010, 6, 1)
      * check(dt1.second() == 59)
-     * val dt2 = dt1.with().second(3).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().second(3).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.second() == 3)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun second(second: Byte): DateTimeWith = this.copy(timeWith = this.timeWith.second(second))
+    public open fun second(second: Byte): DateTimeWith = this.let { structBase17 -> DateTimeWith(dateWith = structBase17.dateWith, timeWith = this.timeWith.second(second)) }
 
     /**
      * Set the millisecond field on a [DateTime].
@@ -3678,14 +3811,16 @@ public open class DateTimeWith(
      * [DateTime.subsecNanosecond]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val dt1 = time(15, 21, 35, 0).on(2010, 6, 1)
-     * val dt2 = dt1.with().millisecond(123).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().millisecond(123).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.subsecNanosecond() == 123000000)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun millisecond(millisecond: Short): DateTimeWith = this.copy(timeWith = this.timeWith.millisecond(millisecond))
+    public open fun millisecond(millisecond: Short): DateTimeWith = this.let { structBase18 -> DateTimeWith(dateWith = structBase18.dateWith, timeWith = this.timeWith.millisecond(millisecond)) }
 
     /**
      * Set the microsecond field on a [DateTime].
@@ -3711,14 +3846,16 @@ public open class DateTimeWith(
      * [DateTime.subsecNanosecond]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val dt1 = time(15, 21, 35, 0).on(2010, 6, 1)
-     * val dt2 = dt1.with().microsecond(123).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().microsecond(123).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.subsecNanosecond() == 123000)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun microsecond(microsecond: Short): DateTimeWith = this.copy(timeWith = this.timeWith.microsecond(microsecond))
+    public open fun microsecond(microsecond: Short): DateTimeWith = this.let { structBase19 -> DateTimeWith(dateWith = structBase19.dateWith, timeWith = this.timeWith.microsecond(microsecond)) }
 
     /**
      * Set the nanosecond field on a [DateTime].
@@ -3744,14 +3881,16 @@ public open class DateTimeWith(
      * [DateTime.subsecNanosecond]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val dt1 = time(15, 21, 35, 0).on(2010, 6, 1)
-     * val dt2 = dt1.with().nanosecond(123).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().nanosecond(123).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.subsecNanosecond() == 123)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun nanosecond(nanosecond: Short): DateTimeWith = this.copy(timeWith = this.timeWith.nanosecond(nanosecond))
+    public open fun nanosecond(nanosecond: Short): DateTimeWith = this.let { structBase20 -> DateTimeWith(dateWith = structBase20.dateWith, timeWith = this.timeWith.nanosecond(nanosecond)) }
 
     /**
      * Set the subsecond nanosecond field on a [DateTime].
@@ -3780,16 +3919,18 @@ public open class DateTimeWith(
      * with subsecond nanoseconds and its individual subsecond fields:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val dt1 = time(15, 21, 35, 0).on(2010, 6, 1)
-     * val dt2 = dt1.with().subsecNanosecond(123456789).build().getOrElse { return Result.failure(it) }
+     * val dt2 = when (val tryResult = dt1.with().subsecNanosecond(123456789).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt2.millisecond() == 123)
      * check(dt2.microsecond() == 456)
      * check(dt2.nanosecond() == 789)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun subsecNanosecond(subsecNanosecond: Int): DateTimeWith = this.copy(timeWith = this.timeWith.subsecNanosecond(subsecNanosecond))
+    public open fun subsecNanosecond(subsecNanosecond: Int): DateTimeWith = this.let { structBase21 -> DateTimeWith(dateWith = structBase21.dateWith, timeWith = this.timeWith.subsecNanosecond(subsecNanosecond)) }
 
     public companion object {
         public fun new(original: DateTime): DateTimeWith = DateTimeWith(dateWith = original.date().with(), timeWith = original.time().with())

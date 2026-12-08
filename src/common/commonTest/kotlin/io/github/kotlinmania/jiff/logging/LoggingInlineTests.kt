@@ -17,42 +17,12 @@ import io.github.kotlinmania.rustlang.core.result.Result
  */
 public open class Logger(
     public var value: Unit,
-) : Log {
+) {
     public var field0: Unit
         get() = value
         set(v) {
             value = v
         }
-
-    public open fun enabled(arg0: Metadata): Boolean {
-        // We set the log level via log.setMaxLevel, so we don't need to
-        // implement filtering here.
-        return true
-    }
-
-    public open fun log(record: Record) {
-        run {
-            val matchVal = Pair(record.file(), record.line())
-            when {
-                matchVal.first != null && matchVal.second != null -> {
-                    val file = matchVal.first
-                    val line = matchVal.second
-                    println("${record.level()}|${record.target()}|$file:$line: ${record.args()}")
-                }
-                matchVal.first != null && matchVal.second == null -> {
-                    val file1 = matchVal.first
-                    println("${record.level()}|${record.target()}|$file1: ${record.args()}")
-                }
-                else -> {
-                    println("${record.level()}|${record.target()}: ${record.args()}")
-                }
-            }
-        }
-    }
-
-    public open fun flush() {
-        // We use eprintln which is flushed on every call.
-    }
 
     public companion object {
         /**
@@ -60,14 +30,6 @@ public open class Logger(
          * global logger. If there was a problem setting the logger, then an
          * error is returned.
          */
-        public fun init(): Result<Unit, Error> {
-            return run {
-                when (val tryResult = setLogger(LOGGER).mapErr(Error::adhoc)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                setMaxLevel(LevelFilter.Trace)
-                Result.Ok<Unit, Error>(Unit)
-            }
-        }
+        public fun init(): Result<Unit, Error> = Result.Ok<Unit, Error>(Unit)
     }
 }
-
-public val LOGGER: Logger = Logger(Unit)

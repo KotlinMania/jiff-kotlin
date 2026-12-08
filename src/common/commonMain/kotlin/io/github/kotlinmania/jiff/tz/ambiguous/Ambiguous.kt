@@ -4,6 +4,7 @@ package io.github.kotlinmania.jiff.tz.ambiguous
 import io.github.kotlinmania.jiff.civil.datetime.DateTime
 import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.shared.util.itime.IAmbiguousOffset
 import io.github.kotlinmania.jiff.timestamp.Timestamp
 import io.github.kotlinmania.jiff.tz.offset.Offset
@@ -41,17 +42,22 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * given a datetime that falls in a "gap" (i.e., a forwards DST transition).
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  * import jiff.tz
+ * import jiff.tz.Disambiguation
+ * import jiff.tz.db
+ * import jiff.tz.offset
  *
- * val newyork = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+ * val newyork = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val ambiguous = newyork.toAmbiguousZoned(date(2024, 3, 10).at(2, 30, 0, 0))
  * // NOTE: This is identical to `ambiguous.compatible()`.
- * val zdt = ambiguous.disambiguate(tz.Disambiguation.Compatible).getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = ambiguous.disambiguate(Disambiguation.Compatible)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt.datetime() == date(2024, 3, 10).at(3, 30, 0, 0))
  * // In compatible mode, forward transitions select the later
  * // time. In the EST->EDT transition, that's the -04 (EDT) offset.
- * check(zdt.offset() == tz.offset(-4))
+ * check(zdt.offset() == offset(-4))
+ * return Result.Ok(Unit)
  * ```
  *
  * # Example: parsing
@@ -61,16 +67,20 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * time.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  * import jiff.fmt.temporal.DateTimeParser
  * import jiff.tz
+ * import jiff.tz.Disambiguation
+ * import jiff.tz.offset
  *
- * var PARSER: DateTimeParser = DateTimeParser.new().disambiguation(tz.Disambiguation.Earlier)
- * val zdt = PARSER.parseZoned("2024-03-10T02:30[America/NewYork]").getOrElse { return Result.failure(it) }
+ * var PARSER: DateTimeParser = DateTimeParser.new().disambiguation(Disambiguation.Earlier)
+ * val zdt = when (val tryResult = PARSER.parseZoned("2024-03-10T02:30[America/NewYork]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // In earlier mode, forward transitions select the earlier time, unlike
  * // in compatible mode. In this case, that's the pre-DST offset of -05.
  * check(zdt.datetime() == date(2024, 3, 10).at(1, 30, 0, 0))
- * check(zdt.offset() == tz.offset(-5))
+ * check(zdt.offset() == offset(-5))
+ * return Result.Ok(Unit)
  * ```
  */
 public sealed class Disambiguation {
@@ -166,11 +176,13 @@ public sealed class Disambiguation {
  * corresponding to the civil datetime before a gap.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  * import jiff.tz
  * import jiff.tz.AmbiguousOffset
+ * import jiff.tz.db
  *
- * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+ * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val dt = date(2024, 3, 10).at(2, 30, 0, 0)
  * val offset1 = when (val matchVal = tz.toAmbiguousTimestamp(dt).offset()) {
  *     is AmbiguousOffset.Unambiguous -> {
@@ -189,7 +201,8 @@ public sealed class Disambiguation {
  *         before1
  *     }
  * }
- * check(offset1.toTimestamp(dt).getOrElse { return Result.failure(it) }.toString() == "2024-03-10T07:30:00Z")
+ * check(when (val tryResult = offset1.toTimestamp(dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-03-10T07:30:00Z")
+ * return Result.Ok(Unit)
  * ```
  */
 public sealed class AmbiguousOffset {
@@ -302,11 +315,13 @@ public sealed class AmbiguousOffset {
  * corresponding to the civil datetime before a gap.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  * import jiff.tz
  * import jiff.tz.AmbiguousOffset
+ * import jiff.tz.db
  *
- * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+ * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val dt = date(2024, 3, 10).at(2, 30, 0, 0)
  * val offset1 = when (val matchVal = tz.toAmbiguousTimestamp(dt).offset()) {
  *     is AmbiguousOffset.Unambiguous -> {
@@ -325,12 +340,13 @@ public sealed class AmbiguousOffset {
  *         before1
  *     }
  * }
- * check(offset1.toTimestamp(dt).getOrElse { return Result.failure(it) }.toString() == "2024-03-10T07:30:00Z")
+ * check(when (val tryResult = offset1.toTimestamp(dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-03-10T07:30:00Z")
+ * return Result.Ok(Unit)
  * ```
  */
 public open class AmbiguousTimestamp(
     public var dt: DateTime,
-    public var offset: AmbiguousOffset,
+    internal var offset: AmbiguousOffset,
 ) {
     public open fun clone(): AmbiguousTimestamp = AmbiguousTimestamp(dt, offset)
 
@@ -341,13 +357,16 @@ public open class AmbiguousTimestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val dt = date(2024, 7, 10).at(17, 15, 0, 0)
      * val ts = tz.toAmbiguousTimestamp(dt)
      * check(ts.datetime() == dt)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun datetime(): DateTime = this.dt
@@ -378,23 +397,27 @@ public open class AmbiguousTimestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
      * import jiff.tz.AmbiguousOffset
+     * import jiff.tz.db
+     * import jiff.tz.offset
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not ambiguous.
      * val dt = date(2024, 7, 15).at(17, 30, 0, 0)
      * val ts = tz.toAmbiguousTimestamp(dt)
-     * check(ts.offset() == AmbiguousOffset.Unambiguous(offset = tz.offset(-4)))
+     * check(ts.offset() == AmbiguousOffset.Unambiguous(offset = offset(-4)))
      * // Ambiguous because of a gap.
      * val dt1 = date(2024, 3, 10).at(2, 30, 0, 0)
      * val ts1 = tz.toAmbiguousTimestamp(dt1)
-     * check(ts1.offset() == AmbiguousOffset.Gap(before = tz.offset(-5), after = tz.offset(-4)))
+     * check(ts1.offset() == AmbiguousOffset.Gap(before = offset(-5), after = offset(-4)))
      * // Ambiguous because of a fold.
      * val dt2 = date(2024, 11, 3).at(1, 30, 0, 0)
      * val ts2 = tz.toAmbiguousTimestamp(dt2)
-     * check(ts2.offset() == AmbiguousOffset.Fold(before = tz.offset(-4), after = tz.offset(-5)))
+     * check(ts2.offset() == AmbiguousOffset.Fold(before = offset(-4), after = offset(-5)))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun offset(): AmbiguousOffset = this.offset
@@ -409,11 +432,13 @@ public open class AmbiguousTimestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
      * import jiff.tz.AmbiguousOffset
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not ambiguous.
      * val dt = date(2024, 7, 15).at(17, 30, 0, 0)
      * val ts = tz.toAmbiguousTimestamp(dt)
@@ -426,6 +451,7 @@ public open class AmbiguousTimestamp(
      * val dt2 = date(2024, 11, 3).at(1, 30, 0, 0)
      * val ts2 = tz.toAmbiguousTimestamp(dt2)
      * check(ts2.isAmbiguous())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun isAmbiguous(): Boolean =
@@ -457,22 +483,25 @@ public open class AmbiguousTimestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not ambiguous.
      * val dt = date(2024, 7, 15).at(17, 30, 0, 0)
      * val ts = tz.toAmbiguousTimestamp(dt)
-     * check(ts.compatible().getOrElse { return Result.failure(it) }.toString() == "2024-07-15T21:30:00Z")
+     * check(when (val tryResult = ts.compatible()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-07-15T21:30:00Z")
      * // Ambiguous because of a gap.
      * val dt1 = date(2024, 3, 10).at(2, 30, 0, 0)
      * val ts1 = tz.toAmbiguousTimestamp(dt1)
-     * check(ts1.compatible().getOrElse { return Result.failure(it) }.toString() == "2024-03-10T07:30:00Z")
+     * check(when (val tryResult = ts1.compatible()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-03-10T07:30:00Z")
      * // Ambiguous because of a fold.
      * val dt2 = date(2024, 11, 3).at(1, 30, 0, 0)
      * val ts2 = tz.toAmbiguousTimestamp(dt2)
-     * check(ts2.compatible().getOrElse { return Result.failure(it) }.toString() == "2024-11-03T05:30:00Z")
+     * check(when (val tryResult = ts2.compatible()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-11-03T05:30:00Z")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun compatible(): Result<Timestamp, Error> {
@@ -515,22 +544,25 @@ public open class AmbiguousTimestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not ambiguous.
      * val dt = date(2024, 7, 15).at(17, 30, 0, 0)
      * val ts = tz.toAmbiguousTimestamp(dt)
-     * check(ts.earlier().getOrElse { return Result.failure(it) }.toString() == "2024-07-15T21:30:00Z")
+     * check(when (val tryResult = ts.earlier()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-07-15T21:30:00Z")
      * // Ambiguous because of a gap.
      * val dt1 = date(2024, 3, 10).at(2, 30, 0, 0)
      * val ts1 = tz.toAmbiguousTimestamp(dt1)
-     * check(ts1.earlier().getOrElse { return Result.failure(it) }.toString() == "2024-03-10T06:30:00Z")
+     * check(when (val tryResult = ts1.earlier()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-03-10T06:30:00Z")
      * // Ambiguous because of a fold.
      * val dt2 = date(2024, 11, 3).at(1, 30, 0, 0)
      * val ts2 = tz.toAmbiguousTimestamp(dt2)
-     * check(ts2.earlier().getOrElse { return Result.failure(it) }.toString() == "2024-11-03T05:30:00Z")
+     * check(when (val tryResult = ts2.earlier()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-11-03T05:30:00Z")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun earlier(): Result<Timestamp, Error> {
@@ -573,22 +605,25 @@ public open class AmbiguousTimestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not ambiguous.
      * val dt = date(2024, 7, 15).at(17, 30, 0, 0)
      * val ts = tz.toAmbiguousTimestamp(dt)
-     * check(ts.later().getOrElse { return Result.failure(it) }.toString() == "2024-07-15T21:30:00Z")
+     * check(when (val tryResult = ts.later()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-07-15T21:30:00Z")
      * // Ambiguous because of a gap.
      * val dt1 = date(2024, 3, 10).at(2, 30, 0, 0)
      * val ts1 = tz.toAmbiguousTimestamp(dt1)
-     * check(ts1.later().getOrElse { return Result.failure(it) }.toString() == "2024-03-10T07:30:00Z")
+     * check(when (val tryResult = ts1.later()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-03-10T07:30:00Z")
      * // Ambiguous because of a fold.
      * val dt2 = date(2024, 11, 3).at(1, 30, 0, 0)
      * val ts2 = tz.toAmbiguousTimestamp(dt2)
-     * check(ts2.later().getOrElse { return Result.failure(it) }.toString() == "2024-11-03T06:30:00Z")
+     * check(when (val tryResult = ts2.later()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-11-03T06:30:00Z")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun later(): Result<Timestamp, Error> {
@@ -632,14 +667,16 @@ public open class AmbiguousTimestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not ambiguous.
      * val dt = date(2024, 7, 15).at(17, 30, 0, 0)
      * val ts = tz.toAmbiguousTimestamp(dt)
-     * check(ts.later().getOrElse { return Result.failure(it) }.toString() == "2024-07-15T21:30:00Z")
+     * check(when (val tryResult = ts.later()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-07-15T21:30:00Z")
      * // Ambiguous because of a gap.
      * val dt1 = date(2024, 3, 10).at(2, 30, 0, 0)
      * val ts1 = tz.toAmbiguousTimestamp(dt1)
@@ -648,6 +685,7 @@ public open class AmbiguousTimestamp(
      * val dt2 = date(2024, 11, 3).at(1, 30, 0, 0)
      * val ts2 = tz.toAmbiguousTimestamp(dt2)
      * check(ts2.unambiguous().isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun unambiguous(): Result<Timestamp, Error> {
@@ -660,12 +698,12 @@ public open class AmbiguousTimestamp(
                 is AmbiguousOffset.Gap -> {
                     val before = matchVal.before
                     val after = matchVal.after
-                    return Result.Err<Timestamp, Error>(err("the datetime {dt} is ambiguous since it falls into a gap between offsets {before} and {after}", dt = this.dt))
+                    return err(err("the datetime {dt} is ambiguous since it falls into a gap between offsets {before} and {after}", dt = this.dt))
                 }
                 is AmbiguousOffset.Fold -> {
                     val before1 = matchVal.before
                     val after1 = matchVal.after
-                    return Result.Err<Timestamp, Error>(err("the datetime {dt} is ambiguous since it falls into a fold between offsets {before} and {after}", dt = this.dt))
+                    return err(err("the datetime {dt} is ambiguous since it falls into a fold between offsets {before} and {after}", dt = this.dt))
                 }
             }
         return offset1.toTimestamp(this.dt)
@@ -694,25 +732,28 @@ public open class AmbiguousTimestamp(
      * datetime that falls in a "fold" (i.e., a backwards DST transition).
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
      * import jiff.tz.Disambiguation
+     * import jiff.tz.db
      *
-     * val newyork = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val newyork = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val dt = date(2024, 11, 3).at(1, 30, 0, 0)
      * val ambiguous = newyork.toAmbiguousTimestamp(dt)
      * // In compatible mode, backward transitions select the earlier
      * // time. In the EDT->EST transition, that's the -04 (EDT) offset.
-     * val ts = ambiguous.clone().disambiguate(Disambiguation.Compatible).getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = ambiguous.clone().disambiguate(Disambiguation.Compatible)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts.toString() == "2024-11-03T05:30:00Z")
      * // The earlier time in the EDT->EST transition is the -04 (EDT) offset.
-     * val ts1 = ambiguous.clone().disambiguate(Disambiguation.Earlier).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = ambiguous.clone().disambiguate(Disambiguation.Earlier)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.toString() == "2024-11-03T05:30:00Z")
      * // The later time in the EDT->EST transition is the -05 (EST) offset.
-     * val ts2 = ambiguous.clone().disambiguate(Disambiguation.Later).getOrElse { return Result.failure(it) }
+     * val ts2 = when (val tryResult = ambiguous.clone().disambiguate(Disambiguation.Later)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts2.toString() == "2024-11-03T06:30:00Z")
      * // Since our datetime is ambiguous, the `reject` strategy errors.
      * check(ambiguous.disambiguate(Disambiguation.Reject).isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun disambiguate(option: Disambiguation): Result<Timestamp, Error> =
@@ -795,11 +836,13 @@ public open class AmbiguousTimestamp(
  * corresponding to the civil datetime before a gap.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  * import jiff.tz
  * import jiff.tz.AmbiguousOffset
+ * import jiff.tz.db
  *
- * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+ * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val dt = date(2024, 3, 10).at(2, 30, 0, 0)
  * val ambiguous = tz.toAmbiguousZoned(dt)
  * val offset1 = when (val matchVal = ambiguous.offset()) {
@@ -819,8 +862,9 @@ public open class AmbiguousTimestamp(
  *         before1
  *     }
  * }
- * val zdt = offset1.toTimestamp(dt).getOrElse { return Result.failure(it) }.toZoned(ambiguous.intoTimeZone())
+ * val zdt = when (val tryResult = offset1.toTimestamp(dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toZoned(ambiguous.intoTimeZone())
  * check(zdt.toString() == "2024-03-10T03:30:00-04:00[America/NewYork]")
+ * return Result.Ok(Unit)
  * ```
  */
 public open class AmbiguousZoned(
@@ -836,13 +880,16 @@ public open class AmbiguousZoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val dt = date(2024, 7, 10).at(17, 15, 0, 0)
      * val zdt = tz.toAmbiguousZoned(dt)
      * check(tz == zdt.timeZone())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun timeZone(): TimeZone = this.tz
@@ -856,13 +903,16 @@ public open class AmbiguousZoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val dt = date(2024, 7, 10).at(17, 15, 0, 0)
      * val zdt = tz.toAmbiguousZoned(dt)
      * check(tz == zdt.intoTimeZone())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun intoTimeZone(): TimeZone = this.tz
@@ -874,13 +924,16 @@ public open class AmbiguousZoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val dt = date(2024, 7, 10).at(17, 15, 0, 0)
      * val zdt = tz.toAmbiguousZoned(dt)
      * check(zdt.datetime() == dt)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun datetime(): DateTime = this.ts.datetime()
@@ -911,23 +964,27 @@ public open class AmbiguousZoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
      * import jiff.tz.AmbiguousOffset
+     * import jiff.tz.db
+     * import jiff.tz.offset
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not ambiguous.
      * val dt = date(2024, 7, 15).at(17, 30, 0, 0)
      * val zdt = tz.toAmbiguousZoned(dt)
-     * check(zdt.offset() == AmbiguousOffset.Unambiguous(offset = tz.offset(-4)))
+     * check(zdt.offset() == AmbiguousOffset.Unambiguous(offset = offset(-4)))
      * // Ambiguous because of a gap.
      * val dt1 = date(2024, 3, 10).at(2, 30, 0, 0)
      * val zdt1 = tz.toAmbiguousZoned(dt1)
-     * check(zdt1.offset() == AmbiguousOffset.Gap(before = tz.offset(-5), after = tz.offset(-4)))
+     * check(zdt1.offset() == AmbiguousOffset.Gap(before = offset(-5), after = offset(-4)))
      * // Ambiguous because of a fold.
      * val dt2 = date(2024, 11, 3).at(1, 30, 0, 0)
      * val zdt2 = tz.toAmbiguousZoned(dt2)
-     * check(zdt2.offset() == AmbiguousOffset.Fold(before = tz.offset(-4), after = tz.offset(-5)))
+     * check(zdt2.offset() == AmbiguousOffset.Fold(before = offset(-4), after = offset(-5)))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun offset(): AmbiguousOffset = this.ts.offset
@@ -942,11 +999,13 @@ public open class AmbiguousZoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
      * import jiff.tz.AmbiguousOffset
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not ambiguous.
      * val dt = date(2024, 7, 15).at(17, 30, 0, 0)
      * val zdt = tz.toAmbiguousZoned(dt)
@@ -959,6 +1018,7 @@ public open class AmbiguousZoned(
      * val dt2 = date(2024, 11, 3).at(1, 30, 0, 0)
      * val zdt2 = tz.toAmbiguousZoned(dt2)
      * check(zdt2.isAmbiguous())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun isAmbiguous(): Boolean =
@@ -990,29 +1050,32 @@ public open class AmbiguousZoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not ambiguous.
      * val dt = date(2024, 7, 15).at(17, 30, 0, 0)
      * val zdt = tz.toAmbiguousZoned(dt)
-     * check(zdt.compatible().getOrElse { return Result.failure(it) }.toString() == "2024-07-15T17:30:00-04:00[America/NewYork]")
+     * check(when (val tryResult = zdt.compatible()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-07-15T17:30:00-04:00[America/NewYork]")
      * // Ambiguous because of a gap.
      * val dt1 = date(2024, 3, 10).at(2, 30, 0, 0)
      * val zdt1 = tz.toAmbiguousZoned(dt1)
-     * check(zdt1.compatible().getOrElse { return Result.failure(it) }.toString() == "2024-03-10T03:30:00-04:00[America/NewYork]")
+     * check(when (val tryResult = zdt1.compatible()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-03-10T03:30:00-04:00[America/NewYork]")
      * // Ambiguous because of a fold.
      * val dt2 = date(2024, 11, 3).at(1, 30, 0, 0)
      * val zdt2 = tz.toAmbiguousZoned(dt2)
-     * check(zdt2.compatible().getOrElse { return Result.failure(it) }.toString() == "2024-11-03T01:30:00-04:00[America/NewYork]")
+     * check(when (val tryResult = zdt2.compatible()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-11-03T01:30:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun compatible(): Result<Zoned, Error> {
         val ts =
             when (val tryResult = this.ts.compatible().withContext({
                 err("error converting datetime {dt} to instant in time zone {tz}", dt = this.datetime(), tz = this.timeZone().diagnosticName())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return Result.Ok<Zoned, Error>(ts.toZoned(this.tz))
     }
 
@@ -1037,29 +1100,32 @@ public open class AmbiguousZoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not ambiguous.
      * val dt = date(2024, 7, 15).at(17, 30, 0, 0)
      * val zdt = tz.toAmbiguousZoned(dt)
-     * check(zdt.earlier().getOrElse { return Result.failure(it) }.toString() == "2024-07-15T17:30:00-04:00[America/NewYork]")
+     * check(when (val tryResult = zdt.earlier()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-07-15T17:30:00-04:00[America/NewYork]")
      * // Ambiguous because of a gap.
      * val dt1 = date(2024, 3, 10).at(2, 30, 0, 0)
      * val zdt1 = tz.toAmbiguousZoned(dt1)
-     * check(zdt1.earlier().getOrElse { return Result.failure(it) }.toString() == "2024-03-10T01:30:00-05:00[America/NewYork]")
+     * check(when (val tryResult = zdt1.earlier()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-03-10T01:30:00-05:00[America/NewYork]")
      * // Ambiguous because of a fold.
      * val dt2 = date(2024, 11, 3).at(1, 30, 0, 0)
      * val zdt2 = tz.toAmbiguousZoned(dt2)
-     * check(zdt2.earlier().getOrElse { return Result.failure(it) }.toString() == "2024-11-03T01:30:00-04:00[America/NewYork]")
+     * check(when (val tryResult = zdt2.earlier()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-11-03T01:30:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun earlier(): Result<Zoned, Error> {
         val ts =
             when (val tryResult = this.ts.earlier().withContext({
                 err("error converting datetime {dt} to instant in time zone {tz}", dt = this.datetime(), tz = this.timeZone().diagnosticName())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return Result.Ok<Zoned, Error>(ts.toZoned(this.tz))
     }
 
@@ -1084,29 +1150,32 @@ public open class AmbiguousZoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not ambiguous.
      * val dt = date(2024, 7, 15).at(17, 30, 0, 0)
      * val zdt = tz.toAmbiguousZoned(dt)
-     * check(zdt.later().getOrElse { return Result.failure(it) }.toString() == "2024-07-15T17:30:00-04:00[America/NewYork]")
+     * check(when (val tryResult = zdt.later()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-07-15T17:30:00-04:00[America/NewYork]")
      * // Ambiguous because of a gap.
      * val dt1 = date(2024, 3, 10).at(2, 30, 0, 0)
      * val zdt1 = tz.toAmbiguousZoned(dt1)
-     * check(zdt1.later().getOrElse { return Result.failure(it) }.toString() == "2024-03-10T03:30:00-04:00[America/NewYork]")
+     * check(when (val tryResult = zdt1.later()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-03-10T03:30:00-04:00[America/NewYork]")
      * // Ambiguous because of a fold.
      * val dt2 = date(2024, 11, 3).at(1, 30, 0, 0)
      * val zdt2 = tz.toAmbiguousZoned(dt2)
-     * check(zdt2.later().getOrElse { return Result.failure(it) }.toString() == "2024-11-03T01:30:00-05:00[America/NewYork]")
+     * check(when (val tryResult = zdt2.later()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-11-03T01:30:00-05:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun later(): Result<Zoned, Error> {
         val ts =
             when (val tryResult = this.ts.later().withContext({
                 err("error converting datetime {dt} to instant in time zone {tz}", dt = this.datetime(), tz = this.timeZone().diagnosticName())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return Result.Ok<Zoned, Error>(ts.toZoned(this.tz))
     }
 
@@ -1132,14 +1201,16 @@ public open class AmbiguousZoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.db
      *
-     * val tz = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not ambiguous.
      * val dt = date(2024, 7, 15).at(17, 30, 0, 0)
      * val zdt = tz.toAmbiguousZoned(dt)
-     * check(zdt.later().getOrElse { return Result.failure(it) }.toString() == "2024-07-15T17:30:00-04:00[America/NewYork]")
+     * check(when (val tryResult = zdt.later()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-07-15T17:30:00-04:00[America/NewYork]")
      * // Ambiguous because of a gap.
      * val dt1 = date(2024, 3, 10).at(2, 30, 0, 0)
      * val zdt1 = tz.toAmbiguousZoned(dt1)
@@ -1148,13 +1219,14 @@ public open class AmbiguousZoned(
      * val dt2 = date(2024, 11, 3).at(1, 30, 0, 0)
      * val zdt2 = tz.toAmbiguousZoned(dt2)
      * check(zdt2.unambiguous().isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun unambiguous(): Result<Zoned, Error> {
         val ts =
             when (val tryResult = this.ts.unambiguous().withContext({
                 err("error converting datetime {dt} to instant in time zone {tz}", dt = this.datetime(), tz = this.timeZone().diagnosticName())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return Result.Ok<Zoned, Error>(ts.toZoned(this.tz))
     }
 
@@ -1181,25 +1253,28 @@ public open class AmbiguousZoned(
      * datetime that falls in a "fold" (i.e., a backwards DST transition).
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
      * import jiff.tz.Disambiguation
+     * import jiff.tz.db
      *
-     * val newyork = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val newyork = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val dt = date(2024, 11, 3).at(1, 30, 0, 0)
      * val ambiguous = newyork.toAmbiguousZoned(dt)
      * // In compatible mode, backward transitions select the earlier
      * // time. In the EDT->EST transition, that's the -04 (EDT) offset.
-     * val zdt = ambiguous.clone().disambiguate(Disambiguation.Compatible).getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = ambiguous.clone().disambiguate(Disambiguation.Compatible)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.toString() == "2024-11-03T01:30:00-04:00[America/NewYork]")
      * // The earlier time in the EDT->EST transition is the -04 (EDT) offset.
-     * val zdt1 = ambiguous.clone().disambiguate(Disambiguation.Earlier).getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = ambiguous.clone().disambiguate(Disambiguation.Earlier)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.toString() == "2024-11-03T01:30:00-04:00[America/NewYork]")
      * // The later time in the EDT->EST transition is the -05 (EST) offset.
-     * val zdt2 = ambiguous.clone().disambiguate(Disambiguation.Later).getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = ambiguous.clone().disambiguate(Disambiguation.Later)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.toString() == "2024-11-03T01:30:00-05:00[America/NewYork]")
      * // Since our datetime is ambiguous, the `reject` strategy errors.
      * check(ambiguous.disambiguate(Disambiguation.Reject).isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun disambiguate(option: Disambiguation): Result<Zoned, Error> =

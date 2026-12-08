@@ -8,14 +8,16 @@ import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.fmt.StdFmtWrite
 import io.github.kotlinmania.jiff.fmt.temporal.DEFAULT_DATETIME_PARSER
 import io.github.kotlinmania.jiff.fmt.temporal.DateTimePrinter
+import io.github.kotlinmania.jiff.shared.posix.toDatetime
 import io.github.kotlinmania.jiff.timestamp.Timestamp
-import io.github.kotlinmania.jiff.tz.db
 import io.github.kotlinmania.jiff.tz.db.TimeZoneDatabase
+import io.github.kotlinmania.jiff.tz.db.db
 import io.github.kotlinmania.jiff.tz.offset.Offset
 import io.github.kotlinmania.jiff.tz.timezone.TimeZone
 import io.github.kotlinmania.jiff.util.borrow.StringCow
 import io.github.kotlinmania.jiff.zoned.Zoned
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
+import io.github.kotlinmania.rustlang.core.fmt.precision
 import io.github.kotlinmania.rustlang.core.result.Result
 
 /**
@@ -71,29 +73,31 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * [PiecesOffset] and [PiecesNumericOffset] auxiliary types.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.fmt.temporal.Pieces
  * import jiff.fmt.temporal.PiecesNumericOffset
  * import jiff.fmt.temporal.PiecesOffset
  * import jiff.tz.Offset
  *
- * val pieces = Pieces.parse("1970-01-01T00:00:00Z").getOrElse { return Result.failure(it) }
+ * val pieces = when (val tryResult = Pieces.parse("1970-01-01T00:00:00Z")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val off = pieces.offset().unwrap()
  * // Parsed as Zulu.
  * check(off == PiecesOffset.Zulu)
  * // Gets converted from Zulu to UTC, i.e., just zero.
  * check(off.toNumericOffset() == Offset.UTC)
- * val pieces1 = Pieces.parse("1970-01-01T00:00:00-00:00").getOrElse { return Result.failure(it) }
+ * val pieces1 = when (val tryResult = Pieces.parse("1970-01-01T00:00:00-00:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val off1 = pieces1.offset().unwrap()
  * // Parsed as a negative zero.
  * check(off1 == PiecesOffset.from(PiecesNumericOffset.from(Offset.UTC).withNegativeZero()))
  * // Gets converted from -00:00 to UTC, i.e., just zero.
  * check(off1.toNumericOffset() == Offset.UTC)
- * val pieces2 = Pieces.parse("1970-01-01T00:00:00+00:00").getOrElse { return Result.failure(it) }
+ * val pieces2 = when (val tryResult = Pieces.parse("1970-01-01T00:00:00+00:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val off2 = pieces2.offset().unwrap()
  * // Parsed as a positive zero.
  * check(off2 == PiecesOffset.from(PiecesNumericOffset.from(Offset.UTC)))
  * // Gets converted from -00:00 to UTC, i.e., just zero.
  * check(off2.toNumericOffset() == Offset.UTC)
+ * return Result.Ok(Unit)
  * ```
  *
  * It's rare to need to care about these differences, but the above example
@@ -106,15 +110,18 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * `Pieces`:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.fmt.temporal.Pieces
  * import jiff.fmt.temporal.TimeZoneAnnotation
  * import jiff.tz
+ * import jiff.tz.offset
  *
- * var pieces = Pieces.parse("2025-01-03T07:55+02[Africa/Cairo]").getOrElse { return Result.failure(it) }
- * pieces = pieces.withOffset(tz.offset(-10))
+ * var pieces = when (val tryResult = Pieces.parse("2025-01-03T07:55+02[Africa/Cairo]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * pieces = pieces.withOffset(offset(-10))
  * // This is nonsense because the offset isn't compatible with the time zone!
  * // Moreover, the actual instant that this timestamp represents has changed.
  * check(pieces.toString() == "2025-01-03T07:55:00-10:00[Africa/Cairo]")
+ * return Result.Ok(Unit)
  * ```
  *
  * In the above example, we take a parsed `Pieces`, change its offset and
@@ -123,16 +130,20 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * a nonsense result. Nonsense results are still parsable back into `Pieces`:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil
+ * import jiff.civil.date
+ * import jiff.civil.time
  * import jiff.fmt.temporal.Pieces
  * import jiff.tz.TimeZone
  * import jiff.tz.offset
  *
- * val pieces = Pieces.parse("2025-01-03T07:55:00-10:00[Africa/Cairo]").getOrElse { return Result.failure(it) }
- * check(pieces.date() == civil.date(2025, 1, 3))
- * check(pieces.time() == civil.time(7, 55, 0, 0))
+ * val pieces = when (val tryResult = Pieces.parse("2025-01-03T07:55:00-10:00[Africa/Cairo]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(pieces.date() == date(2025, 1, 3))
+ * check(pieces.time() == time(7, 55, 0, 0))
  * check(pieces.toNumericOffset() == offset(-10))
- * check(pieces.toTimeZone().getOrElse { return Result.failure(it) } == TimeZone.get("Africa/Cairo").getOrElse { return Result.failure(it) })
+ * check(when (val tryResult = pieces.toTimeZone()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = TimeZone.get("Africa/Cairo")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  *
  * This exemplifies that `Pieces` is a mostly "dumb" type that passes
@@ -163,18 +174,22 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * preserve the offset anyway. This can be accomplished with `Pieces`:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import jiff.civil.Time
  * import jiff.fmt.temporal.Pieces
  * import jiff.tz.TimeZone
  *
- * val pieces = Pieces.parse("2025-01-03T17:28-05").getOrElse { return Result.failure(it) }
+ * val pieces = when (val tryResult = Pieces.parse("2025-01-03T17:28-05")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val time = pieces.time().unwrapOrElse(Time.midnight)
  * val dt = pieces.date().toDatetime(time)
  * val offset = pieces.toNumericOffset() ?: run {
- *     val msg = "datetime string has no offset, and thus cannot be parsed into an instant"
- *     return Result.failure(msg.into())
+ *     val msg = RustAllocString.from("datetime string has no offset, and thus cannot be parsed into an instant")
+ *     return Result.Err(msg.into())
  * }
- * val zdt = TimeZone.fixed(offset).toZoned(dt).getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = TimeZone.fixed(offset).toZoned(dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt.toString() == "2025-01-03T17:28:00-05:00[-05:00]")
+ * return Result.Ok(Unit)
  * ```
  *
  * One problem with the above code snippet is that it completely ignores if
@@ -183,18 +198,21 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * higher level `Zoned` parsing function won't do for you):
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import jiff.civil.Time
  * import jiff.fmt.temporal.Pieces
  * import jiff.tz.TimeZone
  *
  * val timestamp = "2025-01-02T15:13-05"
- * val pieces = Pieces.parse(timestamp).getOrElse { return Result.failure(it) }
+ * val pieces = when (val tryResult = Pieces.parse(timestamp)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val time = pieces.time().unwrapOrElse(Time.midnight)
  * val dt = pieces.date().toDatetime(time)
- * val tz1 = when (val matchVal = pieces.toTimeZone().getOrElse { return Result.failure(it) }) {
+ * val tz1 = when (val matchVal = when (val tryResult = pieces.toTimeZone()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }) {
  *     null -> {
  *         val offset = pieces.toNumericOffset() ?: run {
- *             val msg = "timestamp `$timestamp` has no time zone or offset, and thus cannot be parsed into an instant"
- *             return Result.failure(msg.into())
+ *             val msg = RustAllocString.from("timestamp `$timestamp` has no time zone or offset, and thus cannot be parsed into an instant")
+ *             return Result.Err(msg.into())
  *         }
  *         TimeZone.fixed(offset)
  *     }
@@ -207,8 +225,9 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * // this uses automatic "compatible" disambiguation in the case of
  * // discontinuities. Of course, this is all moot if `TimeZone` is
  * // fixed. The above code handles the case where it isn't!
- * val zdt = tz1.toZoned(dt).getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = tz1.toZoned(dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt.toString() == "2025-01-02T15:13:00-05:00[-05:00]")
+ * return Result.Ok(Unit)
  * ```
  *
  * This is mostly the same as above, but if an annotation is present, we use
@@ -232,6 +251,9 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * [`tz.OffsetConflict`](tz.OffsetConflict) to do it for you.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import jiff.civil.Time
  * import jiff.fmt.temporal.Pieces
  * import jiff.tz.OffsetConflict
  * import jiff.tz.TimeZone
@@ -243,14 +265,14 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * // needs. The `Reject` strategy is what you should pick if you aren't
  * // sure.
  * val conflictResolution = OffsetConflict.AlwaysOffset
- * val pieces = Pieces.parse(timestamp).getOrElse { return Result.failure(it) }
+ * val pieces = when (val tryResult = Pieces.parse(timestamp)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val time = pieces.time().unwrapOrElse(Time.midnight)
  * val dt = pieces.date().toDatetime(time)
- * val ambiguousZdt = when (val matchVal = pieces.toTimeZone().getOrElse { return Result.failure(it) }) {
+ * val ambiguousZdt = when (val matchVal = when (val tryResult = pieces.toTimeZone()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }) {
  *     null -> {
  *         val offset = pieces.toNumericOffset() ?: run {
- *             val msg = "timestamp `$timestamp` has no time zone or offset, and thus cannot be parsed into an instant"
- *             return Result.failure(msg.into())
+ *             val msg = RustAllocString.from("timestamp `$timestamp` has no time zone or offset, and thus cannot be parsed into an instant")
+ *             return Result.Err(msg.into())
  *         }
  *         // Won't even be ambiguous, but gets us the same
  *         // type as the branch above.
@@ -262,7 +284,7 @@ import io.github.kotlinmania.rustlang.core.result.Result
  *             null -> tz.intoAmbiguousZoned(dt)
  *             else -> {
  *                 val offset1 = matchVal1
- *                 conflictResolution.resolve(dt, offset1, tz).getOrElse { return Result.failure(it) }
+ *                 when (val tryResult = conflictResolution.resolve(dt, offset1, tz)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  *             }
  *         }
  *     }
@@ -273,10 +295,11 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * // be `ambiguousZdt.unambiguous()`, which will return an error if the
  * // datetime is ambiguous in any way. Then, if you ever hit an error, you
  * // can examine the case to see if it should be handled in a different way.
- * val zdt = ambiguousZdt.compatible().getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = ambiguousZdt.compatible()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // Notice that we now have a different civil time and offset, but the
  * // instant it corresponds to is the same as the one we started with.
  * check(zdt.toString() == "2024-06-14T18:30:00-04:00[America/NewYork]")
+ * return Result.Ok(Unit)
  * ```
  *
  * The above has effectively completely rebuilt the higher level `Zoned`
@@ -321,47 +344,50 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * offset time zone if it isn't.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Zoned
+ * import jiff.civil.Time
  * import jiff.fmt.temporal.Pieces
  * import jiff.tz.OffsetConflict
  * import jiff.tz.TimeZone
  *
  * // The time zones we're allowed to choose from.
- * val tzs = listOf(TimeZone.get("America/NewYork").getOrElse { return Result.failure(it) }, TimeZone.get("America/Chicago").getOrElse { return Result.failure(it) })
+ * val tzs = listOf(when (val tryResult = TimeZone.get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, when (val tryResult = TimeZone.get("America/Chicago")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
  * // Here's our data that lacks time zones. The task is to assign a time zone
  * // from `tzs` to each below and convert it to a `Zoned`. If we fail on any
  * // one, then we substitute `None`.
  * val data = listOf("2024-01-13T10:33-05", "2024-01-25T12:15-06", "2024-03-10T02:30-05", "2024-06-08T14:01-05", "2024-06-12T11:46-04", "2024-11-03T01:30-05")
  * // Our answers.
- * var zdts: List<Zoned?> = mutableListOf()
+ * val zdts: Vec<Zoned?, Global> = Vec.new<Zoned?>()
  * for (string in data) {
  *     // Parse and gather up the data that we can from the input.
  *     // In this case, that's a civil datetime and an offset from UTC.
- *     val pieces = Pieces.parse(string).getOrElse { return Result.failure(it) }
+ *     val pieces = when (val tryResult = Pieces.parse(string)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  *     val time = pieces.time().unwrapOrElse(Time.midnight)
  *     val dt = pieces.date().toDatetime(time)
  *     val offset = pieces.toNumericOffset() ?: // A robust implementation should use a TZ annotation if present.
- * return Result.failure("missing offset".into())
+ * return Result.Err("missing offset")
  *     // Now collect all time zones that are valid for this timestamp.
- *     var candidates = mutableListOf()
+ *     val candidates = Vec.new()
  *     for (tz in tzs) {
  *         val result = OffsetConflict.Reject.resolve(dt, offset, tz.clone())
  *         // The parsed offset isn't valid for this time zone, so reject it.
- *         val ambiguousZdt = result ?: continue
+ *         val ambiguousZdt = when (val tryResult = result) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> continue }
  *         // This can never fail because we used the "reject" conflict
  *         // resolution strategy. It will never return an ambiguous
  *         // `Zoned` since we always have a valid offset that does
  *         // disambiguation for us.
  *         val zdt = ambiguousZdt.unambiguous().unwrap()
- *         candidates.add(zdt)
+ *         candidates.push(zdt)
  *     }
- *     if (candidates.size == 1) {
- *         zdts.add(candidates.removeLastOrNull()!!)
+ *     if (candidates.len() == 1) {
+ *         zdts.push(candidates.pop()!!)
  *     } else {
- *         zdts.add(null)
+ *         zdts.push(null)
  *     }
  * }
- * check(zdts == mutableListOf("2024-01-13T10:33-05[America/NewYork]".parse().getOrElse { return Result.failure(it) }, "2024-01-25T12:15-06[America/Chicago]".parse().getOrElse { return Result.failure(it) }, null, "2024-06-08T14:01-05[America/Chicago]".parse().getOrElse { return Result.failure(it) }, "2024-06-12T11:46-04[America/NewYork]".parse().getOrElse { return Result.failure(it) }, null))
+ * check(zdts == Vec.from(listOf(when (val tryResult = "2024-01-13T10:33-05[America/NewYork]".parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, when (val tryResult = "2024-01-25T12:15-06[America/Chicago]".parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, null, when (val tryResult = "2024-06-08T14:01-05[America/Chicago]".parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, when (val tryResult = "2024-06-12T11:46-04[America/NewYork]".parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, null)))
+ * return Result.Ok(Unit)
  * ```
  *
  * The one hitch here is that if the time zones are close to each
@@ -380,10 +406,10 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * [infer-time-zone]: https://github.com/BurntSushi/jiff/discussions/181#discussioncomment-11729435
  */
 public open class Pieces(
-    public var date: Date,
-    public var time: Time?,
-    public var offset: PiecesOffset?,
-    public var timeZoneAnnotation: TimeZoneAnnotation?,
+    internal var date: Date,
+    internal var time: Time?,
+    internal var offset: PiecesOffset?,
+    internal var timeZoneAnnotation: TimeZoneAnnotation?,
 ) {
     public open fun clone(): Pieces = Pieces(date, time, offset, timeZoneAnnotation)
 
@@ -395,11 +421,14 @@ public open class Pieces(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil
+     * import jiff.civil.date
      * import jiff.fmt.temporal.Pieces
      *
-     * val pieces = Pieces.parse("2025-01-03").getOrElse { return Result.failure(it) }
-     * check(pieces.date() == civil.date(2025, 1, 3))
+     * val pieces = when (val tryResult = Pieces.parse("2025-01-03")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(pieces.date() == date(2025, 1, 3))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun date(): Date = this.date
@@ -416,24 +445,27 @@ public open class Pieces(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      * import jiff.civil
+     * import jiff.civil.date
      * import jiff.civil.time
      * import jiff.fmt.temporal.Pieces
      *
-     * val pieces = Pieces.parse("2025-01-03T14:49:01").getOrElse { return Result.failure(it) }
-     * check(pieces.date() == civil.date(2025, 1, 3))
-     * check(pieces.time() == civil.time(14, 49, 1, 0))
+     * val pieces = when (val tryResult = Pieces.parse("2025-01-03T14:49:01")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(pieces.date() == date(2025, 1, 3))
+     * check(pieces.time() == time(14, 49, 1, 0))
      * // tricksy tricksy, the first instant of 2015-10-18 in Sao Paulo is
      * // not midnight!
-     * val pieces1 = Pieces.parse("2015-10-18[America/SaoPaulo]").getOrElse { return Result.failure(it) }
+     * val pieces1 = when (val tryResult = Pieces.parse("2015-10-18[America/SaoPaulo]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Parsing into pieces just gives us the component parts, so no time:
      * check(pieces1.time() == null)
      * // But if this uses higher level routines to parse into a `Zoned`,
      * // then we can see that the missing time implies the first instant
      * // of the day:
-     * val zdt: Zoned = "2015-10-18[America/SaoPaulo]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+     * val zdt: Zoned = when (val tryResult = "2015-10-18[America/SaoPaulo]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.time() == time(1, 0, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun time(): Time? = this.time
@@ -453,29 +485,31 @@ public open class Pieces(
      * and inspected.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.fmt.temporal.PiecesNumericOffset
      * import jiff.fmt.temporal.PiecesOffset
      * import jiff.tz.Offset
      *
-     * val pieces = Pieces.parse("1970-01-01T00:00:00Z").getOrElse { return Result.failure(it) }
+     * val pieces = when (val tryResult = Pieces.parse("1970-01-01T00:00:00Z")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val off = pieces.offset().unwrap()
      * // Parsed as Zulu.
      * check(off == PiecesOffset.Zulu)
      * // Gets converted from Zulu to UTC, i.e., just zero.
      * check(off.toNumericOffset() == Offset.UTC)
-     * val pieces1 = Pieces.parse("1970-01-01T00:00:00-00:00").getOrElse { return Result.failure(it) }
+     * val pieces1 = when (val tryResult = Pieces.parse("1970-01-01T00:00:00-00:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val off1 = pieces1.offset().unwrap()
      * // Parsed as a negative zero.
      * check(off1 == PiecesOffset.from(PiecesNumericOffset.from(Offset.UTC).withNegativeZero()))
      * // Gets converted from -00:00 to UTC, i.e., just zero.
      * check(off1.toNumericOffset() == Offset.UTC)
-     * val pieces2 = Pieces.parse("1970-01-01T00:00:00+00:00").getOrElse { return Result.failure(it) }
+     * val pieces2 = when (val tryResult = Pieces.parse("1970-01-01T00:00:00+00:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val off2 = pieces2.offset().unwrap()
      * // Parsed as a positive zero.
      * check(off2 == PiecesOffset.from(PiecesNumericOffset.from(Offset.UTC)))
      * // Gets converted from -00:00 to UTC, i.e., just zero.
      * check(off2.toNumericOffset() == Offset.UTC)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun offset(): PiecesOffset? = this.offset
@@ -493,16 +527,18 @@ public open class Pieces(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.fmt.temporal.TimeZoneAnnotation
      * import jiff.tz.offset
      *
      * // A time zone annotation from a name:
-     * val pieces = Pieces.parse("2025-01-02T16:47-05[America/NewYork]").getOrElse { return Result.failure(it) }
+     * val pieces = when (val tryResult = Pieces.parse("2025-01-02T16:47-05[America/NewYork]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(pieces.timeZoneAnnotation().unwrap() == TimeZoneAnnotation.from("America/NewYork"))
      * // A time zone annotation from an offset:
-     * val pieces1 = Pieces.parse("2025-01-02T16:47-05[-05:00]").getOrElse { return Result.failure(it) }
+     * val pieces1 = when (val tryResult = Pieces.parse("2025-01-02T16:47-05[-05:00]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(pieces1.timeZoneAnnotation().unwrap() == TimeZoneAnnotation.from(offset(-5)))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun timeZoneAnnotation(): TimeZoneAnnotation? = this.timeZoneAnnotation
@@ -521,15 +557,17 @@ public open class Pieces(
      * [Offset] value:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.tz.Offset
      *
-     * val pieces = Pieces.parse("1970-01-01T00:00:00Z").getOrElse { return Result.failure(it) }
+     * val pieces = when (val tryResult = Pieces.parse("1970-01-01T00:00:00Z")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(pieces.toNumericOffset() == Offset.UTC)
-     * val pieces1 = Pieces.parse("1970-01-01T00:00:00-00:00").getOrElse { return Result.failure(it) }
+     * val pieces1 = when (val tryResult = Pieces.parse("1970-01-01T00:00:00-00:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(pieces1.toNumericOffset() == Offset.UTC)
-     * val pieces2 = Pieces.parse("1970-01-01T00:00:00+00:00").getOrElse { return Result.failure(it) }
+     * val pieces2 = when (val tryResult = Pieces.parse("1970-01-01T00:00:00+00:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(pieces2.toNumericOffset() == Offset.UTC)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toNumericOffset(): Offset? = this.offset()?.let({ poffset -> poffset.toNumericOffset() })
@@ -546,22 +584,24 @@ public open class Pieces(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.tz.TimeZone
      * import jiff.tz.offset
      *
      * // No time zone annotations means you get `Ok(None)`:
-     * val pieces = Pieces.parse("2025-01-03T17:13-05").getOrElse { return Result.failure(it) }
-     * check(pieces.toTimeZone().getOrElse { return Result.failure(it) } == null)
+     * val pieces = when (val tryResult = Pieces.parse("2025-01-03T17:13-05")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = pieces.toTimeZone()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == null)
      * // An offset time zone annotation gets you a fixed offset `TimeZone`:
-     * val pieces1 = Pieces.parse("2025-01-03T17:13-05[-05]").getOrElse { return Result.failure(it) }
-     * check(pieces1.toTimeZone().getOrElse { return Result.failure(it) } == TimeZone.fixed(offset(-5)))
+     * val pieces1 = when (val tryResult = Pieces.parse("2025-01-03T17:13-05[-05]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = pieces1.toTimeZone()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == TimeZone.fixed(offset(-5)))
      * // A time zone annotation name gets you a IANA time zone:
-     * val pieces2 = Pieces.parse("2025-01-03T17:13-05[America/NewYork]").getOrElse { return Result.failure(it) }
-     * check(pieces2.toTimeZone().getOrElse { return Result.failure(it) } == TimeZone.get("America/NewYork").getOrElse { return Result.failure(it) })
+     * val pieces2 = when (val tryResult = Pieces.parse("2025-01-03T17:13-05[America/NewYork]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = pieces2.toTimeZone()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = TimeZone.get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // A time zone annotation name that doesn't exist gives you an error:
-     * val pieces3 = Pieces.parse("2025-01-03T17:13-05[Australia/Bluey]").getOrElse { return Result.failure(it) }
+     * val pieces3 = when (val tryResult = Pieces.parse("2025-01-03T17:13-05[Australia/Bluey]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(pieces3.toTimeZone().unwrapErr().toString() == "failed to find time zone `Australia/Bluey` in time zone database")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toTimeZone(): Result<TimeZone?, Error> = this.toTimeZoneWith(db())
@@ -578,13 +618,15 @@ public open class Pieces(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.tz.TimeZone
      * import jiff.tz.db
      *
      * // A time zone annotation name gets you a IANA time zone:
-     * val pieces = Pieces.parse("2025-01-03T17:13-05[America/NewYork]").getOrElse { return Result.failure(it) }
-     * check(pieces.toTimeZoneWith(db()).getOrElse { return Result.failure(it) } == TimeZone.get("America/NewYork").getOrElse { return Result.failure(it) })
+     * val pieces = when (val tryResult = Pieces.parse("2025-01-03T17:13-05[America/NewYork]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = pieces.toTimeZoneWith(db())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = TimeZone.get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toTimeZoneWith(db: TimeZoneDatabase): Result<TimeZone?, Error> {
@@ -601,20 +643,23 @@ public open class Pieces(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.civil
+     * import jiff.civil.date
      * import jiff.fmt.temporal.Pieces
      *
-     * val pieces = Pieces.from(civil.date(2025, 1, 3))
+     * val pieces = Pieces.from(date(2025, 1, 3))
      * check(pieces.toString() == "2025-01-03")
      * // Alternatively, build a `Pieces` from another data type, and the
      * // date field will be automatically populated.
-     * val pieces1 = Pieces.from(Timestamp.fromSecond(1735930208).getOrElse { return Result.failure(it) })
-     * check(pieces1.date() == civil.date(2025, 1, 3))
+     * val pieces1 = Pieces.from(when (val tryResult = Timestamp.fromSecond(1735930208)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * check(pieces1.date() == date(2025, 1, 3))
      * check(pieces1.toString() == "2025-01-03T18:50:08Z")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun withDate(date: Date): Pieces = this.copy(date = date)
+    public open fun withDate(date: Date): Pieces = this.let { structBase0 -> Pieces(date = date, time = structBase0.time, offset = structBase0.offset, timeZoneAnnotation = structBase0.timeZoneAnnotation) }
 
     /**
      * Set the time on this `Pieces` to the one given.
@@ -627,16 +672,18 @@ public open class Pieces(
      *
      * ```kotlin
      * import jiff.civil
+     * import jiff.civil.date
+     * import jiff.civil.time
      * import jiff.fmt.temporal.Pieces
      *
-     * val pieces = Pieces.from(civil.date(2025, 1, 3)).withTime(civil.time(13, 48, 0, 0))
+     * val pieces = Pieces.from(date(2025, 1, 3)).withTime(time(13, 48, 0, 0))
      * check(pieces.toString() == "2025-01-03T13:48:00")
      * // Alternatively, build a `Pieces` from a `DateTime` directly:
-     * val pieces1 = Pieces.from(civil.date(2025, 1, 3).at(13, 48, 0, 0))
+     * val pieces1 = Pieces.from(date(2025, 1, 3).at(13, 48, 0, 0))
      * check(pieces1.toString() == "2025-01-03T13:48:00")
      * ```
      */
-    public open fun withTime(time: Time): Pieces = this.copy(time = time)
+    public open fun withTime(time: Time): Pieces = this.let { structBase1 -> Pieces(date = structBase1.date, time = time, offset = structBase1.offset, timeZoneAnnotation = structBase1.timeZoneAnnotation) }
 
     /**
      * Set the offset on this `Pieces` to the one given.
@@ -668,16 +715,19 @@ public open class Pieces(
      * this routine:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.fmt.temporal.TimeZoneAnnotation
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * var pieces = Pieces.parse("2025-01-03T07:55+02[+02]").getOrElse { return Result.failure(it) }
-     * pieces = pieces.withOffset(tz.offset(-10))
+     * var pieces = when (val tryResult = Pieces.parse("2025-01-03T07:55+02[+02]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * pieces = pieces.withOffset(offset(-10))
      * // This is nonsense because the offsets don't match!
      * // And notice also that the instant that this timestamp refers to has
      * // changed.
      * check(pieces.toString() == "2025-01-03T07:55:00-10:00[+02:00]")
+     * return Result.Ok(Unit)
      * ```
      *
      * This exemplifies that `Pieces` is a mostly "dumb" type that passes
@@ -692,8 +742,9 @@ public open class Pieces(
      * import jiff.Timestamp
      * import jiff.fmt.temporal.Pieces
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * val pieces = Pieces.from(Timestamp.UNIX_EPOCH).withOffset(tz.offset(-5))
+     * val pieces = Pieces.from(Timestamp.UNIX_EPOCH).withOffset(offset(-5))
      * check(pieces.toString() == "1970-01-01T00:00:00-05:00")
      * ```
      *
@@ -702,12 +753,14 @@ public open class Pieces(
      * correspond to the Unix epoch:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.ToSpan
      * import jiff.Unit
      *
-     * val ts: Timestamp = "1970-01-01T00:00:00-05:00".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * check(ts.since(Pair(Unit.Hour, Timestamp.UNIX_EPOCH)).getOrElse { return Result.failure(it) } == 5.hours().fieldwise())
+     * val ts: Timestamp = when (val tryResult = "1970-01-01T00:00:00-05:00".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = ts.since(Pair(Unit.Hour, Timestamp.UNIX_EPOCH))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 5.hours().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * This further exemplifies how `Pieces` is just a "dumb" type that
@@ -721,8 +774,9 @@ public open class Pieces(
      * import jiff.Timestamp
      * import jiff.fmt.temporal.Pieces
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * val pieces = Pieces.from(Pair(Timestamp.UNIX_EPOCH, tz.offset(-5)))
+     * val pieces = Pieces.from(Pair(Timestamp.UNIX_EPOCH, offset(-5)))
      * check(pieces.toString() == "1969-12-31T19:00:00-05:00")
      * ```
      *
@@ -750,22 +804,24 @@ public open class Pieces(
      * instead of the corresponding day):
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      * import jiff.civil.Time
      * import jiff.civil.time
      *
-     * val zdt: Zoned = "2025-01-03[Africa/Cairo]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+     * val zdt: Zoned = when (val tryResult = "2025-01-03[Africa/Cairo]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.time() == Time.midnight())
      * // tricksy tricksy, the first instant of 2015-10-18 in Sao Paulo is
      * // not midnight!
-     * val zdt1: Zoned = "2015-10-18[America/SaoPaulo]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+     * val zdt1: Zoned = when (val tryResult = "2015-10-18[America/SaoPaulo]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.time() == time(1, 0, 0, 0))
      * // This happens because midnight didn't appear on the clocks in
      * // Sao Paulo on 2015-10-18. So if you try to parse a datetime with
      * // midnight, automatic disambiguation kicks in and chooses the time
      * // after the gap automatically:
-     * val zdt2: Zoned = "2015-10-18T00:00:00[America/SaoPaulo]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+     * val zdt2: Zoned = when (val tryResult = "2015-10-18T00:00:00[America/SaoPaulo]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.time() == time(1, 0, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * However, if you have a date and an offset, then since things like
@@ -776,10 +832,11 @@ public open class Pieces(
      * import jiff.civil.date
      * import jiff.fmt.temporal.Pieces
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * val pieces = Pieces.from(date(2025, 1, 3)).withOffset(tz.offset(-5))
+     * val pieces = Pieces.from(date(2025, 1, 3)).withOffset(offset(-5))
      * check(pieces.toString() == "2025-01-03T00:00:00-05:00")
-     * val pieces1 = Pieces.from(date(2025, 1, 3)).withOffset(tz.offset(2)).withTimeZoneName("Africa/Cairo")
+     * val pieces1 = Pieces.from(date(2025, 1, 3)).withOffset(offset(2)).withTimeZoneName("Africa/Cairo")
      * check(pieces1.toString() == "2025-01-03T00:00:00+02:00[Africa/Cairo]")
      * ```
      *
@@ -792,22 +849,23 @@ public open class Pieces(
      *
      * ```kotlin
      * import jiff.civil
+     * import jiff.civil.date
      * import jiff.fmt.temporal.Pieces
      * import jiff.fmt.temporal.PiecesNumericOffset
      * import jiff.fmt.temporal.PiecesOffset
      * import jiff.tz.Offset
      *
-     * val pieces = Pieces.from(civil.date(1970, 1, 1).at(0, 0, 0, 0)).withOffset(Offset.UTC)
+     * val pieces = Pieces.from(date(1970, 1, 1).at(0, 0, 0, 0)).withOffset(Offset.UTC)
      * check(pieces.toString() == "1970-01-01T00:00:00+00:00")
-     * val pieces1 = Pieces.from(civil.date(1970, 1, 1).at(0, 0, 0, 0)).withOffset(PiecesOffset.Zulu)
+     * val pieces1 = Pieces.from(date(1970, 1, 1).at(0, 0, 0, 0)).withOffset(PiecesOffset.Zulu)
      * check(pieces1.toString() == "1970-01-01T00:00:00Z")
-     * val pieces2 = Pieces.from(civil.date(1970, 1, 1).at(0, 0, 0, 0)).withOffset(PiecesNumericOffset.from(Offset.UTC).withNegativeZero())
+     * val pieces2 = Pieces.from(date(1970, 1, 1).at(0, 0, 0, 0)).withOffset(PiecesNumericOffset.from(Offset.UTC).withNegativeZero())
      * check(pieces2.toString() == "1970-01-01T00:00:00-00:00")
      * ```
      *
      * [RFC 3339]: https://www.rfc-editor.org/rfc/rfc3339
      */
-    public open fun withOffset(offset: PiecesOffset): Pieces = this.copy(offset = offset)
+    public open fun withOffset(offset: PiecesOffset): Pieces = this.let { structBase2 -> Pieces(date = structBase2.date, time = structBase2.time, offset = offset, timeZoneAnnotation = structBase2.timeZoneAnnotation) }
 
     /**
      * Sets the time zone annotation on this `Pieces` to the given time zone
@@ -825,13 +883,15 @@ public open class Pieces(
      * this routine:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.fmt.temporal.TimeZoneAnnotation
      *
-     * var pieces = Pieces.parse("2025-01-03T07:55+02[Africa/Cairo]").getOrElse { return Result.failure(it) }
+     * var pieces = when (val tryResult = Pieces.parse("2025-01-03T07:55+02[Africa/Cairo]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * pieces = pieces.withTimeZoneName("Australia/Bluey")
      * // This is nonsense because `Australia / Bluey` isn't a valid time zone!
      * check(pieces.toString() == "2025-01-03T07:55:00+02:00[Australia/Bluey]")
+     * return Result.Ok(Unit)
      * ```
      *
      * This exemplifies that `Pieces` is a mostly "dumb" type that passes
@@ -862,14 +922,17 @@ public open class Pieces(
      * this routine:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.fmt.temporal.TimeZoneAnnotation
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * var pieces = Pieces.parse("2025-01-03T07:55+02[Africa/Cairo]").getOrElse { return Result.failure(it) }
-     * pieces = pieces.withTimeZoneOffset(tz.offset(-7))
+     * var pieces = when (val tryResult = Pieces.parse("2025-01-03T07:55+02[Africa/Cairo]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * pieces = pieces.withTimeZoneOffset(offset(-7))
      * // This is nonsense because the offset `+ 02` does not match `- 07`.
      * check(pieces.toString() == "2025-01-03T07:55:00+02:00[-07:00]")
+     * return Result.Ok(Unit)
      * ```
      *
      * This exemplifies that `Pieces` is a mostly "dumb" type that passes
@@ -891,41 +954,26 @@ public open class Pieces(
      * this routine:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.fmt.temporal.TimeZoneAnnotation
      *
-     * var pieces = Pieces.parse("2025-01-03T07:55+02[Africa/Cairo]").getOrElse { return Result.failure(it) }
+     * var pieces = when (val tryResult = Pieces.parse("2025-01-03T07:55+02[Africa/Cairo]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * pieces = pieces.withTimeZoneAnnotation(TimeZoneAnnotation.from("Canada/Yukon"))
      * // This is nonsense because the offset `+ 02` is never valid for the
      * // `Canada / Yukon` time zone.
      * check(pieces.toString() == "2025-01-03T07:55:00+02:00[Canada/Yukon]")
+     * return Result.Ok(Unit)
      * ```
      *
      * This exemplifies that `Pieces` is a mostly "dumb" type that passes
      * through the data it contains, even if it doesn't make sense.
      */
-    public open fun withTimeZoneAnnotation(ann: TimeZoneAnnotation): Pieces = this.copy(timeZoneAnnotation = ann)
+    public open fun withTimeZoneAnnotation(ann: TimeZoneAnnotation): Pieces = this.let { structBase3 -> Pieces(date = structBase3.date, time = structBase3.time, offset = structBase3.offset, timeZoneAnnotation = ann) }
 
-    /**
-     * Converts this `Pieces` into an "owned" value whose scope is
-     * `static`.
-     *
-     * Ths "owned" value in this context refers to the time zone annotation
-     * name, if present. For example, `Canada / Yukon` in
-     * `2025 - 01 - 03T07: 55 - 07[Canada / Yukon]`. When parsing into a `Pieces`,
-     * the time zone annotation name is borrowed. But callers may find it more
-     * convenient to work with an owned value. By calling this method, the
-     * borrowed string internally will be copied into a new string heap
-     * allocation.
-     *
-     * If `Pieces` doesn't have a time zone annotation, is already owned or
-     * the time zone annotation is an offset, then this is a no-op.
-     */
-    public open fun intoOwned(): Pieces = Pieces(date = this.date, time = this.time, offset = this.offset, timeZoneAnnotation = this.timeZoneAnnotation?.let({ ann -> ann.intoOwned() }))
-
-    public open fun fmt(f: StringBuilder) {
-        val precision = f.precision().map({ p -> UByte.tryFrom(p).unwrapOr(UByte.MAX_VALUE) })
-        DateTimePrinter.new().precision(precision).printPieces(this, StdFmtWrite(f)).mapErr({ Error })
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
+        val precision = f.precision()?.let({ p -> UByte.tryFrom(p).unwrapOr(UByte.MAX_VALUE) })
+        return DateTimePrinter.new().precision(precision).printPieces(this, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
     }
 
     public companion object {
@@ -943,15 +991,19 @@ public open class Pieces(
          * # Example
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.civil
+         * import jiff.civil.date
+         * import jiff.civil.time
          * import jiff.fmt.temporal.Pieces
          * import jiff.tz.TimeZone
          *
-         * val pieces = Pieces.parse("2025-01-03T16:42[Canada/Yukon]").getOrElse { return Result.failure(it) }
-         * check(pieces.date() == civil.date(2025, 1, 3))
-         * check(pieces.time() == civil.time(16, 42, 0, 0))
+         * val pieces = when (val tryResult = Pieces.parse("2025-01-03T16:42[Canada/Yukon]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * check(pieces.date() == date(2025, 1, 3))
+         * check(pieces.time() == time(16, 42, 0, 0))
          * check(pieces.toNumericOffset() == null)
-         * check(pieces.toTimeZone().getOrElse { return Result.failure(it) } == TimeZone.get("Canada/Yukon").getOrElse { return Result.failure(it) })
+         * check(when (val tryResult = pieces.toTimeZone()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = TimeZone.get("Canada/Yukon")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+         * return Result.Ok(Unit)
          * ```
          */
         public fun parse(input: List<UByte>): Result<Pieces, Error> {
@@ -1085,29 +1137,31 @@ public sealed class PiecesOffset {
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.fmt.temporal.PiecesNumericOffset
      * import jiff.fmt.temporal.PiecesOffset
      * import jiff.tz.Offset
      *
-     * val pieces = Pieces.parse("1970-01-01T00:00:00Z").getOrElse { return Result.failure(it) }
+     * val pieces = when (val tryResult = Pieces.parse("1970-01-01T00:00:00Z")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val off = pieces.offset().unwrap()
      * // Parsed as Zulu.
      * check(off == PiecesOffset.Zulu)
      * // Gets converted from Zulu to UTC, i.e., just zero.
      * check(off.toNumericOffset() == Offset.UTC)
-     * val pieces1 = Pieces.parse("1970-01-01T00:00:00-00:00").getOrElse { return Result.failure(it) }
+     * val pieces1 = when (val tryResult = Pieces.parse("1970-01-01T00:00:00-00:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val off1 = pieces1.offset().unwrap()
      * // Parsed as a negative zero.
      * check(off1 == PiecesOffset.from(PiecesNumericOffset.from(Offset.UTC).withNegativeZero()))
      * // Gets converted from -00:00 to UTC, i.e., just zero.
      * check(off1.toNumericOffset() == Offset.UTC)
-     * val pieces2 = Pieces.parse("1970-01-01T00:00:00+00:00").getOrElse { return Result.failure(it) }
+     * val pieces2 = when (val tryResult = Pieces.parse("1970-01-01T00:00:00+00:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val off2 = pieces2.offset().unwrap()
      * // Parsed as a positive zero.
      * check(off2 == PiecesOffset.from(PiecesNumericOffset.from(Offset.UTC)))
      * // Gets converted from -00:00 to UTC, i.e., just zero.
      * check(off2.toNumericOffset() == Offset.UTC)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toNumericOffset(): Offset =
@@ -1115,7 +1169,7 @@ public sealed class PiecesOffset {
             PiecesOffset.Zulu -> Offset.UTC
             // -00:00 and +00:00 both collapse to zero here.
             is PiecesOffset.Numeric -> {
-                val (noffset) = this as PiecesOffset.Numeric
+                val (noffset) = this
                 noffset.offset()
             }
         }
@@ -1142,8 +1196,8 @@ public sealed class PiecesOffset {
  * [RFC 9557]: https://www.rfc-editor.org/rfc/rfc9557
  */
 public open class PiecesNumericOffset(
-    public var offset: Offset,
-    public var isNegative: Boolean,
+    internal var offset: Offset,
+    internal var isNegative: Boolean,
 ) {
     public open fun clone(): PiecesNumericOffset = PiecesNumericOffset(offset, isNegative)
 
@@ -1153,11 +1207,12 @@ public open class PiecesNumericOffset(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.fmt.temporal.PiecesOffset
      * import jiff.tz.Offset
      *
-     * val pieces = Pieces.parse("1970-01-01T00:00:00-05:30").getOrElse { return Result.failure(it) }
+     * val pieces = when (val tryResult = Pieces.parse("1970-01-01T00:00:00-05:30")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val off1 = when (val matchVal = pieces.offset().unwrap()) {
      *     is PiecesOffset.Numeric -> {
      *         val (off) = matchVal
@@ -1169,6 +1224,7 @@ public open class PiecesNumericOffset(
      * // numeric offset was written and not, e.g., `Z`. Otherwise,
      * // you could just use `PiecesOffset.toNumericOffset`.
      * check(off1.offset() == Offset.fromSeconds(-5 * 60 * 60 - 30 * 60).unwrap())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun offset(): Offset = this.offset
@@ -1187,11 +1243,12 @@ public open class PiecesNumericOffset(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.fmt.temporal.PiecesOffset
      * import jiff.tz.Offset
      *
-     * val pieces = Pieces.parse("1970-01-01T00:00:00-00:00").getOrElse { return Result.failure(it) }
+     * val pieces = when (val tryResult = Pieces.parse("1970-01-01T00:00:00-00:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val off1 = when (val matchVal = pieces.offset().unwrap()) {
      *     is PiecesOffset.Numeric -> {
      *         val (off) = matchVal
@@ -1206,6 +1263,7 @@ public open class PiecesNumericOffset(
      * check(off1.offset() == Offset.UTC)
      * // This is where `isNegative` comes in handy:
      * check(off1.isNegative() == true)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun isNegative(): Boolean = this.isNegative
@@ -1239,7 +1297,7 @@ public open class PiecesNumericOffset(
      * check(pieces2.toString() == "1970-01-01T00:00:00-00:00")
      * ```
      */
-    public open fun withNegativeZero(): PiecesNumericOffset = this.copy(isNegative = true)
+    public open fun withNegativeZero(): PiecesNumericOffset = this.let { structBase4 -> PiecesNumericOffset(offset = structBase4.offset, isNegative = true) }
 
     public companion object {
         public fun from(offset: Offset): PiecesNumericOffset {
@@ -1275,22 +1333,24 @@ public open class PiecesNumericOffset(
  * # Example
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.fmt.temporal.Pieces
  * import jiff.fmt.temporal.TimeZoneAnnotation
  * import jiff.tz.offset
  *
  * // A time zone annotation from a name:
- * val pieces = Pieces.parse("2025-01-02T16:47-05[America/NewYork]").getOrElse { return Result.failure(it) }
+ * val pieces = when (val tryResult = Pieces.parse("2025-01-02T16:47-05[America/NewYork]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(pieces.timeZoneAnnotation().unwrap() == TimeZoneAnnotation.from("America/NewYork"))
  * // A time zone annotation from an offset:
- * val pieces1 = Pieces.parse("2025-01-02T16:47-05[-05:00]").getOrElse { return Result.failure(it) }
+ * val pieces1 = when (val tryResult = Pieces.parse("2025-01-02T16:47-05[-05:00]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(pieces1.timeZoneAnnotation().unwrap() == TimeZoneAnnotation.from(offset(-5)))
+ * return Result.Ok(Unit)
  * ```
  *
  * [RFC 9557]: https://www.rfc-editor.org/rfc/rfc9557.html
  */
 public open class TimeZoneAnnotation(
-    public var kind: TimeZoneAnnotationKind,
+    internal var kind: TimeZoneAnnotationKind,
     /**
      * Whether the annotation is marked as "critical," i.e., with a
      * `!` prefix. When enabled, it's supposed to make the annotation
@@ -1312,13 +1372,15 @@ public open class TimeZoneAnnotation(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.fmt.temporal.TimeZoneAnnotation
      *
      * // A time zone annotation from a name, which doesn't necessarily have
      * // to point to a valid IANA time zone.
-     * val pieces = Pieces.parse("2025-01-02T16:47-05[Australia/Bluey]").getOrElse { return Result.failure(it) }
+     * val pieces = when (val tryResult = Pieces.parse("2025-01-02T16:47-05[Australia/Bluey]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(pieces.timeZoneAnnotation().unwrap() == TimeZoneAnnotation.from("Australia/Bluey"))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun kind(): TimeZoneAnnotationKind = this.kind
@@ -1338,15 +1400,17 @@ public open class TimeZoneAnnotation(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.fmt.temporal.TimeZoneAnnotation
      *
      * // not critical
-     * val pieces = Pieces.parse("2025-01-02T16:47-05[Australia/Bluey]").getOrElse { return Result.failure(it) }
+     * val pieces = when (val tryResult = Pieces.parse("2025-01-02T16:47-05[Australia/Bluey]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(false == pieces.timeZoneAnnotation().map({ a -> a.isCritical() }))
      * // critical
-     * val pieces1 = Pieces.parse("2025-01-02T16:47-05[!Australia/Bluey]").getOrElse { return Result.failure(it) }
+     * val pieces1 = when (val tryResult = Pieces.parse("2025-01-02T16:47-05[!Australia/Bluey]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(true == pieces1.timeZoneAnnotation().map({ a -> a.isCritical() }))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun isCritical(): Boolean = this.critical
@@ -1365,15 +1429,17 @@ public open class TimeZoneAnnotation(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.tz.TimeZone
      *
-     * val pieces = Pieces.parse("2025-01-02T16:47-05[Australia/Tasmania]").getOrElse { return Result.failure(it) }
+     * val pieces = when (val tryResult = Pieces.parse("2025-01-02T16:47-05[Australia/Tasmania]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val ann = pieces.timeZoneAnnotation().unwrap()
      * check(ann.toTimeZone().unwrap() == TimeZone.get("Australia/Tasmania").unwrap())
-     * val pieces1 = Pieces.parse("2025-01-02T16:47-05[Australia/Bluey]").getOrElse { return Result.failure(it) }
+     * val pieces1 = when (val tryResult = Pieces.parse("2025-01-02T16:47-05[Australia/Bluey]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val ann1 = pieces1.timeZoneAnnotation().unwrap()
      * check(ann1.toTimeZone().unwrapErr().toString() == "failed to find time zone `Australia/Bluey` in time zone database")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toTimeZone(): Result<TimeZone, Error> = this.toTimeZoneWith(db())
@@ -1393,13 +1459,15 @@ public open class TimeZoneAnnotation(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.temporal.Pieces
      * import jiff.tz.TimeZone
      * import jiff.tz.db
      *
-     * val pieces = Pieces.parse("2025-01-02T16:47-05[Australia/Tasmania]").getOrElse { return Result.failure(it) }
+     * val pieces = when (val tryResult = Pieces.parse("2025-01-02T16:47-05[Australia/Tasmania]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val ann = pieces.timeZoneAnnotation().unwrap()
      * check(ann.toTimeZoneWith(db()).unwrap() == TimeZone.get("Australia/Tasmania").unwrap())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toTimeZoneWith(db: TimeZoneDatabase): Result<TimeZone, Error> {
@@ -1411,7 +1479,7 @@ public open class TimeZoneAnnotation(
             when (val matchVal = this.kind()) {
                 is TimeZoneAnnotationKind.Named -> {
                     val (name) = matchVal
-                    when (val tryResult = db.get(name.asStr())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<TimeZone, Error>(tryResult.errValue()) }
+                    when (val tryResult = db.get(name.asStr())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<TimeZone, Error>(tryResult.errValue()) }
                 }
                 is TimeZoneAnnotationKind.Offset -> {
                     val (offset) = matchVal
@@ -1420,15 +1488,6 @@ public open class TimeZoneAnnotation(
             }
         return Result.Ok<TimeZone, Error>(tz)
     }
-
-    /**
-     * Converts this time zone annotation into an "owned" value whose scope
-     * is `static`.
-     *
-     * If this was already an "owned" value or a time zone annotation offset,
-     * then this is a no-op.
-     */
-    public open fun intoOwned(): TimeZoneAnnotation = TimeZoneAnnotation(kind = this.kind.intoOwned(), critical = this.critical)
 
     public companion object {
         public fun from(string: String): TimeZoneAnnotation {
@@ -1468,25 +1527,6 @@ public sealed class TimeZoneAnnotationKind {
 
     public fun rustEquals(other: TimeZoneAnnotationKind): Boolean = this == other
 
-    /**
-     * Converts this time zone annotation kind into an "owned" value whose
-     * scope is `static`.
-     *
-     * If this was already an "owned" value or a time zone annotation offset,
-     * then this is a no-op.
-     */
-    public open fun intoOwned(): TimeZoneAnnotationKind =
-        when (this) {
-            is TimeZoneAnnotationKind.Named -> {
-                val (named) = this as TimeZoneAnnotationKind.Named
-                TimeZoneAnnotationKind.Named(named.intoOwned())
-            }
-            is TimeZoneAnnotationKind.Offset -> {
-                val (offset) = this as TimeZoneAnnotationKind.Offset
-                TimeZoneAnnotationKind.Offset(offset)
-            }
-        }
-
     public companion object {
         public fun from(string: String): TimeZoneAnnotationKind {
             val name = TimeZoneAnnotationName.from(string)
@@ -1522,14 +1562,6 @@ public open class TimeZoneAnnotationName(
      * scope of the string, `n`, in this annotation.
      */
     public open fun asStr(): String = this.name.asStr()
-
-    /**
-     * Converts this time zone annotation name into an "owned" value whose
-     * scope is `static`.
-     *
-     * If this was already an "owned" value, then this is a no-op.
-     */
-    public open fun intoOwned(): TimeZoneAnnotationName = TimeZoneAnnotationName(name = this.name.intoOwned())
 
     public companion object {
         public fun from(string: String): TimeZoneAnnotationName = TimeZoneAnnotationName(name = StringCow.from(string))

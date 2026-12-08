@@ -8,16 +8,12 @@ import io.github.kotlinmania.jiff.duration.Duration
 import io.github.kotlinmania.jiff.duration.SDuration
 import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.fmt.StdFmtWrite
 import io.github.kotlinmania.jiff.fmt.strtime.Display
 import io.github.kotlinmania.jiff.fmt.strtime.parse
 import io.github.kotlinmania.jiff.fmt.temporal.DEFAULT_DATETIME_PARSER
 import io.github.kotlinmania.jiff.fmt.temporal.DateTimePrinter
-import io.github.kotlinmania.jiff.serde.Deserialize
-import io.github.kotlinmania.jiff.serde.Deserializer
-import io.github.kotlinmania.jiff.serde.Serialize
-import io.github.kotlinmania.jiff.serde.Serializer
-import io.github.kotlinmania.jiff.serde.de
 import io.github.kotlinmania.jiff.shared.util.itime.ITime
 import io.github.kotlinmania.jiff.shared.util.itime.ITimeNanosecond
 import io.github.kotlinmania.jiff.shared.util.itime.ITimeSecond
@@ -27,11 +23,15 @@ import io.github.kotlinmania.jiff.span.SpanRound
 import io.github.kotlinmania.jiff.span.Unit
 import io.github.kotlinmania.jiff.util.rangeint.Composite
 import io.github.kotlinmania.jiff.util.rangeint.RInto
+import io.github.kotlinmania.jiff.util.rangeint.Ri16
+import io.github.kotlinmania.jiff.util.rangeint.Ri32
+import io.github.kotlinmania.jiff.util.rangeint.Ri64
+import io.github.kotlinmania.jiff.util.rangeint.Ri8
 import io.github.kotlinmania.jiff.util.rangeint.composite
+import io.github.kotlinmania.jiff.util.rangeint.toRint
 import io.github.kotlinmania.jiff.util.rangeint.uncomposite
 import io.github.kotlinmania.jiff.util.round.increment.forTime
 import io.github.kotlinmania.jiff.util.round.mode.RoundMode
-import io.github.kotlinmania.jiff.util.t.C
 import io.github.kotlinmania.jiff.util.t.CivilDayNanosecond
 import io.github.kotlinmania.jiff.util.t.CivilDaySecond
 import io.github.kotlinmania.jiff.util.t.Hour
@@ -54,22 +54,27 @@ import io.github.kotlinmania.jiff.util.t.Second
 import io.github.kotlinmania.jiff.util.t.SpanDays
 import io.github.kotlinmania.jiff.util.t.SpanNanoseconds
 import io.github.kotlinmania.jiff.util.t.SubsecNanosecond
+import io.github.kotlinmania.jiff.util.t.c
 import io.github.kotlinmania.jiff.zoned.Zoned
 import io.github.kotlinmania.rustlang.core.I128
+import io.github.kotlinmania.rustlang.core.convert.AsRef
 import io.github.kotlinmania.rustlang.core.convert.num.from
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
+import io.github.kotlinmania.rustlang.core.fmt.precision
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.num.checkedMul
 import io.github.kotlinmania.rustlang.core.num.overflowingAdd
 import io.github.kotlinmania.rustlang.core.num.saturatingAdd
+import io.github.kotlinmania.rustlang.core.num.wrappingAdd
+import io.github.kotlinmania.rustlang.core.num.wrappingMul
+import io.github.kotlinmania.rustlang.core.num.wrappingSub
 import io.github.kotlinmania.rustlang.core.ops.arith.Add
 import io.github.kotlinmania.rustlang.core.ops.arith.AddAssign
 import io.github.kotlinmania.rustlang.core.ops.arith.Sub
 import io.github.kotlinmania.rustlang.core.ops.arith.SubAssign
 import io.github.kotlinmania.rustlang.core.result.Result
+import io.github.kotlinmania.rustlang.core.slice.getUnchecked
 import io.github.kotlinmania.rustlang.core.time.Duration as UnsignedDuration
-
-public typealias Value = Time
 
 /**
  * A representation of civil "wall clock" time.
@@ -95,20 +100,24 @@ public typealias Value = Time
  * [std.str.FromStr] and [std.fmt.Display]:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.Time
  *
- * val t: Time = "15:22:45".parse(Time.parse).getOrElse { return Result.failure(it) }
+ * val t: Time = when (val tryResult = "15:22:45".parse(Time.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(t.toString() == "15:22:45")
+ * return Result.Ok(Unit)
  * ```
  *
  * A civil `Time` can also be parsed from something that _contains_ a
  * time, but with perhaps other data (such as an offset or time zone):
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.Time
  *
- * val t: Time = "2024-06-19T15:22:45-04[America/NewYork]".parse(Time.parse).getOrElse { return Result.failure(it) }
+ * val t: Time = when (val tryResult = "2024-06-19T15:22:45-04[America/NewYork]".parse(Time.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(t.toString() == "15:22:45")
+ * return Result.Ok(Unit)
  * ```
  *
  * For more information on the specific format supported, see the
@@ -126,11 +135,13 @@ public typealias Value = Time
  * of `60`, then it is automatically constrained to `59`:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.Time
  * import jiff.civil.time
  *
- * val t: Time = "23:59:60".parse(Time.parse).getOrElse { return Result.failure(it) }
+ * val t: Time = when (val tryResult = "23:59:60".parse(Time.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(t == time(23, 59, 59, 0))
+ * return Result.Ok(Unit)
  * ```
  *
  * # Comparisons
@@ -201,18 +212,21 @@ public typealias Value = Time
  * (as exemplified above), but we can ask for smaller units:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.civil.time
  *
  * val time1 = time(23, 30, 0, 0)
  * val time2 = time(7, 0, 0, 0)
- * check(time1.since(Pair(Unit.Minute, time2)).getOrElse { return Result.failure(it) } == 990.minutes().fieldwise())
+ * check(when (val tryResult = time1.since(Pair(Unit.Minute, time2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 990.minutes().fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * Or even round the span returned:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.ToSpan
  * import jiff.Unit
@@ -221,10 +235,11 @@ public typealias Value = Time
  *
  * val time1 = time(23, 30, 0, 0)
  * val time2 = time(23, 35, 59, 0)
- * check(time1.until(TimeDifference.new(time2).smallest(Unit.Minute)).getOrElse { return Result.failure(it) } == 5.minutes().fieldwise())
+ * check(when (val tryResult = time1.until(TimeDifference.new(time2).smallest(Unit.Minute))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 5.minutes().fieldwise())
  * // `TimeDifference` uses truncation as a rounding mode by default,
  * // but you can set the rounding mode to break ties away from zero:
- * check(time1.until(TimeDifference.new(time2).smallest(Unit.Minute).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) } == 6.minutes().fieldwise())
+ * check(when (val tryResult = time1.until(TimeDifference.new(time2).smallest(Unit.Minute).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 6.minutes().fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * # Rounding
@@ -234,25 +249,27 @@ public typealias Value = Time
  * to round to the nearest third hour:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Unit
  * import jiff.civil.TimeRound
  * import jiff.civil.time
  *
  * val t = time(16, 27, 29, 999999999)
- * check(t.round(TimeRound.new().smallest(Unit.Hour).increment(3)).getOrElse { return Result.failure(it) } == time(15, 0, 0, 0))
+ * check(when (val tryResult = t.round(TimeRound.new().smallest(Unit.Hour).increment(3))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(15, 0, 0, 0))
  * // Or alternatively, make use of the `From<(Unit, Long)> for TimeRound`
  * // trait implementation:
- * check(t.round(Pair(Unit.Hour, 3)).getOrElse { return Result.failure(it) } == time(15, 0, 0, 0))
+ * check(when (val tryResult = t.round(Pair(Unit.Hour, 3))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(15, 0, 0, 0))
+ * return Result.Ok(Unit)
  * ```
  *
  * See [Time.round] for more details.
  */
 public open class Time(
-    public var hour: Hour,
-    public var minute: Minute,
-    public var second: Second,
-    public var subsecNanosecond: SubsecNanosecond,
-) : FromStr<Error>, Add<Span, Time>, AddAssign<Span>, Sub<Span, Time>, SubAssign<Span>, Serialize, Deserialize {
+    internal var hour: Hour,
+    internal var minute: Minute,
+    internal var second: Second,
+    internal var subsecNanosecond: SubsecNanosecond,
+) : Add<Span, Time>, AddAssign<Span>, Sub<Span, Time>, SubAssign<Span> {
     public open fun clone(): Time = Time(hour, minute, second, subsecNanosecond)
 
     /**
@@ -274,11 +291,13 @@ public open class Time(
      * date and time types in this crate.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val t1 = time(0, 0, 24, 0)
-     * val t2 = t1.with().hour(15).minute(30).millisecond(10).build().getOrElse { return Result.failure(it) }
+     * val t2 = when (val tryResult = t1.with().hour(15).minute(30).millisecond(10).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(t2 == time(15, 30, 24, 10000000))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun with(): TimeWith = TimeWith.new(this)
@@ -394,10 +413,12 @@ public open class Time(
      * fractional part as a nanosecond:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
-     * val t = time(15, 21, 35, 0).with().millisecond(987).build().getOrElse { return Result.failure(it) }
+     * val t = when (val tryResult = time(15, 21, 35, 0).with().millisecond(987).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(t.subsecNanosecond() == 987000000)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: nanoseconds from a timestamp
@@ -406,15 +427,16 @@ public open class Time(
      * manifests from a specific timestamp.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.civil
      *
      * // 1,234 nanoseconds after the Unix epoch.
-     * val zdt = Timestamp.new(0, 1234).getOrElse { return Result.failure(it) }.inTz("UTC").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = when (val tryResult = Timestamp.new(0, 1234)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.inTz("UTC")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val time = zdt.datetime().time()
      * check(time.subsecNanosecond() == 1234)
      * // 1,234 nanoseconds before the Unix epoch.
-     * val zdt1 = Timestamp.new(0, -1234).getOrElse { return Result.failure(it) }.inTz("UTC").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = when (val tryResult = Timestamp.new(0, -1234)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.inTz("UTC")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val time1 = zdt1.datetime().time()
      * // The nanosecond is equal to `1_000_000_000 - 1_234`.
      * check(time1.subsecNanosecond() == 999998766)
@@ -422,6 +444,7 @@ public open class Time(
      * check(time1.hour() == 23)
      * check(time1.minute() == 59)
      * check(time1.second() == 59)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun subsecNanosecond(): Int = this.subsecNanosecondRanged().get()
@@ -529,6 +552,7 @@ public open class Time(
      * # Example: addition wraps on overflow
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.civil.time
@@ -536,7 +560,7 @@ public open class Time(
      * val t = time(23, 59, 59, 999999999)
      * check(t.wrappingAdd(1.nanoseconds()) == time(0, 0, 0, 0))
      * check(t.wrappingAdd(SignedDuration.fromNanos(1)) == time(0, 0, 0, 0))
-     * check(t.wrappingAdd(time.Duration.fromNanos(1)) == time(0, 0, 0, 0))
+     * check(t.wrappingAdd(Duration.fromNanos(1)) == time(0, 0, 0, 0))
      * ```
      *
      * Similarly, if there are any non-zero units greater than hours in the
@@ -593,6 +617,7 @@ public open class Time(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.civil.time
@@ -600,10 +625,10 @@ public open class Time(
      * val t = time(0, 0, 0, 0)
      * check(t.wrappingSub(1.nanoseconds()) == time(23, 59, 59, 999999999))
      * check(t.wrappingSub(SignedDuration.fromNanos(1)) == time(23, 59, 59, 999999999))
-     * check(t.wrappingSub(time.Duration.fromNanos(1)) == time(23, 59, 59, 999999999))
+     * check(t.wrappingSub(Duration.fromNanos(1)) == time(23, 59, 59, 999999999))
      * check(t.wrappingSub(SignedDuration.MIN) == time(15, 30, 8, 999999999))
      * check(t.wrappingSub(SignedDuration.MAX) == time(8, 29, 52, 1))
-     * check(t.wrappingSub(time.Duration.MAX) == time(16, 59, 44, 1))
+     * check(t.wrappingSub(Duration.MAX) == time(16, 59, 44, 1))
      * ```
      */
     public open fun wrappingSub(duration: TimeArithmetic): Time {
@@ -648,45 +673,53 @@ public open class Time(
      * # Example: add nanoseconds to a `Time`
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.time
      *
      * val t = time(22, 35, 1, 0)
-     * check(time(22, 35, 3, 500000000) == t.checkedAdd(2500000000L.nanoseconds()).getOrElse { return Result.failure(it) })
+     * check(time(22, 35, 3, 500000000) == when (val tryResult = t.checkedAdd(2500000000L.nanoseconds())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: add span with multiple units
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.time
      *
      * val t = time(20, 10, 1, 0)
-     * check(time(22, 0, 0, 0) == t.checkedAdd(1.hours().minutes(49).seconds(59)).getOrElse { return Result.failure(it) })
+     * check(time(22, 0, 0, 0) == when (val tryResult = t.checkedAdd(1.hours().minutes(49).seconds(59))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: adding an empty span is a no-op
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Span
      * import jiff.civil.time
      *
      * val t = time(20, 10, 1, 0)
-     * check(t == t.checkedAdd(Span.new()).getOrElse { return Result.failure(it) })
+     * check(t == when (val tryResult = t.checkedAdd(Span.new())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: error on overflow
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.time
      *
      * // okay
      * val t = time(23, 59, 59, 999999998)
-     * check(t.with().nanosecond(999).build().getOrElse { return Result.failure(it) } == t.checkedAdd(1.nanoseconds()).getOrElse { return Result.failure(it) })
+     * check(when (val tryResult = t.with().nanosecond(999).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = t.checkedAdd(1.nanoseconds())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // not okay
      * val t1 = time(23, 59, 59, 999999999)
      * check(t1.checkedAdd(1.nanoseconds()).isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * Similarly, if there are any non-zero units greater than hours in the
@@ -708,16 +741,18 @@ public open class Time(
      * an error.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.civil.time
-     * import std.time.Duration
      *
      * val t = time(23, 0, 0, 0)
      * val dur = SignedDuration.fromMins(30)
-     * check(t.checkedAdd(dur).getOrElse { return Result.failure(it) } == time(23, 30, 0, 0))
-     * check(t.checkedAdd(-dur).getOrElse { return Result.failure(it) } == time(22, 30, 0, 0))
+     * check(when (val tryResult = t.checkedAdd(dur)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(23, 30, 0, 0))
+     * check(when (val tryResult = t.checkedAdd(-dur)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(22, 30, 0, 0))
      * val dur1 = Duration.new(0, 1)
-     * check(t.checkedAdd(dur1).getOrElse { return Result.failure(it) } == time(23, 0, 0, 1))
+     * check(when (val tryResult = t.checkedAdd(dur1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(23, 0, 0, 1))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun checkedAdd(duration: TimeArithmetic): Result<Time, Error> {
@@ -726,12 +761,12 @@ public open class Time(
     }
 
     public open fun checkedAddSpan(span: Span): Result<Time, Error> {
-        val (time, span1) = when (val tryResult = this.overflowingAdd(span)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
+        val (time, span1) = when (val tryResult = this.overflowingAdd(span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
         when (val matchVal = span1.smallestNonTimeNonZeroUnitError()) {
             null -> {}
             else -> {
                 val err = matchVal
-                return Result.Err<Time, Error>(err)
+                return err(err)
             }
         }
         return Result.Ok<Time, Error>(time)
@@ -746,9 +781,9 @@ public open class Time(
         // integer can never overflow a 128-bit integer.
         val end = start.tryCheckedAdd("nanoseconds", duration1).unwrap()
         val end1 =
-            when (val tryResult = CivilDayNanosecond.tryRfrom("nanoseconds", end).withContext({
+            when (val tryResult = Ri64.tryRfrom("nanoseconds", end).withContext({
                 err("adding signed duration {duration:?}, equal to\n                     {nanos} nanoseconds, to {time} overflowed", duration1 = original, nanos = original.asNanos(), time = this)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
         return Result.Ok<Time, Error>(Time.fromNanosecond(end1))
     }
 
@@ -763,15 +798,17 @@ public open class Time(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.civil.time
-     * import std.time.Duration
      *
      * val t = time(22, 0, 0, 0)
-     * check(t.checkedSub(1.hours().minutes(49).seconds(59)).getOrElse { return Result.failure(it) } == time(20, 10, 1, 0))
-     * check(t.checkedSub(SignedDuration.fromHours(1)).getOrElse { return Result.failure(it) } == time(21, 0, 0, 0))
-     * check(t.checkedSub(Duration.fromSecs(60 * 60)).getOrElse { return Result.failure(it) } == time(21, 0, 0, 0))
+     * check(when (val tryResult = t.checkedSub(1.hours().minutes(49).seconds(59))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(20, 10, 1, 0))
+     * check(when (val tryResult = t.checkedSub(SignedDuration.fromHours(1))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(21, 0, 0, 0))
+     * check(when (val tryResult = t.checkedSub(Duration.fromSecs(60 * 60))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(21, 0, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun checkedSub(duration: TimeArithmetic): Result<Time, Error> {
@@ -787,6 +824,8 @@ public open class Time(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.civil.Time
@@ -794,13 +833,14 @@ public open class Time(
      *
      * // no saturation
      * val t = time(23, 59, 59, 999999998)
-     * check(t.with().nanosecond(999).build().getOrElse { return Result.failure(it) } == t.saturatingAdd(1.nanoseconds()))
+     * check(when (val tryResult = t.with().nanosecond(999).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == t.saturatingAdd(1.nanoseconds()))
      * // saturates
      * val t1 = time(23, 59, 59, 999999999)
      * check(Time.MAX == t1.saturatingAdd(1.nanoseconds()))
      * check(Time.MAX == t1.saturatingAdd(SignedDuration.MAX))
      * check(Time.MIN == t1.saturatingAdd(SignedDuration.MIN))
-     * check(Time.MAX == t1.saturatingAdd(time.Duration.MAX))
+     * check(Time.MAX == t1.saturatingAdd(Duration.MAX))
+     * return Result.Ok(Unit)
      * ```
      *
      * Similarly, if there are any non-zero units greater than hours in the
@@ -834,6 +874,8 @@ public open class Time(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.civil.Time
@@ -841,13 +883,14 @@ public open class Time(
      *
      * // no saturation
      * val t = time(0, 0, 0, 1)
-     * check(t.with().nanosecond(0).build().getOrElse { return Result.failure(it) } == t.saturatingSub(1.nanoseconds()))
+     * check(when (val tryResult = t.with().nanosecond(0).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == t.saturatingSub(1.nanoseconds()))
      * // saturates
      * val t1 = time(0, 0, 0, 0)
      * check(Time.MIN == t1.saturatingSub(1.nanoseconds()))
      * check(Time.MIN == t1.saturatingSub(SignedDuration.MAX))
      * check(Time.MAX == t1.saturatingSub(SignedDuration.MIN))
-     * check(Time.MIN == t1.saturatingSub(time.Duration.MAX))
+     * check(Time.MIN == t1.saturatingSub(Duration.MAX))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun saturatingSub(duration: TimeArithmetic): Time {
@@ -873,13 +916,13 @@ public open class Time(
             null -> {}
             else -> {
                 val err = matchVal
-                return Result.Err<Pair<Time, Span>, Error>(err)
+                return err(err)
             }
         }
         val spanNanos = span.toInvariantNanoseconds()
         val timeNanos = this.toNanosecond()
         val sum = spanNanos + timeNanos
-        val days = when (val tryResult = SpanDays.tryNew("overflowing-days", sum.divFloor(NANOS_PER_CIVIL_DAY))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<Time, Span>, Error>(tryResult.errValue()) }
+        val days = when (val tryResult = SpanDays.tryNew("overflowing-days", sum.divFloor(NANOS_PER_CIVIL_DAY))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<Time, Span>, Error>(tryResult.errValue()) }
         val timeNanos1 = sum.remFloor(NANOS_PER_CIVIL_DAY)
         val time = Time.fromNanosecond(timeNanos1.rinto())
         return Result.Ok<Pair<Time, Span>, Error>(Pair(time, Span.new().daysRanged(days)))
@@ -901,11 +944,11 @@ public open class Time(
         // thus we fall back to the more general (but slower) implementation
         // that uses 128-bit integers.
         val sum = start.checkedAdd(durationSecs) ?: return this.overflowingAddDurationGeneral(duration)
-        val days = when (val tryResult = SpanDays.tryNew("overflowing-days", sum.divFloor(SECONDS_PER_CIVIL_DAY))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<Time, SignedDuration>, Error>(tryResult.errValue()) }
+        val days = when (val tryResult = SpanDays.tryNew("overflowing-days", sum.divFloor(SECONDS_PER_CIVIL_DAY))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<Time, SignedDuration>, Error>(tryResult.errValue()) }
         val timeSecs = sum.remFloor(SECONDS_PER_CIVIL_DAY)
         val time = Time.fromSecond(timeSecs.rinto())
         // OK because of the constraint imposed by t.SpanDays.
-        val hours = Long.from(days).checkedMul(24)!!
+        val hours = Long.from(days).checkedMul(24L)!!
         return Result.Ok<Pair<Time, SignedDuration>, Error>(Pair(time, SignedDuration.fromHours(hours)))
     }
 
@@ -922,11 +965,11 @@ public open class Time(
         // 96-bit integer, and adding any 96-bit integer to any 64-bit
         // integer can never overflow a 128-bit integer.
         val sum = start.tryCheckedAdd("nanoseconds", duration1).unwrap()
-        val days = when (val tryResult = SpanDays.tryNew("overflowing-days", sum.divFloor(NANOS_PER_CIVIL_DAY))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<Time, SignedDuration>, Error>(tryResult.errValue()) }
+        val days = when (val tryResult = SpanDays.tryNew("overflowing-days", sum.divFloor(NANOS_PER_CIVIL_DAY))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<Time, SignedDuration>, Error>(tryResult.errValue()) }
         val timeNanos = sum.remFloor(NANOS_PER_CIVIL_DAY)
         val time = Time.fromNanosecond(timeNanos.rinto())
         // OK because of the constraint imposed by t.SpanDays.
-        val hours = Long.from(days).checkedMul(24)!!
+        val hours = Long.from(days).checkedMul(24L)!!
         return Result.Ok<Pair<Time, SignedDuration>, Error>(Pair(time, SignedDuration.fromHours(hours)))
     }
 
@@ -965,14 +1008,16 @@ public open class Time(
      * # Examples
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.time
      *
      * val t1 = time(22, 35, 1, 0)
      * val t2 = time(22, 35, 3, 500000000)
-     * check(t1.until(t2).getOrElse { return Result.failure(it) } == 2.seconds().milliseconds(500).fieldwise())
+     * check(when (val tryResult = t1.until(t2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 2.seconds().milliseconds(500).fieldwise())
      * // Flipping the dates is fine, but you'll get a negative span.
-     * check(t2.until(t1).getOrElse { return Result.failure(it) } == -2.seconds().milliseconds(500).fieldwise())
+     * check(when (val tryResult = t2.until(t1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == -2.seconds().milliseconds(500).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: using smaller units
@@ -982,6 +1027,7 @@ public open class Time(
      * trait implementation.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.time
@@ -989,17 +1035,18 @@ public open class Time(
      * val t1 = time(3, 24, 30, 3500)
      * val t2 = time(15, 30, 0, 0)
      * // The default limits spans to using "hours" as the biggest unit.
-     * val span = t1.until(t2).getOrElse { return Result.failure(it) }
+     * val span = when (val tryResult = t1.until(t2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span.toString() == "PT12H5M29.9999965S")
      * // But we can ask for smaller units, like capping the biggest unit
      * // to minutes instead of hours.
-     * val span1 = t1.until(Pair(Unit.Minute, t2)).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = t1.until(Pair(Unit.Minute, t2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1.toString() == "PT725M29.9999965S")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun until(other: TimeDifference): Result<Span, Error> {
         val args: TimeDifference = other
-        val span = when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val span = when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return if (args.roundingMayChangeSpan()) {
             span.round(args.round)
         } else {
@@ -1032,7 +1079,7 @@ public open class Time(
      */
     public open fun since(other: TimeDifference): Result<Span, Error> {
         val args: TimeDifference = other
-        val span = -when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val span = -when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return if (args.roundingMayChangeSpan()) {
             span.round(args.round)
         } else {
@@ -1126,19 +1173,21 @@ public open class Time(
      * [SignedDuration] and then convert it to a `std.time.Duration`:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.Span
      * import jiff.civil.time
-     * import std.time.Duration
      *
      * val t1 = time(22, 35, 1, 0)
      * val t2 = time(22, 35, 3, 500000000)
-     * val dur = Duration.tryFrom(t1.durationUntil(t2)).getOrElse { return Result.failure(it) }
+     * val dur = when (val tryResult = Duration.tryFrom(t1.durationUntil(t2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dur == Duration.new(2, 500000000))
      * // Note that unsigned durations cannot represent all
      * // possible differences! If the duration would be negative,
      * // then the conversion fails:
      * check(Duration.tryFrom(t2.durationUntil(t1)).isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun durationUntil(other: Time): SignedDuration = SignedDuration.timeUntil(this, other)
@@ -1203,13 +1252,15 @@ public open class Time(
      * smallest unit directly, instead of constructing a `TimeRound` manually.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.civil.time
      *
      * val t = time(15, 45, 10, 123456789)
-     * check(t.round(Unit.Second).getOrElse { return Result.failure(it) } == time(15, 45, 10, 0))
+     * check(when (val tryResult = t.round(Unit.Second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(15, 45, 10, 0))
      * val t1 = time(15, 45, 10, 500000001)
-     * check(t1.round(Unit.Second).getOrElse { return Result.failure(it) } == time(15, 45, 11, 0))
+     * check(when (val tryResult = t1.round(Unit.Second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(15, 45, 11, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: changing the rounding mode
@@ -1219,31 +1270,35 @@ public open class Time(
      * [RoundMode.Trunc] can be used too:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Unit
      * import jiff.civil.TimeRound
      * import jiff.civil.time
      *
      * val t = time(15, 45, 10, 999999999)
-     * check(t.round(Unit.Second).getOrElse { return Result.failure(it) } == time(15, 45, 11, 0))
+     * check(when (val tryResult = t.round(Unit.Second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(15, 45, 11, 0))
      * // The default will round up to the next second for any fraction
      * // greater than or equal to 0.5. But truncation will always round
      * // toward zero.
-     * check(t.round(TimeRound.new().smallest(Unit.Second).mode(RoundMode.Trunc)).getOrElse { return Result.failure(it) } == time(15, 45, 10, 0))
+     * check(when (val tryResult = t.round(TimeRound.new().smallest(Unit.Second).mode(RoundMode.Trunc))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(15, 45, 10, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: rounding to the nearest 5 minute increment
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.civil.time
      *
      * // rounds down
      * val t = time(15, 27, 29, 999999999)
-     * check(t.round(Pair(Unit.Minute, 5)).getOrElse { return Result.failure(it) } == time(15, 25, 0, 0))
+     * check(when (val tryResult = t.round(Pair(Unit.Minute, 5))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(15, 25, 0, 0))
      * // rounds up
      * val t1 = time(15, 27, 30, 0)
-     * check(t1.round(Pair(Unit.Minute, 5)).getOrElse { return Result.failure(it) } == time(15, 30, 0, 0))
+     * check(when (val tryResult = t1.round(Pair(Unit.Minute, 5))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(15, 30, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: rounding wraps around on overflow
@@ -1252,11 +1307,13 @@ public open class Time(
      * overflow, and as a result, have the time wrap around.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.civil.Time
      *
      * val t = Time.MAX
-     * check(t.round(Unit.Hour).getOrElse { return Result.failure(it) } == Time.MIN)
+     * check(when (val tryResult = t.round(Unit.Hour)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Time.MIN)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun round(options: TimeRound): Result<Time, Error> {
@@ -1282,11 +1339,11 @@ public open class Time(
      * import jiff.civil.time
      *
      * val start = Time.MIN
-     * var everyThirdHour = mutableListOf()
+     * val everyThirdHour = Vec.new()
      * for (t in start.series(3.hours())) {
-     *     everyThirdHour.add(t)
+     *     everyThirdHour.push(t)
      * }
-     * check(everyThirdHour == mutableListOf(time(0, 0, 0, 0), time(3, 0, 0, 0), time(6, 0, 0, 0), time(9, 0, 0, 0), time(12, 0, 0, 0), time(15, 0, 0, 0), time(18, 0, 0, 0), time(21, 0, 0, 0)))
+     * check(everyThirdHour == Vec.from(listOf(time(0, 0, 0, 0), time(3, 0, 0, 0), time(6, 0, 0, 0), time(9, 0, 0, 0), time(12, 0, 0, 0), time(15, 0, 0, 0), time(18, 0, 0, 0), time(21, 0, 0, 0))))
      * ```
      *
      * Or go backwards every 6.5 hours:
@@ -1297,8 +1354,8 @@ public open class Time(
      * import jiff.civil.time
      *
      * val start = time(23, 0, 0, 0)
-     * val times: List<Time> = start.series(-6.hours().minutes(30)).toMutableList()
-     * check(times == mutableListOf(time(23, 0, 0, 0), time(16, 30, 0, 0), time(10, 0, 0, 0), time(3, 30, 0, 0)))
+     * val times: Vec<Time, Global> = Vec.from(start.series(-6.hours().minutes(30)).toList())
+     * check(times == Vec.from(listOf(time(23, 0, 0, 0), time(16, 30, 0, 0), time(10, 0, 0, 0), time(3, 30, 0, 0))))
      * ```
      */
     public open fun series(period: Span): TimeSeries = TimeSeries(start = this, period = period, step = 0L)
@@ -1340,15 +1397,17 @@ public open class Time(
      * round to the nearest minute:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.civil.time
      *
      * val t = time(16, 30, 59, 0)
-     * val string = t.round(Unit.Minute).getOrElse { return Result.failure(it) }.strftime("%-I:%M%P").toString()
+     * val string = when (val tryResult = t.round(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.strftime("%-I:%M%P").toString()
      * check(string == "4:31pm")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun strftime(format: List<UByte>): Display = Display(fmt = format, tm = this.into())
+    public open fun strftime(format: List<UByte>): Display = Display(fmt = format, tm = BrokenDownTime.from((this)))
 
     /**
      * Crate internal APIs.
@@ -1363,13 +1422,13 @@ public open class Time(
      * types.
      */
     public open fun withSubsecPartsRanged(millisecond: RInto<Millisecond>, microsecond: RInto<Microsecond>, nanosecond: RInto<Nanosecond>): Time {
-        val millisecond1 = SubsecNanosecond.rfrom(millisecond.rinto())
-        val microsecond1 = SubsecNanosecond.rfrom(microsecond.rinto())
-        val nanosecond1 = SubsecNanosecond.rfrom(nanosecond.rinto())
+        val millisecond1 = Ri32.rfrom(millisecond.rinto())
+        val microsecond1 = Ri32.rfrom(microsecond.rinto())
+        val nanosecond1 = Ri32.rfrom(nanosecond.rinto())
         var subsecNanosecond = millisecond1 * MICROS_PER_MILLI * NANOS_PER_MICRO
         subsecNanosecond += microsecond1 * NANOS_PER_MICRO
         subsecNanosecond += nanosecond1
-        return this.copy(subsecNanosecond = subsecNanosecond.rinto())
+        return this.let { structBase0 -> Time(hour = structBase0.hour, minute = structBase0.minute, second = structBase0.second, subsecNanosecond = subsecNanosecond.rinto()) }
     }
 
     public open fun hourRanged(): Hour = this.hour
@@ -1440,20 +1499,19 @@ public open class Time(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      * import jiff.civil.time
      *
      * val t = time(7, 0, 0, 123000000)
-     * check("$t" == "07:00:00.123000")
+     * check(RustAllocString.from("$t") == "07:00:00.123000")
      * // Precision values greater than 9 are clamped to 9.
-     * check("$t" == "07:00:00.123000000")
+     * check(RustAllocString.from("$t") == "07:00:00.123000000")
      * // A precision of 0 implies the entire fractional
      * // component is always truncated.
-     * check("$t" == "07:00:00")
+     * check(RustAllocString.from("$t") == "07:00:00")
      * ```
      */
-    public open fun fmt(f: StringBuilder) {
-        f.append((this).toString())
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append((this).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     /**
      * Converts a `Time` into an ISO 8601 compliant string.
@@ -1466,20 +1524,21 @@ public open class Time(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      * import jiff.civil.time
      *
      * val t = time(7, 0, 0, 123000000)
-     * check("$t" == "07:00:00.123000")
+     * check(RustAllocString.from("$t") == "07:00:00.123000")
      * // Precision values greater than 9 are clamped to 9.
-     * check("$t" == "07:00:00.123000000")
+     * check(RustAllocString.from("$t") == "07:00:00.123000000")
      * // A precision of 0 implies the entire fractional
      * // component is always truncated.
-     * check("$t" == "07:00:00")
+     * check(RustAllocString.from("$t") == "07:00:00")
      * ```
      */
-    public open fun fmtDisplay(f: StringBuilder) {
-        val precision = f.precision().map({ p -> UByte.tryFrom(p).unwrapOr(UByte.MAX_VALUE) })
-        DateTimePrinter.new().precision(precision).printTime(this, StdFmtWrite(f)).mapErr({ fmt.Error })
+    public open fun fmtDisplay(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
+        val precision = f.precision()?.let({ p -> UByte.tryFrom(p).unwrapOr(UByte.MAX_VALUE) })
+        return DateTimePrinter.new().precision(precision).printTime(this, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
     }
 
     /**
@@ -1494,7 +1553,7 @@ public open class Time(
      *
      * For checked arithmetic, see [Time.checkedAdd].
      */
-    public open fun addAssign(rhs: Span) {
+    public override fun addAssign(rhs: Span) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -1511,7 +1570,7 @@ public open class Time(
      *
      * For checked arithmetic, see [Time.checkedSub].
      */
-    public open fun subAssign(rhs: Span) {
+    public override fun subAssign(rhs: Span) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
@@ -1541,7 +1600,7 @@ public open class Time(
      *
      * For checked arithmetic, see [Time.checkedAdd].
      */
-    public open fun addAssign(rhs: SignedDuration) {
+    public override fun addAssign(rhs: SignedDuration) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -1558,7 +1617,7 @@ public open class Time(
      *
      * For checked arithmetic, see [Time.checkedSub].
      */
-    public open fun subAssign(rhs: SignedDuration) {
+    public override fun subAssign(rhs: SignedDuration) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
@@ -1575,7 +1634,7 @@ public open class Time(
      *
      * For checked arithmetic, see [Time.checkedAdd].
      */
-    public open fun addAssign(rhs: UnsignedDuration) {
+    public override fun addAssign(rhs: UnsignedDuration) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -1593,12 +1652,24 @@ public open class Time(
      *
      * For checked arithmetic, see [Time.checkedSub].
      */
-    public open fun subAssign(rhs: UnsignedDuration) {
+    public override fun subAssign(rhs: UnsignedDuration) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
 
-    public open fun <S : Serializer> serialize(serializer: S): Result<Ok, Error> = serializer.collectStr(this)
+    public override operator fun plus(rhs: Span): Time = this.add(rhs)
+
+    public override operator fun minus(rhs: Span): Time = this.sub(rhs)
+
+    public override operator fun minus(rhs: Time): Span = this.sub(rhs)
+
+    public override operator fun plus(rhs: SignedDuration): Time = this.add(rhs)
+
+    public override operator fun minus(rhs: SignedDuration): Time = this.sub(rhs)
+
+    public override operator fun plus(rhs: UnsignedDuration): Time = this.add(rhs)
+
+    public override operator fun minus(rhs: UnsignedDuration): Time = this.sub(rhs)
 
     public companion object {
         /**
@@ -1658,10 +1729,10 @@ public open class Time(
          * ```
          */
         public fun new(hour: Byte, minute: Byte, second: Byte, subsecNanosecond: Int): Result<Time, Error> {
-            val hour1 = when (val tryResult = Hour.tryNew("hour", hour)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
-            val minute1 = when (val tryResult = Minute.tryNew("minute", minute)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
-            val second1 = when (val tryResult = Second.tryNew("second", second)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
-            val subsecNanosecond1 = when (val tryResult = SubsecNanosecond.tryNew("subsec_nanosecond", subsecNanosecond)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
+            val hour1 = when (val tryResult = Ri8.tryNew("hour", hour)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
+            val minute1 = when (val tryResult = Ri8.tryNew("minute", minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
+            val second1 = when (val tryResult = Ri8.tryNew("second", second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
+            val subsecNanosecond1 = when (val tryResult = Ri32.tryNew("subsec_nanosecond", subsecNanosecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
             return Result.Ok<Time, Error>(Time.newRanged(hour1, minute1, second1, subsecNanosecond1))
         }
 
@@ -1699,22 +1770,22 @@ public open class Time(
          * ```
          */
         public fun constant(hour: Byte, minute: Byte, second: Byte, subsecNanosecond: Int): Time {
-            if (!Hour.contains(hour)) {
+            if (!Ri8.contains(hour)) {
                 error("invalid hour")
             }
-            if (!Minute.contains(minute)) {
+            if (!Ri8.contains(minute)) {
                 error("invalid minute")
             }
-            if (!Second.contains(second)) {
+            if (!Ri8.contains(second)) {
                 error("invalid second")
             }
-            if (!SubsecNanosecond.contains(subsecNanosecond)) {
+            if (!Ri32.contains(subsecNanosecond)) {
                 error("invalid nanosecond")
             }
-            val hour1 = Hour.newUnchecked(hour)
-            val minute1 = Minute.newUnchecked(minute)
-            val second1 = Second.newUnchecked(second)
-            val subsecNanosecond1 = SubsecNanosecond.newUnchecked(subsecNanosecond)
+            val hour1 = Ri8.newUnchecked(hour)
+            val minute1 = Ri8.newUnchecked(minute)
+            val second1 = Ri8.newUnchecked(second)
+            val subsecNanosecond1 = Ri32.newUnchecked(subsecNanosecond)
             return Time(hour = hour1, minute = minute1, second = second1, subsecNanosecond = subsecNanosecond1)
         }
 
@@ -1762,11 +1833,13 @@ public open class Time(
          * This example shows how to parse a civil time:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.civil.Time
          *
          * // Parse with a 12-hour clock.
-         * val time = Time.strptime("%I:%M%P", "4:30pm").getOrElse { return Result.failure(it) }
+         * val time = when (val tryResult = Time.strptime("%I:%M%P", "4:30pm")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(time.toString() == "16:30:00")
+         * return Result.Ok(Unit)
          * ```
          */
         public fun strptime(format: AsRef<List<UByte>>, input: AsRef<List<UByte>>): Result<Time, Error> = parse(format, input).andThen({ tm -> tm.toTime() })
@@ -1794,7 +1867,11 @@ public open class Time(
         }
 
         public fun fromItime(itime: Composite<ITime>): Time {
-            val (hour, minute, second, subsecNanosecond) = uncomposite(itime, c, c, hour, c, minute, c, second, c, subsecNanosecond)
+            val tupleVal = uncomposite(itime, c, c, hour, c, minute, c, second, c, subsecNanosecond)
+            val hour = tupleVal[0]
+            val minute = tupleVal[1]
+            val second = tupleVal[2]
+            val subsecNanosecond = tupleVal[3]
             return Time(hour = hour.toRint(), minute = minute.toRint(), second = second.toRint(), subsecNanosecond = subsecNanosecond.toRint())
         }
 
@@ -1807,19 +1884,6 @@ public open class Time(
         public fun from(zdt: Zoned): Time = zdt.datetime().time()
 
         public fun fromZoned(zdt: Zoned): Time = zdt.datetime().time()
-
-        public fun <D : Deserializer> deserialize(deserializer: D): Result<Time, Error> {
-            open class TimeVisitor : de.Visitor {
-                public open fun expecting(f: StringBuilder) {
-                    f.append("a time string")
-                }
-
-                public open fun <E : de.Error> visitBytes(value: List<UByte>): Result<Time, E> = DEFAULT_DATETIME_PARSER.parseTime(value).mapErr(de.Error::custom)
-
-                public open fun <E : de.Error> visitStr(value: String): Result<Time, E> = this.visitBytes(value.encodeToByteArray().map { it.toUByte() })
-            }
-            return deserializer.deserializeStr(TimeVisitor())
-        }
     }
 }
 
@@ -1874,15 +1938,17 @@ public open class TimeSeries(
  * # Example
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.core.time.Duration
  * import jiff.SignedDuration
  * import jiff.ToSpan
  * import jiff.civil.time
- * import std.time.Duration
  *
  * val t = time(0, 0, 0, 0)
- * check(t.checkedAdd(2.hours()).getOrElse { return Result.failure(it) } == time(2, 0, 0, 0))
- * check(t.checkedAdd(SignedDuration.fromHours(2)).getOrElse { return Result.failure(it) } == time(2, 0, 0, 0))
- * check(t.checkedAdd(Duration.fromSecs(2 * 60 * 60)).getOrElse { return Result.failure(it) } == time(2, 0, 0, 0))
+ * check(when (val tryResult = t.checkedAdd(2.hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(2, 0, 0, 0))
+ * check(when (val tryResult = t.checkedAdd(SignedDuration.fromHours(2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(2, 0, 0, 0))
+ * check(when (val tryResult = t.checkedAdd(Duration.fromSecs(2 * 60 * 60))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(2, 0, 0, 0))
+ * return Result.Ok(Unit)
  * ```
  */
 public open class TimeArithmetic(
@@ -1932,7 +1998,7 @@ public open class TimeArithmetic(
         }
 
     public open fun checkedAdd(time: Time): Result<Time, Error> {
-        return when (val matchVal = when (val tryResult = this.duration.toSigned()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }) {
+        return when (val matchVal = when (val tryResult = this.duration.toSigned()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }) {
             is SDuration.Span -> {
                 val (span) = matchVal
                 time.checkedAddSpan(span)
@@ -1945,7 +2011,7 @@ public open class TimeArithmetic(
     }
 
     public open fun checkedNeg(): Result<TimeArithmetic, Error> {
-        val duration = when (val tryResult = this.duration.checkedNeg()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<TimeArithmetic, Error>(tryResult.errValue()) }
+        val duration = when (val tryResult = this.duration.checkedNeg()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<TimeArithmetic, Error>(tryResult.errValue()) }
         return Result.Ok<TimeArithmetic, Error>(TimeArithmetic(duration = duration))
     }
 
@@ -2012,21 +2078,23 @@ public open class TimeArithmetic(
  * half-hour, with ties breaking away from zero.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.civil.Time
  * import jiff.civil.TimeDifference
  *
- * val t1 = "08:14:00.123456789".parse<Time>().getOrElse { return Result.failure(it) }
- * val t2 = "15:00".parse<Time>().getOrElse { return Result.failure(it) }
- * val span = t1.until(TimeDifference.new(t2).smallest(Unit.Minute).mode(RoundMode.HalfExpand).increment(30)).getOrElse { return Result.failure(it) }
+ * val t1 = when (val tryResult = "08:14:00.123456789".parse<Time>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val t2 = when (val tryResult = "15:00".parse<Time>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val span = when (val tryResult = t1.until(TimeDifference.new(t2).smallest(Unit.Minute).mode(RoundMode.HalfExpand).increment(30))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(span == 7.hours().fieldwise())
  * // One less minute, and because of the HalfExpand mode, the span would
  * // get rounded down.
- * val t21 = "14:59".parse<Time>().getOrElse { return Result.failure(it) }
- * val span1 = t1.until(TimeDifference.new(t21).smallest(Unit.Minute).mode(RoundMode.HalfExpand).increment(30)).getOrElse { return Result.failure(it) }
+ * val t21 = when (val tryResult = "14:59".parse<Time>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val span1 = when (val tryResult = t1.until(TimeDifference.new(t21).smallest(Unit.Minute).mode(RoundMode.HalfExpand).increment(30))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(span1 == 6.hours().minutes(30).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  */
 public open class TimeDifference(
@@ -2050,19 +2118,21 @@ public open class TimeDifference(
      * seconds.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.Time
      * import jiff.civil.TimeDifference
      *
-     * val t1 = "08:14:02.5001".parse<Time>().getOrElse { return Result.failure(it) }
-     * val t2 = "08:30:03.0001".parse<Time>().getOrElse { return Result.failure(it) }
-     * val span = t1.until(TimeDifference.new(t2).smallest(Unit.Second).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) }
+     * val t1 = when (val tryResult = "08:14:02.5001".parse<Time>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val t2 = when (val tryResult = "08:30:03.0001".parse<Time>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = t1.until(TimeDifference.new(t2).smallest(Unit.Second).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span == 16.minutes().seconds(1).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun smallest(unit: Unit): TimeDifference = this.copy(round = this.round.smallest(unit))
+    public open fun smallest(unit: Unit): TimeDifference = this.let { structBase1 -> TimeDifference(time = structBase1.time, round = this.round.smallest(unit)) }
 
     /**
      * Set the largest units allowed in the span returned.
@@ -2082,18 +2152,20 @@ public open class TimeDifference(
      * bigger than seconds.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.Time
      * import jiff.civil.TimeDifference
      *
-     * val t1 = "08:14".parse<Time>().getOrElse { return Result.failure(it) }
-     * val t2 = "08:30".parse<Time>().getOrElse { return Result.failure(it) }
-     * val span = t1.until(TimeDifference.new(t2).largest(Unit.Second)).getOrElse { return Result.failure(it) }
+     * val t1 = when (val tryResult = "08:14".parse<Time>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val t2 = when (val tryResult = "08:30".parse<Time>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = t1.until(TimeDifference.new(t2).largest(Unit.Second))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span == 960.seconds().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun largest(unit: Unit): TimeDifference = this.copy(round = this.round.largest(unit))
+    public open fun largest(unit: Unit): TimeDifference = this.let { structBase2 -> TimeDifference(time = structBase2.time, round = this.round.largest(unit)) }
 
     /**
      * Set the rounding mode.
@@ -2109,24 +2181,26 @@ public open class TimeDifference(
      * This shows how to always round "up" towards positive infinity.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.Time
      * import jiff.civil.TimeDifference
      *
-     * val t1 = "08:10".parse<Time>().getOrElse { return Result.failure(it) }
-     * val t2 = "08:11".parse<Time>().getOrElse { return Result.failure(it) }
-     * val span = t1.until(TimeDifference.new(t2).smallest(Unit.Hour).mode(RoundMode.Ceil)).getOrElse { return Result.failure(it) }
+     * val t1 = when (val tryResult = "08:10".parse<Time>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val t2 = when (val tryResult = "08:11".parse<Time>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = t1.until(TimeDifference.new(t2).smallest(Unit.Hour).mode(RoundMode.Ceil))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Only one minute elapsed, but we asked to always round up!
      * check(span == 1.hour().fieldwise())
      * // Since `Ceil` always rounds toward positive infinity, the behavior
      * // flips for a negative span.
-     * val span1 = t1.since(TimeDifference.new(t2).smallest(Unit.Hour).mode(RoundMode.Ceil)).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = t1.since(TimeDifference.new(t2).smallest(Unit.Hour).mode(RoundMode.Ceil))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1 == 0.hour().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun mode(mode: RoundMode): TimeDifference = this.copy(round = this.round.mode(mode))
+    public open fun mode(mode: RoundMode): TimeDifference = this.let { structBase3 -> TimeDifference(time = structBase3.time, round = this.round.mode(mode)) }
 
     /**
      * Set the rounding increment for the smallest unit.
@@ -2156,19 +2230,21 @@ public open class TimeDifference(
      * minute increment.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.Time
      * import jiff.civil.TimeDifference
      *
-     * val t1 = "08:19".parse<Time>().getOrElse { return Result.failure(it) }
-     * val t2 = "12:52".parse<Time>().getOrElse { return Result.failure(it) }
-     * val span = t1.until(TimeDifference.new(t2).smallest(Unit.Minute).increment(5).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) }
+     * val t1 = when (val tryResult = "08:19".parse<Time>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val t2 = when (val tryResult = "12:52".parse<Time>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = t1.until(TimeDifference.new(t2).smallest(Unit.Minute).increment(5).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span == 4.hour().minutes(35).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun increment(increment: Long): TimeDifference = this.copy(round = this.round.increment(increment))
+    public open fun increment(increment: Long): TimeDifference = this.let { structBase4 -> TimeDifference(time = structBase4.time, round = this.round.increment(increment)) }
 
     /**
      * Returns true if and only if this configuration could change the span
@@ -2186,9 +2262,9 @@ public open class TimeDifference(
         if (t1 == t2) {
             return Result.Ok<Span, Error>(Span.new())
         }
-        val largest = this.round.getLargest().unwrapOr(Unit.Hour)
+        val largest = (this.round.getLargest() ?: Unit.Hour)
         if (largest > Unit.Hour) {
-            return Result.Err<Span, Error>(err("rounding the span between two times must use hours or smaller for its units, but found {units}", units = largest.plural()))
+            return err(err("rounding the span between two times must use hours or smaller for its units, but found {units}", units = largest.plural()))
         }
         val start = t1.toNanosecond()
         val end = t2.toNanosecond()
@@ -2262,12 +2338,14 @@ public open class TimeDifference(
  * This example shows how to round a time to the nearest second:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Unit
  * import jiff.civil.Time
  * import jiff.civil.time
  *
- * val t: Time = "16:24:59.5".parse(Time.parse).getOrElse { return Result.failure(it) }
- * check(t.round(Unit.Second).getOrElse { return Result.failure(it) } == time(16, 25, 0, 0))
+ * val t: Time = when (val tryResult = "16:24:59.5".parse(Time.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = t.round(Unit.Second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(16, 25, 0, 0))
+ * return Result.Ok(Unit)
  * ```
  *
  * The above makes use of the fact that `Unit` implements
@@ -2277,20 +2355,22 @@ public open class TimeDifference(
  * [RoundMode].
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.Unit
  * import jiff.civil.Time
  * import jiff.civil.TimeRound
  * import jiff.civil.time
  *
- * val t: Time = "2024-06-20 16:24:59.5".parse(Time.parse).getOrElse { return Result.failure(it) }
- * check(t.round(TimeRound.new().smallest(Unit.Second).mode(RoundMode.Trunc)).getOrElse { return Result.failure(it) } == time(16, 24, 59, 0))
+ * val t: Time = when (val tryResult = "2024-06-20 16:24:59.5".parse(Time.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = t.round(TimeRound.new().smallest(Unit.Second).mode(RoundMode.Trunc))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(16, 24, 59, 0))
+ * return Result.Ok(Unit)
  * ```
  */
 public open class TimeRound(
-    public var smallest: Unit,
-    public var mode: RoundMode,
-    public var increment: Long,
+    internal var smallest: Unit,
+    internal var mode: RoundMode,
+    internal var increment: Long,
 ) {
     public open fun clone(): TimeRound = TimeRound(smallest, mode, increment)
 
@@ -2312,17 +2392,19 @@ public open class TimeRound(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.civil.TimeRound
      * import jiff.civil.time
      *
      * val t = time(3, 25, 30, 0)
-     * check(t.round(TimeRound.new().smallest(Unit.Minute)).getOrElse { return Result.failure(it) } == time(3, 26, 0, 0))
+     * check(when (val tryResult = t.round(TimeRound.new().smallest(Unit.Minute))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(3, 26, 0, 0))
      * // Or, utilize the `From<Unit> for TimeRound` impl:
-     * check(t.round(Unit.Minute).getOrElse { return Result.failure(it) } == time(3, 26, 0, 0))
+     * check(when (val tryResult = t.round(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(3, 26, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun smallest(unit: Unit): TimeRound = this.copy(smallest = unit)
+    public open fun smallest(unit: Unit): TimeRound = this.let { structBase5 -> TimeRound(smallest = unit, mode = structBase5.mode, increment = structBase5.increment) }
 
     /**
      * Set the rounding mode.
@@ -2336,17 +2418,19 @@ public open class TimeRound(
      * This shows how to always round times up towards positive infinity.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Unit
      * import jiff.civil.Time
      * import jiff.civil.TimeRound
      * import jiff.civil.time
      *
-     * val t: Time = "03:25:01".parse(Time.parse).getOrElse { return Result.failure(it) }
-     * check(t.round(TimeRound.new().smallest(Unit.Minute).mode(RoundMode.Ceil)).getOrElse { return Result.failure(it) } == time(3, 26, 0, 0))
+     * val t: Time = when (val tryResult = "03:25:01".parse(Time.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = t.round(TimeRound.new().smallest(Unit.Minute).mode(RoundMode.Ceil))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(3, 26, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun mode(mode: RoundMode): TimeRound = this.copy(mode = mode)
+    public open fun mode(mode: RoundMode): TimeRound = this.let { structBase6 -> TimeRound(smallest = structBase6.smallest, mode = mode, increment = structBase6.increment) }
 
     /**
      * Set the rounding increment for the smallest unit.
@@ -2373,26 +2457,28 @@ public open class TimeRound(
      * increment.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Unit
      * import jiff.civil.Time
      * import jiff.civil.TimeRound
      * import jiff.civil.time
      *
-     * val t: Time = "03:24:59".parse(Time.parse).getOrElse { return Result.failure(it) }
-     * check(t.round(Pair(Unit.Minute, 10)).getOrElse { return Result.failure(it) } == time(3, 20, 0, 0))
+     * val t: Time = when (val tryResult = "03:24:59".parse(Time.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = t.round(Pair(Unit.Minute, 10))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(3, 20, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun increment(increment: Long): TimeRound = this.copy(increment = increment)
+    public open fun increment(increment: Long): TimeRound = this.let { structBase7 -> TimeRound(smallest = structBase7.smallest, mode = structBase7.mode, increment = increment) }
 
     /**
      * Does the actual rounding.
      */
     public open fun round(t: Time): Result<Time, Error> {
-        val increment = when (val tryResult = forTime(this.smallest, this.increment)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
+        val increment = when (val tryResult = forTime(this.smallest, this.increment)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
         val nanos = t.toNanosecond()
         val rounded = this.mode.roundByUnitInNanoseconds(nanos, this.smallest, increment)
-        val limit = NoUnits128.rfrom(CivilDayNanosecond.MAX_SELF) + C(1)
+        val limit = NoUnits128.rfrom(CivilDayNanosecond.MAX_SELF) + c(1L)
         return Result.Ok<Time, Error>(Time.fromNanosecond((rounded % limit).rinto()))
     }
 
@@ -2430,22 +2516,24 @@ public open class TimeRound(
  * crate.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.time
  *
  * val t1 = time(0, 0, 24, 0)
- * val t2 = t1.with().hour(15).minute(30).millisecond(10).build().getOrElse { return Result.failure(it) }
+ * val t2 = when (val tryResult = t1.with().hour(15).minute(30).millisecond(10).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(t2 == time(15, 30, 24, 10000000))
+ * return Result.Ok(Unit)
  * ```
  */
 public open class TimeWith(
     public var original: Time,
-    public var hour: Byte?,
-    public var minute: Byte?,
-    public var second: Byte?,
-    public var millisecond: Short?,
-    public var microsecond: Short?,
-    public var nanosecond: Short?,
-    public var subsecNanosecond: Int?,
+    internal var hour: Byte?,
+    internal var minute: Byte?,
+    internal var second: Byte?,
+    internal var millisecond: Short?,
+    internal var microsecond: Short?,
+    internal var nanosecond: Short?,
+    internal var subsecNanosecond: Int?,
 ) {
     public open fun clone(): TimeWith = TimeWith(original, hour, minute, second, millisecond, microsecond, nanosecond, subsecNanosecond)
 
@@ -2469,10 +2557,12 @@ public open class TimeWith(
      * stripped:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val t = time(14, 27, 30, 123456789)
-     * check(t.with().subsecNanosecond(0).build().getOrElse { return Result.failure(it) } == time(14, 27, 30, 0))
+     * check(when (val tryResult = t.with().subsecNanosecond(0).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == time(14, 27, 30, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: error for invalid time
@@ -2503,7 +2593,7 @@ public open class TimeWith(
                 null -> this.original.hourRanged()
                 else -> {
                     val hour = matchVal
-                    when (val tryResult = Hour.tryNew("hour", hour)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
+                    when (val tryResult = Ri8.tryNew("hour", hour)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
                 }
             }
         val minute1 =
@@ -2511,7 +2601,7 @@ public open class TimeWith(
                 null -> this.original.minuteRanged()
                 else -> {
                     val minute = matchVal1
-                    when (val tryResult = Minute.tryNew("minute", minute)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
+                    when (val tryResult = Ri8.tryNew("minute", minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
                 }
             }
         val second1 =
@@ -2519,7 +2609,7 @@ public open class TimeWith(
                 null -> this.original.secondRanged()
                 else -> {
                     val second = matchVal2
-                    when (val tryResult = Second.tryNew("second", second)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
+                    when (val tryResult = Ri8.tryNew("second", second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
                 }
             }
         val millisecond1 =
@@ -2527,7 +2617,7 @@ public open class TimeWith(
                 null -> this.original.millisecondRanged()
                 else -> {
                     val millisecond = matchVal3
-                    when (val tryResult = Millisecond.tryNew("millisecond", millisecond)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
+                    when (val tryResult = Ri16.tryNew("millisecond", millisecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
                 }
             }
         val microsecond1 =
@@ -2535,7 +2625,7 @@ public open class TimeWith(
                 null -> this.original.microsecondRanged()
                 else -> {
                     val microsecond = matchVal4
-                    when (val tryResult = Microsecond.tryNew("microsecond", microsecond)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
+                    when (val tryResult = Ri16.tryNew("microsecond", microsecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
                 }
             }
         val nanosecond1 =
@@ -2543,7 +2633,7 @@ public open class TimeWith(
                 null -> this.original.nanosecondRanged()
                 else -> {
                     val nanosecond = matchVal5
-                    when (val tryResult = Nanosecond.tryNew("nanosecond", nanosecond)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
+                    when (val tryResult = Ri16.tryNew("nanosecond", nanosecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
                 }
             }
         val subsecNanosecond1 =
@@ -2552,21 +2642,21 @@ public open class TimeWith(
                 else -> {
                     val subsecNanosecond = matchVal6
                     if (this.millisecond != null) {
-                        return Result.Err<Time, Error>(err("cannot set both TimeWith::millisecond and TimeWith::subsec_nanosecond"))
+                        return err(err("cannot set both TimeWith::millisecond and TimeWith::subsec_nanosecond"))
                     }
                     if (this.microsecond != null) {
-                        return Result.Err<Time, Error>(err("cannot set both TimeWith::microsecond and TimeWith::subsec_nanosecond"))
+                        return err(err("cannot set both TimeWith::microsecond and TimeWith::subsec_nanosecond"))
                     }
                     if (this.nanosecond != null) {
-                        return Result.Err<Time, Error>(err("cannot set both TimeWith::nanosecond and TimeWith::subsec_nanosecond"))
+                        return err(err("cannot set both TimeWith::nanosecond and TimeWith::subsec_nanosecond"))
                     }
-                    when (val tryResult = SubsecNanosecond.tryNew("subsec_nanosecond", subsecNanosecond)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
+                    when (val tryResult = Ri32.tryNew("subsec_nanosecond", subsecNanosecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
                 }
             }
         return if (this.subsecNanosecond != null) {
             Result.Ok<Time, Error>(Time.newRanged(hour1, minute1, second1, subsecNanosecond1))
         } else {
-            Result.Ok<Time, Error>(Time.newRanged(hour1, minute1, second1, C(0)).withSubsecPartsRanged(millisecond1, microsecond1, nanosecond1))
+            Result.Ok<Time, Error>(Time.newRanged(hour1, minute1, second1, c(0L)).withSubsecPartsRanged(millisecond1, microsecond1, nanosecond1))
         }
     }
 
@@ -2585,15 +2675,17 @@ public open class TimeWith(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val t1 = time(15, 21, 59, 0)
      * check(t1.hour() == 15)
-     * val t2 = t1.with().hour(3).build().getOrElse { return Result.failure(it) }
+     * val t2 = when (val tryResult = t1.with().hour(3).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(t2.hour() == 3)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun hour(hour: Byte): TimeWith = this.copy(hour = hour)
+    public open fun hour(hour: Byte): TimeWith = this.let { structBase8 -> TimeWith(original = structBase8.original, hour = hour, minute = structBase8.minute, second = structBase8.second, millisecond = structBase8.millisecond, microsecond = structBase8.microsecond, nanosecond = structBase8.nanosecond, subsecNanosecond = structBase8.subsecNanosecond) }
 
     /**
      * Set the minute field on a [Time].
@@ -2610,15 +2702,17 @@ public open class TimeWith(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val t1 = time(15, 21, 59, 0)
      * check(t1.minute() == 21)
-     * val t2 = t1.with().minute(3).build().getOrElse { return Result.failure(it) }
+     * val t2 = when (val tryResult = t1.with().minute(3).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(t2.minute() == 3)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun minute(minute: Byte): TimeWith = this.copy(minute = minute)
+    public open fun minute(minute: Byte): TimeWith = this.let { structBase9 -> TimeWith(original = structBase9.original, hour = structBase9.hour, minute = minute, second = structBase9.second, millisecond = structBase9.millisecond, microsecond = structBase9.microsecond, nanosecond = structBase9.nanosecond, subsecNanosecond = structBase9.subsecNanosecond) }
 
     /**
      * Set the second field on a [Time].
@@ -2635,15 +2729,17 @@ public open class TimeWith(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val t1 = time(15, 21, 59, 0)
      * check(t1.second() == 59)
-     * val t2 = t1.with().second(3).build().getOrElse { return Result.failure(it) }
+     * val t2 = when (val tryResult = t1.with().second(3).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(t2.second() == 3)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun second(second: Byte): TimeWith = this.copy(second = second)
+    public open fun second(second: Byte): TimeWith = this.let { structBase10 -> TimeWith(original = structBase10.original, hour = structBase10.hour, minute = structBase10.minute, second = second, millisecond = structBase10.millisecond, microsecond = structBase10.microsecond, nanosecond = structBase10.nanosecond, subsecNanosecond = structBase10.subsecNanosecond) }
 
     /**
      * Set the millisecond field on a [Time].
@@ -2669,13 +2765,15 @@ public open class TimeWith(
      * [Time.subsecNanosecond]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
-     * val t = time(15, 21, 35, 0).with().millisecond(123).build().getOrElse { return Result.failure(it) }
+     * val t = when (val tryResult = time(15, 21, 35, 0).with().millisecond(123).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(t.subsecNanosecond() == 123000000)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun millisecond(millisecond: Short): TimeWith = this.copy(millisecond = millisecond)
+    public open fun millisecond(millisecond: Short): TimeWith = this.let { structBase11 -> TimeWith(original = structBase11.original, hour = structBase11.hour, minute = structBase11.minute, second = structBase11.second, millisecond = millisecond, microsecond = structBase11.microsecond, nanosecond = structBase11.nanosecond, subsecNanosecond = structBase11.subsecNanosecond) }
 
     /**
      * Set the microsecond field on a [Time].
@@ -2701,13 +2799,15 @@ public open class TimeWith(
      * [Time.subsecNanosecond]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
-     * val t = time(15, 21, 35, 0).with().microsecond(123).build().getOrElse { return Result.failure(it) }
+     * val t = when (val tryResult = time(15, 21, 35, 0).with().microsecond(123).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(t.subsecNanosecond() == 123000)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun microsecond(microsecond: Short): TimeWith = this.copy(microsecond = microsecond)
+    public open fun microsecond(microsecond: Short): TimeWith = this.let { structBase12 -> TimeWith(original = structBase12.original, hour = structBase12.hour, minute = structBase12.minute, second = structBase12.second, millisecond = structBase12.millisecond, microsecond = microsecond, nanosecond = structBase12.nanosecond, subsecNanosecond = structBase12.subsecNanosecond) }
 
     /**
      * Set the nanosecond field on a [Time].
@@ -2733,13 +2833,15 @@ public open class TimeWith(
      * [Time.subsecNanosecond]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
-     * val t = time(15, 21, 35, 0).with().nanosecond(123).build().getOrElse { return Result.failure(it) }
+     * val t = when (val tryResult = time(15, 21, 35, 0).with().nanosecond(123).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(t.subsecNanosecond() == 123)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun nanosecond(nanosecond: Short): TimeWith = this.copy(nanosecond = nanosecond)
+    public open fun nanosecond(nanosecond: Short): TimeWith = this.let { structBase13 -> TimeWith(original = structBase13.original, hour = structBase13.hour, minute = structBase13.minute, second = structBase13.second, millisecond = structBase13.millisecond, microsecond = structBase13.microsecond, nanosecond = nanosecond, subsecNanosecond = structBase13.subsecNanosecond) }
 
     /**
      * Set the subsecond nanosecond field on a [Time].
@@ -2768,16 +2870,18 @@ public open class TimeWith(
      * subsecond nanoseconds and its individual subsecond fields:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * val t1 = time(15, 21, 35, 0)
-     * val t2 = t1.with().subsecNanosecond(123456789).build().getOrElse { return Result.failure(it) }
+     * val t2 = when (val tryResult = t1.with().subsecNanosecond(123456789).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(t2.millisecond() == 123)
      * check(t2.microsecond() == 456)
      * check(t2.nanosecond() == 789)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun subsecNanosecond(subsecNanosecond: Int): TimeWith = this.copy(subsecNanosecond = subsecNanosecond)
+    public open fun subsecNanosecond(subsecNanosecond: Int): TimeWith = this.let { structBase14 -> TimeWith(original = structBase14.original, hour = structBase14.hour, minute = structBase14.minute, second = structBase14.second, millisecond = structBase14.millisecond, microsecond = structBase14.microsecond, nanosecond = structBase14.nanosecond, subsecNanosecond = subsecNanosecond) }
 
     public companion object {
         public fun new(original: Time): TimeWith = TimeWith(original = original, hour = null, minute = null, second = null, millisecond = null, microsecond = null, nanosecond = null, subsecNanosecond = null)

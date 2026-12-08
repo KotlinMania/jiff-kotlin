@@ -7,9 +7,10 @@ import io.github.kotlinmania.jiff.fmt.Parsed
 import io.github.kotlinmania.jiff.fmt.offset.ParsedOffset
 import io.github.kotlinmania.jiff.fmt.temporal.pieces.TimeZoneAnnotation
 import io.github.kotlinmania.jiff.fmt.temporal.pieces.TimeZoneAnnotationKind
-import io.github.kotlinmania.jiff.util.escape.Bytes
+import io.github.kotlinmania.jiff.shared.util.escape.Bytes
 import io.github.kotlinmania.jiff.util.parse.slicer
 import io.github.kotlinmania.rustlang.core.result.Result
+import io.github.kotlinmania.rustlang.core.str.fromUtf8
 
 // This module provides parsing facilities for [RFC 9557] extensions to
 // [RFC 3339].
@@ -61,7 +62,7 @@ public open class ParsedAnnotations(
      */
     public open fun toTimeZoneAnnotation(): Result<TimeZoneAnnotation?, Error> {
         val parsed = this.timeZone ?: return Result.Ok<TimeZoneAnnotation?, Error>(null)
-        return Result.Ok<TimeZoneAnnotation?, Error>(when (val tryResult = parsed.toTimeZoneAnnotation()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<TimeZoneAnnotation?, Error>(tryResult.errValue()) })
+        return Result.Ok<TimeZoneAnnotation?, Error>(when (val tryResult = parsed.toTimeZoneAnnotation()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<TimeZoneAnnotation?, Error>(tryResult.errValue()) })
     }
 
     public companion object {
@@ -98,15 +99,15 @@ public sealed class ParsedTimeZone {
         val (kind2, critical2) =
             when (this) {
                 is ParsedTimeZone.Named -> {
-                    val name = (this as ParsedTimeZone.Named).name
-                    val critical = (this as ParsedTimeZone.Named).critical
+                    val name = this.name
+                    val critical = this.critical
                     val kind = TimeZoneAnnotationKind.from(name)
                     Pair(kind, critical)
                 }
                 is ParsedTimeZone.Offset -> {
-                    val offset = (this as ParsedTimeZone.Offset).offset
-                    val critical1 = (this as ParsedTimeZone.Offset).critical
-                    val kind1 = TimeZoneAnnotationKind.Offset(when (val tryResult = offset.toOffset()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<TimeZoneAnnotation, Error>(tryResult.errValue()) })
+                    val offset = this.offset
+                    val critical1 = this.critical
+                    val kind1 = TimeZoneAnnotationKind.Offset(when (val tryResult = offset.toOffset()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<TimeZoneAnnotation, Error>(tryResult.errValue()) })
                     Pair(kind1, critical1)
                 }
             }
@@ -136,7 +137,7 @@ public open class Parser(
     public open fun parse(input: List<UByte>): Result<Parsed<ParsedAnnotations>, Error> {
         val input1 = input
         val mkslice = slicer(input1)
-        val structVal = when (val tryResult = this.parseTimeZoneAnnotation(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedAnnotations>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parseTimeZoneAnnotation(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedAnnotations>, Error>(tryResult.errValue()) }
         val timeZone = structVal.value
         var input2 = structVal.input
         while (true) {
@@ -144,7 +145,7 @@ public open class Parser(
             // a time zone, but we do parse them to ensure validity and to
             // be able to fail when a critical flag is set. Otherwise, we know
             // we're done if parsing an annotation doesn't consume any input.
-            val structVal1 = when (val tryResult = this.parseAnnotation(input2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedAnnotations>, Error>(tryResult.errValue()) }
+            val structVal1 = when (val tryResult = this.parseAnnotation(input2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedAnnotations>, Error>(tryResult.errValue()) }
             val didConsume = structVal1.value
             val unconsumed = structVal1.input
             if (!didConsume) {
@@ -173,10 +174,10 @@ public open class Parser(
         // a `+` or a `-`.
         if (input1.startsWith("+".encodeToByteArray()) || input1.startsWith("-".encodeToByteArray())) {
             val P: io.github.kotlinmania.jiff.fmt.offset.Parser = io.github.kotlinmania.jiff.fmt.offset.Parser.new().zulu(false).subminute(false)
-            val structVal = when (val tryResult = P.parse(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTimeZone?>, Error>(tryResult.errValue()) }
+            val structVal = when (val tryResult = P.parse(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTimeZone?>, Error>(tryResult.errValue()) }
             val offset = structVal.value
             val input2 = structVal.input
-            val structVal1 = when (val tryResult = this.parseTzAnnotationClose(input2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTimeZone?>, Error>(tryResult.errValue()) }
+            val structVal1 = when (val tryResult = this.parseTzAnnotationClose(input2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTimeZone?>, Error>(tryResult.errValue()) }
             val input3 = structVal1.input
             val value: Offset? = ParsedTimeZone.Offset(critical = critical, offset = offset)
             return Result.Ok<Parsed<ParsedTimeZone?>, Error>(Parsed(value = value, input = input3))
@@ -188,7 +189,7 @@ public open class Parser(
         // represent a superset of generic keys, we just parse what we can.
         // Once we stop, we can check for an `=`.
         val mkiana = slicer(input1)
-        val structVal2 = when (val tryResult = this.parseTzAnnotationIanaName(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTimeZone?>, Error>(tryResult.errValue()) }
+        val structVal2 = when (val tryResult = this.parseTzAnnotationIanaName(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTimeZone?>, Error>(tryResult.errValue()) }
         var input4 = structVal2.input
         // Now that we've parsed the first IANA name component, if this were
         // actually a generic key/value annotation, the `=` *must* appear here.
@@ -200,8 +201,8 @@ public open class Parser(
             return Result.Ok<Parsed<ParsedTimeZone?>, Error>(Parsed(value = null, input = unconsumed))
         }
         while (input4.startsWith("/".encodeToByteArray())) {
-            input4 = input4[1 until input4.size]
-            val structVal3 = when (val tryResult = this.parseTzAnnotationIanaName(input4)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTimeZone?>, Error>(tryResult.errValue()) }
+            input4 = ((input4).subList(1, (input4).size))
+            val structVal3 = when (val tryResult = this.parseTzAnnotationIanaName(input4)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTimeZone?>, Error>(tryResult.errValue()) }
             val unconsumed1 = structVal3.input
             input4 = unconsumed1
         }
@@ -209,10 +210,10 @@ public open class Parser(
         // to be ASCII, or else we wouldn't be here. If this turns out to be
         // a perf issue, we can do an unchecked conversion here. But I figured
         // it would be better to start conservative.
-        val ianaName = String.fromUtf8(mkiana(input4)).expect("ASCII")
+        val ianaName = fromUtf8(mkiana(input4)).expect("ASCII")
         val timeZone: Named? = ParsedTimeZone.Named(critical = critical, name = ianaName)
         // And finally, parse the closing bracket.
-        val structVal4 = when (val tryResult = this.parseTzAnnotationClose(input4)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTimeZone?>, Error>(tryResult.errValue()) }
+        val structVal4 = when (val tryResult = this.parseTzAnnotationClose(input4)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTimeZone?>, Error>(tryResult.errValue()) }
         val input5 = structVal4.input
         return Result.Ok<Parsed<ParsedTimeZone?>, Error>(Parsed(value = timeZone, input = input5))
     }
@@ -227,21 +228,21 @@ public open class Parser(
         if (critical) {
             input1 = ((input1).subList(1, (input1).size))
         }
-        val structVal = when (val tryResult = this.parseAnnotationKey(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Boolean>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parseAnnotationKey(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Boolean>, Error>(tryResult.errValue()) }
         val key = structVal.value
         val input2 = structVal.input
-        val structVal1 = when (val tryResult = this.parseAnnotationSeparator(input2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Boolean>, Error>(tryResult.errValue()) }
+        val structVal1 = when (val tryResult = this.parseAnnotationSeparator(input2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Boolean>, Error>(tryResult.errValue()) }
         val input3 = structVal1.input
-        val structVal2 = when (val tryResult = this.parseAnnotationValues(input3)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Boolean>, Error>(tryResult.errValue()) }
+        val structVal2 = when (val tryResult = this.parseAnnotationValues(input3)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Boolean>, Error>(tryResult.errValue()) }
         val input4 = structVal2.input
-        val structVal3 = when (val tryResult = this.parseAnnotationClose(input4)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Boolean>, Error>(tryResult.errValue()) }
+        val structVal3 = when (val tryResult = this.parseAnnotationClose(input4)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Boolean>, Error>(tryResult.errValue()) }
         val input5 = structVal3.input
         // If the critical flag is set, then we automatically return an error
         // because we don't support any non-time-zone annotations. When the
         // critical flag isn't set, we're "permissive" and just validate that
         // the syntax is correct (as we've already done at this point).
         if (critical) {
-            return Result.Err<Parsed<Boolean>, Error>(err("found unsupported RFC 9557 annotation with key {key:?} with the critical flag ('!') set", key = Bytes(key)))
+            return err(err("found unsupported RFC 9557 annotation with key {key:?} with the critical flag ('!') set", key = Bytes(key)))
         }
         return Result.Ok<Parsed<Boolean>, Error>(Parsed(value = true, input = input5))
     }
@@ -249,7 +250,7 @@ public open class Parser(
     public open fun parseTzAnnotationIanaName(input: List<UByte>): Result<Parsed<List<UByte>>, Error> {
         val input1 = input
         val mkname = slicer(input1)
-        val structVal = when (val tryResult = this.parseTzAnnotationLeadingChar(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<List<UByte>>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parseTzAnnotationLeadingChar(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<List<UByte>>, Error>(tryResult.errValue()) }
         var input2 = structVal.input
         while (true) {
             val structVal1 = this.parseTzAnnotationChar(input2)
@@ -266,7 +267,7 @@ public open class Parser(
     public open fun parseAnnotationKey(input: List<UByte>): Result<Parsed<List<UByte>>, Error> {
         val input1 = input
         val mkkey = slicer(input1)
-        val structVal = when (val tryResult = this.parseAnnotationKeyLeadingChar(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<List<UByte>>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parseAnnotationKeyLeadingChar(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<List<UByte>>, Error>(tryResult.errValue()) }
         var input2 = structVal.input
         while (true) {
             val structVal1 = this.parseAnnotationKeyChar(input2)
@@ -281,16 +282,16 @@ public open class Parser(
     }
 
     // N.B. If we ever actually need the values, this should probably return a
-    // `List<[UByte]>`. (Well, no, because that wouldn't be good for core-only
+    // `Vec<[UByte]>`. (Well, no, because that wouldn't be good for core-only
     // configurations. So it will probably need to be something else. But,
     // probably Jiff will never care about other values.)
     public open fun parseAnnotationValues(input: List<UByte>): Result<Parsed<Unit>, Error> {
         val input1 = input
-        val structVal = when (val tryResult = this.parseAnnotationValue(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parseAnnotationValue(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
         var input2 = structVal.input
         while (input2.startsWith("-".encodeToByteArray())) {
-            input2 = input2[1 until input2.size]
-            val structVal1 = when (val tryResult = this.parseAnnotationValue(input2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
+            input2 = ((input2).subList(1, (input2).size))
+            val structVal1 = when (val tryResult = this.parseAnnotationValue(input2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
             val unconsumed = structVal1.input
             input2 = unconsumed
         }
@@ -300,7 +301,7 @@ public open class Parser(
     public open fun parseAnnotationValue(input: List<UByte>): Result<Parsed<List<UByte>>, Error> {
         val input1 = input
         val mkvalue = slicer(input1)
-        val structVal = when (val tryResult = this.parseAnnotationValueLeadingChar(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<List<UByte>>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parseAnnotationValueLeadingChar(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<List<UByte>>, Error>(tryResult.errValue()) }
         var input2 = structVal.input
         while (true) {
             val structVal1 = this.parseAnnotationValueChar(input2)
@@ -317,20 +318,20 @@ public open class Parser(
 
     public open fun parseTzAnnotationLeadingChar(input: List<UByte>): Result<Parsed<Unit>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected the start of an RFC 9557 annotation or IANA time zone component name, but found end of input instead"))
+            return err(err("expected the start of an RFC 9557 annotation or IANA time zone component name, but found end of input instead"))
         }
         if (!when (input[0]) {
             95u.toUByte(), 46u.toUByte(), in 65u.toUByte()..90u.toUByte(), in 97u.toUByte()..122u.toUByte() -> true
             else -> false
         }) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected ASCII alphabetic byte (or underscore or period) at the start of an RFC 9557 annotation or time zone component name, but found {:?} instead", io.github.kotlinmania.jiff.util.escape.Byte(input[0])))
+            return err(err("expected ASCII alphabetic byte (or underscore or period) at the start of an RFC 9557 annotation or time zone component name, but found {:?} instead", io.github.kotlinmania.jiff.shared.util.escape.Byte(input[0])))
         }
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = Unit, input = ((input).subList(1, (input).size))))
     }
 
     public open fun parseTzAnnotationChar(input: List<UByte>): Parsed<Boolean> {
         val isTzAnnotationChar =
-            { byte ->
+            { byte: UByte ->
                 when (byte) {
                     95u.toUByte(), 46u.toUByte(), 43u.toUByte(), 45u.toUByte(), in 48u.toUByte()..57u.toUByte(), in 65u.toUByte()..90u.toUByte(), in 97u.toUByte()..122u.toUByte() -> true
                     else -> false
@@ -344,20 +345,20 @@ public open class Parser(
 
     public open fun parseAnnotationKeyLeadingChar(input: List<UByte>): Result<Parsed<Unit>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected the start of an RFC 9557 annotation key, but found end of input instead"))
+            return err(err("expected the start of an RFC 9557 annotation key, but found end of input instead"))
         }
         if (!when (input[0]) {
             95u.toUByte(), in 97u.toUByte()..122u.toUByte() -> true
             else -> false
         }) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected lowercase alphabetic byte (or underscore) at the start of an RFC 9557 annotation key, but found {:?} instead", io.github.kotlinmania.jiff.util.escape.Byte(input[0])))
+            return err(err("expected lowercase alphabetic byte (or underscore) at the start of an RFC 9557 annotation key, but found {:?} instead", io.github.kotlinmania.jiff.shared.util.escape.Byte(input[0])))
         }
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = Unit, input = ((input).subList(1, (input).size))))
     }
 
     public open fun parseAnnotationKeyChar(input: List<UByte>): Parsed<Boolean> {
         val isAnnotationKeyChar =
-            { byte -> when (byte) {
+            { byte: UByte -> when (byte) {
                 95u.toUByte(), 45u.toUByte(), in 48u.toUByte()..57u.toUByte(), in 97u.toUByte()..122u.toUByte() -> true
                 else -> false
             } }
@@ -369,20 +370,20 @@ public open class Parser(
 
     public open fun parseAnnotationValueLeadingChar(input: List<UByte>): Result<Parsed<Unit>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected the start of an RFC 9557 annotation value, but found end of input instead"))
+            return err(err("expected the start of an RFC 9557 annotation value, but found end of input instead"))
         }
         if (!when (input[0]) {
             in 48u.toUByte()..57u.toUByte(), in 65u.toUByte()..90u.toUByte(), in 97u.toUByte()..122u.toUByte() -> true
             else -> false
         }) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected alphanumeric ASCII byte at the start of an RFC 9557 annotation value, but found {:?} instead", io.github.kotlinmania.jiff.util.escape.Byte(input[0])))
+            return err(err("expected alphanumeric ASCII byte at the start of an RFC 9557 annotation value, but found {:?} instead", io.github.kotlinmania.jiff.shared.util.escape.Byte(input[0])))
         }
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = Unit, input = ((input).subList(1, (input).size))))
     }
 
     public open fun parseAnnotationValueChar(input: List<UByte>): Parsed<Boolean> {
         val isAnnotationValueChar =
-            { byte -> when (byte) {
+            { byte: UByte -> when (byte) {
                 in 48u.toUByte()..57u.toUByte(), in 65u.toUByte()..90u.toUByte(), in 97u.toUByte()..122u.toUByte() -> true
                 else -> false
             } }
@@ -394,15 +395,15 @@ public open class Parser(
 
     public open fun parseAnnotationSeparator(input: List<UByte>): Result<Parsed<Unit>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected an '=' after parsing an RFC 9557 annotation key, but found end of input instead"))
+            return err(err("expected an '=' after parsing an RFC 9557 annotation key, but found end of input instead"))
         }
         if (input[0] != 61u.toUByte()) {
             // If we see a /, then it's likely the user was trying to insert a
             // time zone annotation in the wrong place.
-            return Result.Err<Parsed<Unit>, Error>(if (input[0] == 47u.toUByte()) {
+            return err(if (input[0] == 47u.toUByte()) {
                 err("expected an '=' after parsing an RFC 9557 annotation key, but found / instead (time zone annotations must come first)")
             } else {
-                err("expected an '=' after parsing an RFC 9557 annotation key, but found {:?} instead", io.github.kotlinmania.jiff.util.escape.Byte(input[0]))
+                err("expected an '=' after parsing an RFC 9557 annotation key, but found {:?} instead", io.github.kotlinmania.jiff.shared.util.escape.Byte(input[0]))
             })
         }
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = Unit, input = ((input).subList(1, (input).size))))
@@ -410,20 +411,20 @@ public open class Parser(
 
     public open fun parseAnnotationClose(input: List<UByte>): Result<Parsed<Unit>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected an ']' after parsing an RFC 9557 annotation key and value, but found end of input instead"))
+            return err(err("expected an ']' after parsing an RFC 9557 annotation key and value, but found end of input instead"))
         }
         if (input[0] != 93u.toUByte()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected an ']' after parsing an RFC 9557 annotation key and value, but found {:?} instead", io.github.kotlinmania.jiff.util.escape.Byte(input[0])))
+            return err(err("expected an ']' after parsing an RFC 9557 annotation key and value, but found {:?} instead", io.github.kotlinmania.jiff.shared.util.escape.Byte(input[0])))
         }
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = Unit, input = ((input).subList(1, (input).size))))
     }
 
     public open fun parseTzAnnotationClose(input: List<UByte>): Result<Parsed<Unit>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected an ']' after parsing an RFC 9557 time zone annotation, but found end of input instead"))
+            return err(err("expected an ']' after parsing an RFC 9557 time zone annotation, but found end of input instead"))
         }
         if (input[0] != 93u.toUByte()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected an ']' after parsing an RFC 9557 time zone annotation, but found {:?} instead", io.github.kotlinmania.jiff.util.escape.Byte(input[0])))
+            return err(err("expected an ']' after parsing an RFC 9557 time zone annotation, but found {:?} instead", io.github.kotlinmania.jiff.shared.util.escape.Byte(input[0])))
         }
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = Unit, input = ((input).subList(1, (input).size))))
     }

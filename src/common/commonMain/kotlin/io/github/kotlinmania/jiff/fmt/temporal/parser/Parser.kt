@@ -5,15 +5,19 @@ import io.github.kotlinmania.jiff.civil.date.Date
 import io.github.kotlinmania.jiff.civil.datetime.DateTime
 import io.github.kotlinmania.jiff.civil.time.Time
 import io.github.kotlinmania.jiff.error.Error
+import io.github.kotlinmania.jiff.error.context
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.fmt.Parsed
 import io.github.kotlinmania.jiff.fmt.offset.ParsedOffset
 import io.github.kotlinmania.jiff.fmt.offset.Parser
 import io.github.kotlinmania.jiff.fmt.rfc9557.ParsedAnnotations
 import io.github.kotlinmania.jiff.fmt.temporal.pieces.Pieces
+import io.github.kotlinmania.jiff.fmt.temporal.pieces.TimeZoneAnnotation
 import io.github.kotlinmania.jiff.fmt.util.fractionalTimeToDuration
 import io.github.kotlinmania.jiff.fmt.util.fractionalTimeToSpan
 import io.github.kotlinmania.jiff.fmt.util.parseTemporalFraction
+import io.github.kotlinmania.jiff.shared.util.escape.Bytes
 import io.github.kotlinmania.jiff.signedduration.SignedDuration
 import io.github.kotlinmania.jiff.span.Span
 import io.github.kotlinmania.jiff.span.Unit
@@ -23,10 +27,8 @@ import io.github.kotlinmania.jiff.tz.ambiguous.Disambiguation
 import io.github.kotlinmania.jiff.tz.db.TimeZoneDatabase
 import io.github.kotlinmania.jiff.tz.offset.Offset
 import io.github.kotlinmania.jiff.tz.offset.OffsetConflict
-import io.github.kotlinmania.jiff.tz.posix.PosixTimeZone
-import io.github.kotlinmania.jiff.tz.posix.PosixTimeZoneOwned
 import io.github.kotlinmania.jiff.tz.timezone.TimeZone
-import io.github.kotlinmania.jiff.util.escape.Bytes
+import io.github.kotlinmania.jiff.util.libm.round
 import io.github.kotlinmania.jiff.util.parse.i64
 import io.github.kotlinmania.jiff.util.parse.slicer
 import io.github.kotlinmania.jiff.util.parse.split
@@ -42,12 +44,12 @@ import io.github.kotlinmania.jiff.util.t.Year
 import io.github.kotlinmania.jiff.zoned.Zoned
 import io.github.kotlinmania.rustlang.core.char.methods.isAsciiDigit
 import io.github.kotlinmania.rustlang.core.char.methods.isAsciiWhitespace
-import io.github.kotlinmania.rustlang.core.mem.get
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.num.checkedMul
 import io.github.kotlinmania.rustlang.core.num.checkedSub
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.slice.len
+import io.github.kotlinmania.rustlang.core.str.fromUtf8
 import io.github.kotlinmania.rustlang.core.str.len
 
 /**
@@ -65,7 +67,7 @@ public open class ParsedDateTime(
     /**
      * An optional civil time.
      */
-    public var time: ParsedTime?,
+    internal var time: ParsedTime?,
     /**
      * An optional UTC offset.
      */
@@ -91,10 +93,10 @@ public open class ParsedDateTime(
             null -> {}
             else -> {
                 val offset = matchVal1
-                pieces = pieces.withOffset(when (val tryResult = offset.toPiecesOffset()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pieces, Error>(tryResult.errValue()) })
+                pieces = pieces.withOffset(when (val tryResult = offset.toPiecesOffset()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pieces, Error>(tryResult.errValue()) })
             }
         }
-        when (val matchVal2 = when (val tryResult = this.annotations.toTimeZoneAnnotation()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pieces, Error>(tryResult.errValue()) }) {
+        when (val matchVal2 = when (val tryResult = this.annotations.toTimeZoneAnnotation()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pieces, Error>(tryResult.errValue()) }) {
             null -> {}
             else -> {
                 val ann = matchVal2
@@ -105,18 +107,15 @@ public open class ParsedDateTime(
     }
 
     public open fun toZoned(db: TimeZoneDatabase, offsetConflict: OffsetConflict, disambiguation: Disambiguation): Result<Zoned, Error> {
-        return when (val tryResult = this.toAmbiguousZoned(db, offsetConflict)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }.disambiguate(disambiguation)
+        return when (val tryResult = this.toAmbiguousZoned(db, offsetConflict)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }.disambiguate(disambiguation)
     }
 
     public open fun toAmbiguousZoned(db: TimeZoneDatabase, offsetConflict: OffsetConflict): Result<AmbiguousZoned, Error> {
         val time = run { val optRecv0 = this.time; val optDefault0 = Time.midnight(); if (optRecv0 != null) optRecv0.let({ p -> p.time }) else optDefault0 }
         val dt = DateTime.fromParts(this.date.date, time)
         // We always require a time zone when parsing a zoned instant.
-        val tzAnnotation =
-            when (val tryResult = when (val tryResult = this.annotations.toTimeZoneAnnotation()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<AmbiguousZoned, Error>(tryResult.errValue()) }.okOrElse({
-                err("failed to find time zone in square brackets in {:?}, which is required for parsing a zoned instant", this.input)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<AmbiguousZoned, Error>(tryResult.errValue()) }
-        val tz = when (val tryResult = tzAnnotation.toTimeZoneWith(db)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<AmbiguousZoned, Error>(tryResult.errValue()) }
+        val tzAnnotation = when (val tryResult = ((when (val tryResult = this.annotations.toTimeZoneAnnotation()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<AmbiguousZoned, Error>(tryResult.errValue()) })?.let { Result.Ok<TimeZoneAnnotation, Error>(it) } ?: Result.Err<TimeZoneAnnotation, Error>(err("failed to find time zone in square brackets in {:?}, which is required for parsing a zoned instant", this.input)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<AmbiguousZoned, Error>(tryResult.errValue()) }
+        val tz = when (val tryResult = tzAnnotation.toTimeZoneWith(db)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<AmbiguousZoned, Error>(tryResult.errValue()) }
         // If there's no offset, then our only choice, regardless of conflict
         // resolution preference, is to use the time zone. That is, there is no
         // possible conflict.
@@ -135,7 +134,7 @@ public open class ParsedDateTime(
                 err("parsing {input:?} failed", input = this.input)
             })
         }
-        val offset = when (val tryResult = parsedOffset.toOffset()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<AmbiguousZoned, Error>(tryResult.errValue()) }
+        val offset = when (val tryResult = parsedOffset.toOffset()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<AmbiguousZoned, Error>(tryResult.errValue()) }
         val isEqual =
             closure1@{ parsed: Offset, candidate: Offset ->
                 // If they're equal down to the second, then no amount of rounding
@@ -157,36 +156,34 @@ public open class ParsedDateTime(
     }
 
     public open fun toTimestamp(): Result<Timestamp, Error> {
-        val time = when (val tryResult = (this.time?.let({ p -> p.time })?.let { Result.Ok<Any, Error>(it) } ?: Result.Err<Any, Error>(err("failed to find time component in {:?}, which is required for parsing a timestamp", this.input)))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
-        val parsedOffset = when (val tryResult = (this.offset?.let { Result.Ok<ParsedOffset, Error>(it) } ?: Result.Err<ParsedOffset, Error>(err("failed to find offset component in {:?}, which is required for parsing a timestamp", this.input)))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
-        val offset = when (val tryResult = parsedOffset.toOffset()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+        val time = when (val tryResult = (this.time?.let({ p -> p.time })?.let { Result.Ok<Time, Error>(it) } ?: Result.Err<Time, Error>(err("failed to find time component in {:?}, which is required for parsing a timestamp", this.input)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+        val parsedOffset = when (val tryResult = (this.offset?.let { Result.Ok<ParsedOffset, Error>(it) } ?: Result.Err<ParsedOffset, Error>(err("failed to find offset component in {:?}, which is required for parsing a timestamp", this.input)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+        val offset = when (val tryResult = parsedOffset.toOffset()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
         val dt = DateTime.fromParts(this.date.date, time)
         val timestamp =
             when (val tryResult = offset.toTimestamp(dt).withContext({
                 err("failed to convert civil datetime to timestamp with offset {offset}")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
         return Result.Ok<Timestamp, Error>(timestamp)
     }
 
     public open fun toDatetime(): Result<DateTime, Error> {
         if ((this.offset?.let({ o -> o.isZulu() }) ?: false)) {
-            return Result.Err<DateTime, Error>(err("cannot parse civil date from string with a Zulu offset, parse as a `Timestamp` and convert to a civil datetime instead"))
+            return err(err("cannot parse civil date from string with a Zulu offset, parse as a `Timestamp` and convert to a civil datetime instead"))
         }
         return Result.Ok<DateTime, Error>(DateTime.fromParts(this.date.date, this.time()))
     }
 
     public open fun toDate(): Result<Date, Error> {
         if ((this.offset?.let({ o -> o.isZulu() }) ?: false)) {
-            return Result.Err<Date, Error>(err("cannot parse civil date from string with a Zulu offset, parse as a `Timestamp` and convert to a civil date instead"))
+            return err(err("cannot parse civil date from string with a Zulu offset, parse as a `Timestamp` and convert to a civil date instead"))
         }
         return Result.Ok<Date, Error>(this.date.date)
     }
 
     public open fun time(): Time = run { val optRecv2 = this.time?.let({ p -> p.time }); val optDefault2 = Time.midnight(); optRecv2 ?: optDefault2 }
 
-    public open fun fmt(f: StringBuilder) {
-        f.append((this.input).toString())
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append((this.input).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     public companion object
 }
@@ -204,9 +201,7 @@ public open class ParsedDate(
      */
     public var date: Date,
 ) {
-    public open fun fmt(f: StringBuilder) {
-        f.append((this.input).toString())
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append((this.input).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     public companion object
 }
@@ -230,9 +225,7 @@ public open class ParsedTime(
 ) {
     public open fun toTime(): Time = this.time
 
-    public open fun fmt(f: StringBuilder) {
-        f.append((this.input).toString())
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append((this.input).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     public companion object
 }
@@ -247,9 +240,7 @@ public open class ParsedTimeZone(
      */
     public var kind: ParsedTimeZoneKind,
 ) {
-    public open fun fmt(f: StringBuilder) {
-        f.append((this.input).toString())
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append((this.input).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     public open fun intoTimeZone(db: TimeZoneDatabase): Result<TimeZone, Error> {
         return when (val matchVal = this.kind) {
@@ -258,7 +249,7 @@ public open class ParsedTimeZone(
                 val tz =
                     when (val tryResult = db.get(ianaName).withContext({
                         err("parsed apparent IANA time zone identifier {iana_name} from {input}, but the tzdb lookup failed", input = this.input)
-                    })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<TimeZone, Error>(tryResult.errValue()) }
+                    })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<TimeZone, Error>(tryResult.errValue()) }
                 Result.Ok<TimeZone, Error>(tz)
             }
             is ParsedTimeZoneKind.Offset -> {
@@ -266,12 +257,8 @@ public open class ParsedTimeZone(
                 val offset =
                     when (val tryResult = poff.toOffset().withContext({
                         err("offset successfully parsed from {input}, but failed to convert to numeric `Offset`", input = this.input)
-                    })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<TimeZone, Error>(tryResult.errValue()) }
+                    })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<TimeZone, Error>(tryResult.errValue()) }
                 Result.Ok<TimeZone, Error>(TimeZone.fixed(offset))
-            }
-            is ParsedTimeZoneKind.Posix -> {
-                val (posixTz) = matchVal
-                Result.Ok<TimeZone, Error>(TimeZone.fromPosixTz(posixTz))
             }
         }
     }
@@ -282,7 +269,6 @@ public open class ParsedTimeZone(
 public sealed class ParsedTimeZoneKind {
     public data class Named(public var value: String) : ParsedTimeZoneKind()
     public data class Offset(public var value: ParsedOffset) : ParsedTimeZoneKind()
-    public data class Posix(public var value: PosixTimeZoneOwned) : ParsedTimeZoneKind()
 }
 
 /**
@@ -306,7 +292,7 @@ public open class DateTimeParser(
     // Date DateTimeSeparator TimeSpec DateTimeUTCOffset[opt]
     public open fun parseTemporalDatetime(input: List<UByte>): Result<Parsed<ParsedDateTime>, Error> {
         val mkslice = slicer(input)
-        val structVal = when (val tryResult = this.parseDateSpec(input)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedDateTime>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parseDateSpec(input)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedDateTime>, Error>(tryResult.errValue()) }
         val date = structVal.value
         val input1 = structVal.input
         if (input1.isEmpty()) {
@@ -320,19 +306,19 @@ public open class DateTimeParser(
             }) {
                 Triple(null, null, input1)
             } else {
-                val input2 = input1[1 until input1.size]
+                val input2 = ((input1).subList(1, (input1).size))
                 // If there's a separator, then we must parse a time and we are
                 // *allowed* to parse an offset. But without a separator, we don't
                 // support offsets. Just annotations (which are parsed below).
-                val structVal1 = when (val tryResult = this.parseTimeSpec(input2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedDateTime>, Error>(tryResult.errValue()) }
+                val structVal1 = when (val tryResult = this.parseTimeSpec(input2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedDateTime>, Error>(tryResult.errValue()) }
                 val time = structVal1.value
                 val input3 = structVal1.input
-                val structVal2 = when (val tryResult = this.parseOffset(input3)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedDateTime>, Error>(tryResult.errValue()) }
+                val structVal2 = when (val tryResult = this.parseOffset(input3)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedDateTime>, Error>(tryResult.errValue()) }
                 val offset = structVal2.value
                 val input4 = structVal2.input
                 Triple(time, offset, input4)
             }
-        val structVal3 = when (val tryResult = this.parseAnnotations(input5)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedDateTime>, Error>(tryResult.errValue()) }
+        val structVal3 = when (val tryResult = this.parseAnnotations(input5)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedDateTime>, Error>(tryResult.errValue()) }
         val annotations = structVal3.value
         val input6 = structVal3.input
         val value1 = ParsedDateTime(input = Bytes(mkslice(input6)), date = date, time = time1, offset = offset1, annotations = annotations)
@@ -361,16 +347,16 @@ public open class DateTimeParser(
         val mkslice = slicer(input1)
         if (input1.startsWith("T".encodeToByteArray()) || input1.startsWith("t".encodeToByteArray())) {
             input1 = ((input1).subList(1, (input1).size))
-            val structVal = when (val tryResult = this.parseTimeSpec(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
+            val structVal = when (val tryResult = this.parseTimeSpec(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
             val time = structVal.value
             val input2 = structVal.input
-            val structVal1 = when (val tryResult = this.parseOffset(input2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
+            val structVal1 = when (val tryResult = this.parseOffset(input2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
             val offset = structVal1.value
             val input3 = structVal1.input
             if (offset.mapOr(false, { o -> o.isZulu() })) {
-                return Result.Err<Parsed<ParsedTime>, Error>(err("cannot parse civil time from string with a Zulu offset, parse as a `Timestamp` and convert to a civil time instead"))
+                return err(err("cannot parse civil time from string with a Zulu offset, parse as a `Timestamp` and convert to a civil time instead"))
             }
-            val structVal2 = when (val tryResult = this.parseAnnotations(input3)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
+            val structVal2 = when (val tryResult = this.parseAnnotations(input3)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
             val input4 = structVal2.input
             return Result.Ok<Parsed<ParsedTime>, Error>(Parsed(value = time, input = input4))
         }
@@ -384,14 +370,14 @@ public open class DateTimeParser(
         // beginning of the input without assuming that the time must consume
         // the entire input.
         when (val matchVal = this.parseTemporalDatetime(input1)) {
-            is Result.Ok<*, *> -> {
+            is Result.Ok -> {
                 val parsed = matchVal.okValue()
                 val dt = parsed.value
                 val input5 = parsed.input
                 if (dt.offset.mapOr(false, { o -> o.isZulu() })) {
-                    return Result.Err<Parsed<ParsedTime>, Error>(err("cannot parse plain time from full datetime string with a Zulu offset, parse as a `Timestamp` and convert to a plain time instead"))
+                    return err(err("cannot parse plain time from full datetime string with a Zulu offset, parse as a `Timestamp` and convert to a plain time instead"))
                 }
-                val time1 = dt.time ?: return Result.Err<Parsed<ParsedTime>, Error>(err("successfully parsed date from {parsed:?}, but no time component was found", parsed = dt.input))
+                val time1 = dt.time ?: return err(err("successfully parsed date from {parsed:?}, but no time component was found", parsed = dt.input))
                 return Result.Ok<Parsed<ParsedTime>, Error>(Parsed(value = time1, input = input5))
             }
             else -> {}
@@ -399,14 +385,14 @@ public open class DateTimeParser(
         // At this point, we look for something that is a time that doesn't
         // start with a `T`. We need to check that it isn't ambiguous with a
         // possible date.
-        val structVal3 = when (val tryResult = this.parseTimeSpec(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
+        val structVal3 = when (val tryResult = this.parseTimeSpec(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
         val time2 = structVal3.value
         val input6 = structVal3.input
-        val structVal4 = when (val tryResult = this.parseOffset(input6)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
+        val structVal4 = when (val tryResult = this.parseOffset(input6)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
         val offset1 = structVal4.value
         val input7 = structVal4.input
         if (offset1.mapOr(false, { o -> o.isZulu() })) {
-            return Result.Err<Parsed<ParsedTime>, Error>(err("cannot parse plain time from string with a Zulu offset, parse as a `Timestamp` and convert to a plain time instead"))
+            return err(err("cannot parse plain time from string with a Zulu offset, parse as a `Timestamp` and convert to a plain time instead"))
         }
         // The possible ambiguities occur with the time AND the
         // optional offset, so try to parse what we have so far as
@@ -418,28 +404,28 @@ public open class DateTimeParser(
         if (!time2.extended) {
             val possiblyAmbiguous = mkslice(input7)
             if (this.parseMonthDay(possiblyAmbiguous).isOk()) {
-                return Result.Err<Parsed<ParsedTime>, Error>(err("parsed time from {parsed:?} is ambiguous with a month-day date", parsed = Bytes(possiblyAmbiguous)))
+                return err(err("parsed time from {parsed:?} is ambiguous with a month-day date", parsed = Bytes(possiblyAmbiguous)))
             }
             if (this.parseYearMonth(possiblyAmbiguous).isOk()) {
-                return Result.Err<Parsed<ParsedTime>, Error>(err("parsed time from {parsed:?} is ambiguous with a year-month date", parsed = Bytes(possiblyAmbiguous)))
+                return err(err("parsed time from {parsed:?} is ambiguous with a year-month date", parsed = Bytes(possiblyAmbiguous)))
             }
         }
         // OK... carry on.
-        val structVal5 = when (val tryResult = this.parseAnnotations(input7)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
+        val structVal5 = when (val tryResult = this.parseAnnotations(input7)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
         val input8 = structVal5.input
         return Result.Ok<Parsed<ParsedTime>, Error>(Parsed(value = time2, input = input8))
     }
 
     public open fun parseTimeZone(input: List<UByte>): Result<Parsed<ParsedTimeZone>, Error> {
         var input1 = input
-        val first = input1.first() ?: return Result.Err<Parsed<ParsedTimeZone>, Error>(err("an empty string is not a valid time zone"))
+        val first = input1.first() ?: return err(err("an empty string is not a valid time zone"))
         val original = Bytes(input1)
         if (when (first) {
             43u.toUByte(), 45u.toUByte() -> true
             else -> false
         }) {
             val P: Parser = Parser.new().zulu(false).subminute(true).subsecond(false)
-            val structVal = when (val tryResult = P.parse(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTimeZone>, Error>(tryResult.errValue()) }
+            val structVal = when (val tryResult = P.parse(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTimeZone>, Error>(tryResult.errValue()) }
             val offset = structVal.value
             val input2 = structVal.input
             val kind = ParsedTimeZoneKind.Offset(offset)
@@ -450,8 +436,8 @@ public open class DateTimeParser(
         // be an IANA time zone identifier. We do this in a couple
         // different cases below, hence the helper function.
         val mknamed =
-            closure3@{ consumed, remaining ->
-                val tzid = when (val tryResult = String.fromUtf8(consumed)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return@closure3 Result.Err(err("found plausible IANA time zone identifier {input:?}, but it is not valid UTF-8", input1 = Bytes(consumed))) }
+            closure3@{ consumed, remaining: List<UByte> ->
+                val tzid = when (val tryResult = fromUtf8(consumed)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return@closure3 err(err("found plausible IANA time zone identifier {input:?}, but it is not valid UTF-8", input1 = Bytes(consumed))) }
                 val kind1 = ParsedTimeZoneKind.Named(tzid)
                 val value1 = ParsedTimeZone(input = original, kind = kind1)
                 Result.Ok(Parsed(value = value1, input = remaining))
@@ -482,21 +468,7 @@ public open class DateTimeParser(
         if (!sawNumber) {
             return mknamed(consumed, input1)
         }
-        return run {
-            run {
-                val matchVal = PosixTimeZone.parsePrefix(consumed)
-                when (matchVal) { is Result.Ok<*, *> -> {
-                    val okVal = matchVal.okValue()
-                    val posixTz = okVal.first
-                    val input3 = okVal.second
-                    val kind1 = ParsedTimeZoneKind.Posix(posixTz)
-                    val value1 = ParsedTimeZone(input = original, kind = kind1)
-                    Result.Ok<Parsed<ParsedTimeZone>, Error>(Parsed(value = value1, input = input3))
-                }; is Result.Err<*, *> -> {
-                    mknamed(consumed, input1)
-                } }
-            }
-        }
+        return err(err("cannot parsed time zones other than fixed offsets without the `alloc` crate feature enabled"))
     }
 
     // Date :::
@@ -504,35 +476,36 @@ public open class DateTimeParser(
     // DateYear DateMonth DateDay
     public open fun parseDateSpec(input: List<UByte>): Result<Parsed<ParsedDate>, Error> {
         val mkslice = slicer(input)
+        Bytes(input)
         // Parse year component.
         val structVal = when (val tryResult = this.parseYear(input).withContext({
             err("failed to parse year in date {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedDate>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedDate>, Error>(tryResult.errValue()) }
         val year = structVal.value
         val input1 = structVal.input
         val extended = input1.startsWith("-".encodeToByteArray())
         // Parse optional separator.
-        val structVal1 = when (val tryResult = this.parseDateSeparator(input1, extended).context("failed to parse separator after year")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedDate>, Error>(tryResult.errValue()) }
+        val structVal1 = when (val tryResult = this.parseDateSeparator(input1, extended).context("failed to parse separator after year")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedDate>, Error>(tryResult.errValue()) }
         val input2 = structVal1.input
         // Parse month component.
         val structVal2 = when (val tryResult = this.parseMonth(input2).withContext({
             err("failed to parse month in date {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedDate>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedDate>, Error>(tryResult.errValue()) }
         val month = structVal2.value
         val input3 = structVal2.input
         // Parse optional separator.
-        val structVal3 = when (val tryResult = this.parseDateSeparator(input3, extended).context("failed to parse separator after month")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedDate>, Error>(tryResult.errValue()) }
+        val structVal3 = when (val tryResult = this.parseDateSeparator(input3, extended).context("failed to parse separator after month")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedDate>, Error>(tryResult.errValue()) }
         val input4 = structVal3.input
         // Parse day component.
         val structVal4 = when (val tryResult = this.parseDay(input4).withContext({
             err("failed to parse day in date {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedDate>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedDate>, Error>(tryResult.errValue()) }
         val day = structVal4.value
         val input5 = structVal4.input
         val date =
             when (val tryResult = Date.newRanged(year, month, day).withContext({
                 err("date parsed from {original:?} is not valid")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedDate>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedDate>, Error>(tryResult.errValue()) }
         val value = ParsedDate(input = Bytes(mkslice(input5)), date = date)
         return Result.Ok<Parsed<ParsedDate>, Error>(Parsed(value = value, input = input5))
     }
@@ -545,10 +518,11 @@ public open class DateTimeParser(
     // TimeHour TimeMinute TimeSecond TimeFraction[opt]
     public open fun parseTimeSpec(input: List<UByte>): Result<Parsed<ParsedTime>, Error> {
         val mkslice = slicer(input)
+        Bytes(input)
         // Parse hour component.
         val structVal = when (val tryResult = this.parseHour(input).withContext({
             err("failed to parse hour in time {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
         val hour = structVal.value
         val input1 = structVal.input
         val extended = input1.startsWith(":".encodeToByteArray())
@@ -563,7 +537,7 @@ public open class DateTimeParser(
         }
         val structVal2 = when (val tryResult = this.parseMinute(input2).withContext({
             err("failed to parse minute in time {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
         val minute = structVal2.value
         val input3 = structVal2.input
         // Parse optional second component.
@@ -577,13 +551,13 @@ public open class DateTimeParser(
         }
         val structVal4 = when (val tryResult = this.parseSecond(input4).withContext({
             err("failed to parse second in time {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
         val second = structVal4.value
         val input5 = structVal4.input
         // Parse an optional fractional component.
         val structVal5 = when (val tryResult = parseTemporalFraction(input5).withContext({
             err("failed to parse fractional nanoseconds in time {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedTime>, Error>(tryResult.errValue()) }
         val nanosecond = structVal5.value
         val input6 = structVal5.input
         val time2 = Time.newRanged(hour, minute, second, nanosecond.unwrapOr(SubsecNanosecond.N(0)))
@@ -605,20 +579,21 @@ public open class DateTimeParser(
     // function for it so that we can detect ambiguous time strings.
     public open fun parseMonthDay(input: List<UByte>): Result<Parsed<Unit>, Error> {
         val input1 = input
+        Bytes(input1)
         // Parse month component.
         val structVal = when (val tryResult = this.parseMonth(input1).withContext({
             err("failed to parse month in month-day {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
         val month = structVal.value
         var input2 = structVal.input
         // Skip over optional separator.
         if (input2.startsWith("-".encodeToByteArray())) {
-            input2 = input2[1 until input2.size]
+            input2 = ((input2).subList(1, (input2).size))
         }
         // Parse day component.
         val structVal1 = when (val tryResult = this.parseDay(input2).withContext({
             err("failed to parse day in month-day {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
         val day = structVal1.value
         val input3 = structVal1.input
         // Check that the month-day is valid. Since Temporal's month-day
@@ -628,7 +603,7 @@ public open class DateTimeParser(
         val year = Year.N(2024)
         when (val tryResult = Date.newRanged(year, month, day).withContext({
             err("month-day parsed from {original:?} is not valid")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
         // We have a valid year-month. But we don't return it because we just
         // need to check validity.
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = Unit, input = input3))
@@ -641,20 +616,21 @@ public open class DateTimeParser(
     // function for it so that we can detect ambiguous time strings.
     public open fun parseYearMonth(input: List<UByte>): Result<Parsed<Unit>, Error> {
         val input1 = input
+        Bytes(input1)
         // Parse year component.
         val structVal = when (val tryResult = this.parseYear(input1).withContext({
             err("failed to parse year in date {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
         val year = structVal.value
         var input2 = structVal.input
         // Skip over optional separator.
         if (input2.startsWith("-".encodeToByteArray())) {
-            input2 = input2[1 until input2.size]
+            input2 = ((input2).subList(1, (input2).size))
         }
         // Parse month component.
         val structVal1 = when (val tryResult = this.parseMonth(input2).withContext({
             err("failed to parse month in month-day {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
         val month = structVal1.value
         val input3 = structVal1.input
         // Check that the year-month is valid. We just use a day of 1, since
@@ -662,7 +638,7 @@ public open class DateTimeParser(
         val day = Day.N(1)
         when (val tryResult = Date.newRanged(year, month, day).withContext({
             err("year-month parsed from {original:?} is not valid")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
         // We have a valid year-month. But we don't return it because we just
         // need to check validity.
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = Unit, input = input3))
@@ -684,29 +660,23 @@ public open class DateTimeParser(
         val input1 = structVal.input
         return if (sign != null) {
             val sign1 = sign
-            val (year, input2) =
-                when (val tryResult = split(input1, 6).okOrElse({
-                    err("expected six digit year (because of a leading sign), but found end of input")
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
+            val (year, input2) = when (val tryResult = (split(input1, 6)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected six digit year (because of a leading sign), but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
             val year1 =
                 when (val tryResult = i64(year).withContext({
                     err("failed to parse {year:?} as year (a six digit integer)", year = Bytes(year))
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
-            val year2 = when (val tryResult = Year.tryNew("year", year1).context("year is not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
+            val year2 = when (val tryResult = Year.tryNew("year", year1).context("year is not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
             if (year2 == 0 && sign1 < 0) {
-                return Result.Err<Parsed<Year>, Error>(err("year zero must be written without a sign or a positive sign, but not a negative sign"))
+                return err(err("year zero must be written without a sign or a positive sign, but not a negative sign"))
             }
             Result.Ok<Parsed<Year>, Error>(Parsed(value = year2 * sign1, input = input2))
         } else {
-            val (year3, input3) =
-                when (val tryResult = split(input1, 4).okOrElse({
-                    err("expected four digit year (or leading sign for six digit year), but found end of input")
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
+            val (year3, input3) = when (val tryResult = (split(input1, 4)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected four digit year (or leading sign for six digit year), but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
             val year4 =
                 when (val tryResult = i64(year3).withContext({
                     err("failed to parse {year:?} as year (a four digit integer)", year3 = Bytes(year3))
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
-            val year5 = when (val tryResult = Year.tryNew("year", year4).context("year is not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
+            val year5 = when (val tryResult = Year.tryNew("year", year4).context("year is not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
             Result.Ok<Parsed<Year>, Error>(Parsed(value = year5, input = input3))
         }
     }
@@ -717,15 +687,12 @@ public open class DateTimeParser(
     // 11
     // 12
     public open fun parseMonth(input: List<UByte>): Result<Parsed<Month>, Error> {
-        val (month, input1) =
-            when (val tryResult = split(input, 2).okOrElse({
-                err("expected two digit month, but found end of input")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Month>, Error>(tryResult.errValue()) }
+        val (month, input1) = when (val tryResult = (split(input, 2)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected two digit month, but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Month>, Error>(tryResult.errValue()) }
         val month1 =
             when (val tryResult = i64(month).withContext({
                 err("failed to parse {month:?} as month (a two digit integer)", month = Bytes(month))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Month>, Error>(tryResult.errValue()) }
-        val month2 = when (val tryResult = Month.tryNew("month", month1).context("month is not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Month>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Month>, Error>(tryResult.errValue()) }
+        val month2 = when (val tryResult = Month.tryNew("month", month1).context("month is not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Month>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<Month>, Error>(Parsed(value = month2, input = input1))
     }
 
@@ -736,15 +703,12 @@ public open class DateTimeParser(
     // 30
     // 31
     public open fun parseDay(input: List<UByte>): Result<Parsed<Day>, Error> {
-        val (day, input1) =
-            when (val tryResult = split(input, 2).okOrElse({
-                err("expected two digit day, but found end of input")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Day>, Error>(tryResult.errValue()) }
+        val (day, input1) = when (val tryResult = (split(input, 2)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected two digit day, but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Day>, Error>(tryResult.errValue()) }
         val day1 =
             when (val tryResult = i64(day).withContext({
                 err("failed to parse {day:?} as day (a two digit integer)", day = Bytes(day))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Day>, Error>(tryResult.errValue()) }
-        val day2 = when (val tryResult = Day.tryNew("day", day1).context("day is not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Day>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Day>, Error>(tryResult.errValue()) }
+        val day2 = when (val tryResult = Day.tryNew("day", day1).context("day is not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Day>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<Day>, Error>(Parsed(value = day2, input = input1))
     }
 
@@ -759,15 +723,12 @@ public open class DateTimeParser(
     // 22
     // 23
     public open fun parseHour(input: List<UByte>): Result<Parsed<Hour>, Error> {
-        val (hour, input1) =
-            when (val tryResult = split(input, 2).okOrElse({
-                err("expected two digit hour, but found end of input")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Hour>, Error>(tryResult.errValue()) }
+        val (hour, input1) = when (val tryResult = (split(input, 2)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected two digit hour, but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Hour>, Error>(tryResult.errValue()) }
         val hour1 =
             when (val tryResult = i64(hour).withContext({
                 err("failed to parse {hour:?} as hour (a two digit integer)", hour = Bytes(hour))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Hour>, Error>(tryResult.errValue()) }
-        val hour2 = when (val tryResult = Hour.tryNew("hour", hour1).context("hour is not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Hour>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Hour>, Error>(tryResult.errValue()) }
+        val hour2 = when (val tryResult = Hour.tryNew("hour", hour1).context("hour is not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Hour>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<Hour>, Error>(Parsed(value = hour2, input = input1))
     }
 
@@ -782,15 +743,12 @@ public open class DateTimeParser(
     // 4 DecimalDigit
     // 5 DecimalDigit
     public open fun parseMinute(input: List<UByte>): Result<Parsed<Minute>, Error> {
-        val (minute, input1) =
-            when (val tryResult = split(input, 2).okOrElse({
-                err("expected two digit minute, but found end of input")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Minute>, Error>(tryResult.errValue()) }
+        val (minute, input1) = when (val tryResult = (split(input, 2)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected two digit minute, but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Minute>, Error>(tryResult.errValue()) }
         val minute1 =
             when (val tryResult = i64(minute).withContext({
                 err("failed to parse {minute:?} as minute (a two digit integer)", minute = Bytes(minute))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Minute>, Error>(tryResult.errValue()) }
-        val minute2 = when (val tryResult = Minute.tryNew("minute", minute1).context("minute is not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Minute>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Minute>, Error>(tryResult.errValue()) }
+        val minute2 = when (val tryResult = Minute.tryNew("minute", minute1).context("minute is not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Minute>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<Minute>, Error>(Parsed(value = minute2, input = input1))
     }
 
@@ -806,20 +764,17 @@ public open class DateTimeParser(
     // 4 DecimalDigit
     // 5 DecimalDigit
     public open fun parseSecond(input: List<UByte>): Result<Parsed<Second>, Error> {
-        val (second, input1) =
-            when (val tryResult = split(input, 2).okOrElse({
-                err("expected two digit second, but found end of input")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Second>, Error>(tryResult.errValue()) }
+        val (second, input1) = when (val tryResult = (split(input, 2)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected two digit second, but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Second>, Error>(tryResult.errValue()) }
         var second1 =
             when (val tryResult = i64(second).withContext({
                 err("failed to parse {second:?} as second (a two digit integer)", second = Bytes(second))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Second>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Second>, Error>(tryResult.errValue()) }
         // NOTE: I believe Temporal allows one to make this configurable. That
         // is, to reject it. But for now, we just always clamp a leap second.
         if (second1 == 60) {
             second1 = 59
         }
-        val second2 = when (val tryResult = Second.tryNew("second", second1).context("second is not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Second>, Error>(tryResult.errValue()) }
+        val second2 = when (val tryResult = Second.tryNew("second", second1).context("second is not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Second>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<Second>, Error>(Parsed(value = second2, input = input1))
     }
 
@@ -850,15 +805,15 @@ public open class DateTimeParser(
             // If we see a '-' when not in extended mode, then we can report
             // a better error message than, e.g., "-3 isn't a valid day."
             if (input1.startsWith("-".encodeToByteArray())) {
-                return Result.Err<Parsed<Unit>, Error>(err("expected no separator after month since none was found after the year, but found a '-' separator"))
+                return err(err("expected no separator after month since none was found after the year, but found a '-' separator"))
             }
             return Result.Ok<Parsed<Unit>, Error>(Parsed(value = Unit, input = input1))
         }
         if (input1.isEmpty()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected '-' separator, but found end of input"))
+            return err(err("expected '-' separator, but found end of input"))
         }
         if (input1[0] != 45u.toUByte()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected '-' separator, but found {found:?} instead", found = io.github.kotlinmania.jiff.util.escape.Byte(input1[0])))
+            return err(err("expected '-' separator, but found {found:?} instead", found = io.github.kotlinmania.jiff.shared.util.escape.Byte(input1[0])))
         }
         input1 = ((input1).subList(1, (input1).size))
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = Unit, input = input1))
@@ -941,28 +896,29 @@ public open class SpanParser(
 
     public open fun parseSpan(input: List<UByte>): Result<Parsed<Span>, Error> {
         val input1 = input
+        Bytes(input1)
         val structVal = this.parseSign(input1)
         val sign = structVal.value
         val input2 = structVal.input
-        val structVal1 = when (val tryResult = this.parseDurationDesignator(input2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Span>, Error>(tryResult.errValue()) }
+        val structVal1 = when (val tryResult = this.parseDurationDesignator(input2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Span>, Error>(tryResult.errValue()) }
         val input3 = structVal1.input
-        val structVal2 = when (val tryResult = this.parseDateUnits(input3, Span.new())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Span>, Error>(tryResult.errValue()) }
-        val span = structVal2.value.first
+        val structVal2 = when (val tryResult = this.parseDateUnits(input3, Span.new())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Span>, Error>(tryResult.errValue()) }
+        var span = structVal2.value.first
         val parsedAnyDate = structVal2.value.second
         val input4 = structVal2.input
         val structVal3 = this.parseTimeDesignator(input4)
         val hasTime = structVal3.value
         var input5 = structVal3.input
         if (hasTime) {
-            val parsed = when (val tryResult = this.parseTimeUnits(input5, span)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Span>, Error>(tryResult.errValue()) }
+            val parsed = when (val tryResult = this.parseTimeUnits(input5, span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Span>, Error>(tryResult.errValue()) }
             input5 = parsed.input
             val (timeSpan, parsedAnyTime) = parsed.value
             if (!parsedAnyTime) {
-                return Result.Err<Parsed<Span>, Error>(err("found a time designator (T or t) in an ISO 8601 duration string in {original:?}, but did not find any time units"))
+                return err(err("found a time designator (T or t) in an ISO 8601 duration string in {original:?}, but did not find any time units"))
             }
             span = timeSpan
         } else if (!parsedAnyDate) {
-            return Result.Err<Parsed<Span>, Error>(err("found the start of a ISO 8601 duration string in {original:?}, but did not find any units"))
+            return err(err("found the start of a ISO 8601 duration string in {original:?}, but did not find any units"))
         }
         if (sign < 0) {
             span = span.negate()
@@ -974,15 +930,15 @@ public open class SpanParser(
         val structVal = this.parseSign(input)
         val sign = structVal.value
         val input1 = structVal.input
-        val structVal1 = when (val tryResult = this.parseDurationDesignator(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
+        val structVal1 = when (val tryResult = this.parseDurationDesignator(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
         val input2 = structVal1.input
         val structVal2 = this.parseTimeDesignator(input2)
         val hasTime = structVal2.value
         val input3 = structVal2.input
         if (!hasTime) {
-            return Result.Err<Parsed<SignedDuration>, Error>(err("parsing ISO 8601 duration into SignedDuration requires that the duration contain a time component and no components of days or greater"))
+            return err(err("parsing ISO 8601 duration into SignedDuration requires that the duration contain a time component and no components of days or greater"))
         }
-        val structVal3 = when (val tryResult = this.parseTimeUnitsDuration(input3, sign == -1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
+        val structVal3 = when (val tryResult = this.parseTimeUnitsDuration(input3, sign == -1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
         val dur = structVal3.value
         val input4 = structVal3.input
         return Result.Ok<Parsed<SignedDuration>, Error>(Parsed(value = dur, input = input4))
@@ -1002,22 +958,22 @@ public open class SpanParser(
         var parsedAny = false
         var prevUnit: Unit? = null
         while (true) {
-            val parsed = when (val tryResult = this.parseUnitValue(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
+            val parsed = when (val tryResult = this.parseUnitValue(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
             input1 = parsed.input
             val value = parsed.value ?: break
-            val parsed1 = when (val tryResult = this.parseUnitDateDesignator(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
+            val parsed1 = when (val tryResult = this.parseUnitDateDesignator(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
             input1 = parsed1.input
             val unit = parsed1.value
             if (prevUnit != null) {
                 val prevUnit1 = prevUnit
                 if (prevUnit1 <= unit) {
-                    return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(err("found value {value:?} with unit {unit} after unit {prev_unit}, but units must be written from largest to smallest (and they can't be repeated)", unit = unit.singular(), prevUnit1 = prevUnit1.singular()))
+                    return err(err("found value {value:?} with unit {unit} after unit {prev_unit}, but units must be written from largest to smallest (and they can't be repeated)", unit = unit.singular(), prevUnit1 = prevUnit1.singular()))
                 }
             }
             prevUnit = unit
             span1 = when (val tryResult = span1.tryUnitsRanged(unit, value).withContext({
                 err("failed to set value {value:?} as {unit} unit on span", unit = Unit.from(unit).singular())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
             parsedAny = true
         }
         return Result.Ok<Parsed<Pair<Span, Boolean>>, Error>(Parsed(value = Pair(span1, parsedAny), input = input1))
@@ -1037,26 +993,26 @@ public open class SpanParser(
         var parsedAny = false
         var prevUnit: Unit? = null
         while (true) {
-            val parsed = when (val tryResult = this.parseUnitValue(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
+            val parsed = when (val tryResult = this.parseUnitValue(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
             input1 = parsed.input
             val value = parsed.value ?: break
-            val parsed1 = when (val tryResult = parseTemporalFraction(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
+            val parsed1 = when (val tryResult = parseTemporalFraction(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
             input1 = parsed1.input
             val fraction = parsed1.value
-            val parsed2 = when (val tryResult = this.parseUnitTimeDesignator(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
+            val parsed2 = when (val tryResult = this.parseUnitTimeDesignator(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
             input1 = parsed2.input
             val unit = parsed2.value
             if (prevUnit != null) {
                 val prevUnit1 = prevUnit
                 if (prevUnit1 <= unit) {
-                    return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(err("found value {value:?} with unit {unit} after unit {prev_unit}, but units must be written from largest to smallest (and they can't be repeated)", unit = unit.singular(), prevUnit1 = prevUnit1.singular()))
+                    return err(err("found value {value:?} with unit {unit} after unit {prev_unit}, but units must be written from largest to smallest (and they can't be repeated)", unit = unit.singular(), prevUnit1 = prevUnit1.singular()))
                 }
             }
             prevUnit = unit
             parsedAny = true
             if (fraction != null) {
                 val fraction1 = fraction
-                span1 = when (val tryResult = fractionalTimeToSpan(unit, value, fraction1, span1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
+                span1 = when (val tryResult = fractionalTimeToSpan(unit, value, fraction1, span1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
                 // Once we see a fraction, we are done. We don't permit parsing
                 // any more units. That is, a fraction can only occur on the
                 // lowest unit of time.
@@ -1075,11 +1031,11 @@ public open class SpanParser(
                 // cannot retain their full fidelity when roundtripping through
                 // ISO 8601. However, it is guaranteed that their total elapsed
                 // time represented will never change.
-                span1 = when (result) { is Result.Ok<*, *> -> {
+                span1 = when (result) { is Result.Ok -> {
                     val span2 = result.okValue()
                     span2
-                }; is Result.Err<*, *> -> {
-                    when (val tryResult = fractionalTimeToSpan(unit, value, SubsecNanosecond.N(0), span1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
+                }; is Result.Err -> {
+                    when (val tryResult = fractionalTimeToSpan(unit, value, SubsecNanosecond.N(0), span1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Pair<Span, Boolean>>, Error>(tryResult.errValue()) }
                 } }
             }
         }
@@ -1098,19 +1054,19 @@ public open class SpanParser(
         var prevUnit: Unit? = null
         var dur = SignedDuration.ZERO
         while (true) {
-            val parsed = when (val tryResult = this.parseUnitValue(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
+            val parsed = when (val tryResult = this.parseUnitValue(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
             input1 = parsed.input
             val value = parsed.value ?: break
-            val parsed1 = when (val tryResult = parseTemporalFraction(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
+            val parsed1 = when (val tryResult = parseTemporalFraction(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
             input1 = parsed1.input
             val fraction = parsed1.value
-            val parsed2 = when (val tryResult = this.parseUnitTimeDesignator(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
+            val parsed2 = when (val tryResult = this.parseUnitTimeDesignator(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
             input1 = parsed2.input
             val unit = parsed2.value
             if (prevUnit != null) {
                 val prevUnit1 = prevUnit
                 if (prevUnit1 <= unit) {
-                    return Result.Err<Parsed<SignedDuration>, Error>(err("found value {value:?} with unit {unit} after unit {prev_unit}, but units must be written from largest to smallest (and they can't be repeated)", unit = unit.singular(), prevUnit1 = prevUnit1.singular()))
+                    return err(err("found value {value:?} with unit {unit} after unit {prev_unit}, but units must be written from largest to smallest (and they can't be repeated)", unit = unit.singular(), prevUnit1 = prevUnit1.singular()))
                 }
             }
             prevUnit = unit
@@ -1121,11 +1077,11 @@ public open class SpanParser(
                     Unit.Second -> value.get()
                     Unit.Minute -> {
                         val mins = value.get()
-                        when (val tryResult = (mins.checkedMul(60)?.let { Result.Ok<Parsed<SignedDuration>, Error>(it) } ?: Result.Err<Parsed<SignedDuration>, Error>(err("minute units {mins} overflowed i64 when converted to seconds")))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
+                        when (val tryResult = (mins.checkedMul(60L)?.let { Result.Ok<Long, Error>(it) } ?: Result.Err<Long, Error>(err("minute units {mins} overflowed i64 when converted to seconds")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
                     }
                     Unit.Hour -> {
                         val hours = value.get()
-                        when (val tryResult = (hours.checkedMul(3600)?.let { Result.Ok<Parsed<SignedDuration>, Error>(it) } ?: Result.Err<Parsed<SignedDuration>, Error>(err("hour units {hours} overflowed i64 when converted to seconds")))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
+                        when (val tryResult = (hours.checkedMul(3600L)?.let { Result.Ok<Long, Error>(it) } ?: Result.Err<Long, Error>(err("hour units {hours} overflowed i64 when converted to seconds")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
                     }
                     // Guaranteed not to be here since `parseUnitTimeDesignator`
                     // always returns hours, minutes or seconds.
@@ -1142,10 +1098,10 @@ public open class SpanParser(
                 }
             dur = when (val tryResult = result.okOrElse({
                 err("adding value {value} from unit {unit} overflowed signed duration {dur:?}", unit = unit.singular())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
             if (fraction != null) {
                 val fraction1 = fraction
-                val fractionDur = when (val tryResult = fractionalTimeToDuration(unit, fraction1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
+                val fractionDur = when (val tryResult = fractionalTimeToDuration(unit, fraction1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
                 val result1 =
                     if (negative) {
                         dur.checkedSub(fractionDur)
@@ -1154,7 +1110,7 @@ public open class SpanParser(
                     }
                 dur = when (val tryResult = result1.okOrElse({
                     err("adding fractional duration {fraction_dur:?} from unit {unit} to {dur:?} overflowed signed duration limits", unit = unit.singular())
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<SignedDuration>, Error>(tryResult.errValue()) }
                 // Once we see a fraction, we are done. We don't permit parsing
                 // any more units. That is, a fraction can only occur on the
                 // lowest unit of time.
@@ -1162,7 +1118,7 @@ public open class SpanParser(
             }
         }
         if (!parsedAny) {
-            return Result.Err<Parsed<SignedDuration>, Error>(err("expected at least one unit of time (hours, minutes or seconds) in ISO 8601 duration when parsing into a `SignedDuration`"))
+            return err(err("expected at least one unit of time (hours, minutes or seconds) in ISO 8601 duration when parsing into a `SignedDuration`"))
         }
         return Result.Ok<Parsed<SignedDuration>, Error>(Parsed(value = dur, input = input1))
     }
@@ -1182,15 +1138,15 @@ public open class SpanParser(
         val value =
             when (val tryResult = i64(digits).withContext({
                 err("failed to parse {digits:?} as 64-bit signed integer", digits = Bytes(digits))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<NoUnits?>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<NoUnits?>, Error>(tryResult.errValue()) }
         // OK because t.NoUnits permits all possible i64 values.
-        val value1 = NoUnits.new(value).unwrap()
+        val value1 = NoUnits.new(value)!!
         return Result.Ok<Parsed<NoUnits?>, Error>(Parsed(value = value1, input = input1))
     }
 
     public open fun parseUnitDateDesignator(input: List<UByte>): Result<Parsed<Unit>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected to find date unit designator suffix (Y, M, W or D), but found end of input"))
+            return err(err("expected to find date unit designator suffix (Y, M, W or D), but found end of input"))
         }
         val unit =
             when (val matchVal = input[0]) {
@@ -1200,7 +1156,7 @@ public open class SpanParser(
                 68u.toUByte(), 100u.toUByte() -> Unit.Day
                 else -> {
                     val unknown = matchVal
-                    return Result.Err<Parsed<Unit>, Error>(err("expected to find date unit designator suffix (Y, M, W or D), but found {found:?} instead", found = io.github.kotlinmania.jiff.util.escape.Byte(unknown)))
+                    return err(err("expected to find date unit designator suffix (Y, M, W or D), but found {found:?} instead", found = io.github.kotlinmania.jiff.shared.util.escape.Byte(unknown)))
                 }
             }
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = unit, input = ((input).subList(1, (input).size))))
@@ -1208,7 +1164,7 @@ public open class SpanParser(
 
     public open fun parseUnitTimeDesignator(input: List<UByte>): Result<Parsed<Unit>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected to find time unit designator suffix (H, M or S), but found end of input"))
+            return err(err("expected to find time unit designator suffix (H, M or S), but found end of input"))
         }
         val unit =
             when (val matchVal = input[0]) {
@@ -1217,7 +1173,7 @@ public open class SpanParser(
                 83u.toUByte(), 115u.toUByte() -> Unit.Second
                 else -> {
                     val unknown = matchVal
-                    return Result.Err<Parsed<Unit>, Error>(err("expected to find time unit designator suffix (H, M or S), but found {found:?} instead", found = io.github.kotlinmania.jiff.util.escape.Byte(unknown)))
+                    return err(err("expected to find time unit designator suffix (H, M or S), but found {found:?} instead", found = io.github.kotlinmania.jiff.shared.util.escape.Byte(unknown)))
                 }
             }
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = unit, input = ((input).subList(1, (input).size))))
@@ -1227,13 +1183,13 @@ public open class SpanParser(
     // P p
     public open fun parseDurationDesignator(input: List<UByte>): Result<Parsed<Unit>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected to find duration beginning with 'P' or 'p', but found end of input"))
+            return err(err("expected to find duration beginning with 'P' or 'p', but found end of input"))
         }
         if (!when (input[0]) {
             80u.toUByte(), 112u.toUByte() -> true
             else -> false
         }) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected 'P' or 'p' prefix to begin duration, but found {found:?} instead", found = io.github.kotlinmania.jiff.util.escape.Byte(input[0])))
+            return err(err("expected 'P' or 'p' prefix to begin duration, but found {found:?} instead", found = io.github.kotlinmania.jiff.shared.util.escape.Byte(input[0])))
         }
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = Unit, input = ((input).subList(1, (input).size))))
     }

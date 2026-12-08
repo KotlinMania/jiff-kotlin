@@ -1,12 +1,17 @@
 // port-lint: tests signed_duration.rs
 package io.github.kotlinmania.jiff.signedduration
 
-import io.github.kotlinmania.jiff.civil.time.Time
+import io.github.kotlinmania.humantime.formatDuration
+import io.github.kotlinmania.humantime.parseDuration
+import io.github.kotlinmania.insta.runtime.assertSnapshot
 import io.github.kotlinmania.jiff.fmt.friendly.printer.Designator
 import io.github.kotlinmania.jiff.fmt.friendly.printer.SpanPrinter
+import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+import io.github.kotlinmania.rustlang.core.io.cursor.Cursor
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
-import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.time.Duration
+import io.github.kotlinmania.serdeyaml.fromReader
+import io.github.kotlinmania.serdeyaml.fromSlice
 
 public class SignedDurationInlineTests {
     @kotlin.test.Test
@@ -92,14 +97,14 @@ public class SignedDurationInlineTests {
                 val sum = d1.checkedAdd(d2)!!
                 Pair(sum.asSecs(), sum.subsecNanos())
             }
-        check(add(Pair(1, 1), Pair(1, 1)) == Pair(2, 2))
-        check(add(Pair(1, 1), Pair(-1, -1)) == Pair(0, 0))
-        check(add(Pair(-1, -1), Pair(1, 1)) == Pair(0, 0))
-        check(add(Pair(-1, -1), Pair(-1, -1)) == Pair(-2, -2))
-        check(add(Pair(1, 500000000), Pair(1, 500000000)) == Pair(3, 0))
-        check(add(Pair(-1, -500000000), Pair(-1, -500000000)) == Pair(-3, 0))
-        check(add(Pair(5, 200000000), Pair(-1, -500000000)) == Pair(3, 700000000))
-        check(add(Pair(-5, -200000000), Pair(1, 500000000)) == Pair(-3, -700000000))
+        check(add(Pair(1L, 1), Pair(1L, 1)) == Pair(2, 2))
+        check(add(Pair(1L, 1), Pair(-1L, -1)) == Pair(0, 0))
+        check(add(Pair(-1L, -1), Pair(1L, 1)) == Pair(0, 0))
+        check(add(Pair(-1L, -1), Pair(-1L, -1)) == Pair(-2, -2))
+        check(add(Pair(1L, 500000000), Pair(1L, 500000000)) == Pair(3, 0))
+        check(add(Pair(-1L, -500000000), Pair(-1L, -500000000)) == Pair(-3, 0))
+        check(add(Pair(5L, 200000000), Pair(-1L, -500000000)) == Pair(3, 700000000))
+        check(add(Pair(-5L, -200000000), Pair(1L, 500000000)) == Pair(-3, -700000000))
     }
 
     @kotlin.test.Test
@@ -110,10 +115,10 @@ public class SignedDurationInlineTests {
                 val d2 = SignedDuration.new(secs2, nanos2)
                 d1.checkedAdd(d2)?.let({ d -> Pair(d.asSecs(), d.subsecNanos()) })
             }
-        check(null == add(Pair(Long.MAX_VALUE, 0), Pair(1, 0)))
-        check(null == add(Pair(Long.MIN_VALUE, 0), Pair(-1, 0)))
-        check(null == add(Pair(Long.MAX_VALUE, 1), Pair(0, 999999999)))
-        check(null == add(Pair(Long.MIN_VALUE, -1), Pair(0, -999999999)))
+        check(null == add(Pair(Long.MAX_VALUE, 0), Pair(1L, 0)))
+        check(null == add(Pair(Long.MIN_VALUE, 0), Pair(-1L, 0)))
+        check(null == add(Pair(Long.MAX_VALUE, 1), Pair(0L, 999999999)))
+        check(null == add(Pair(Long.MIN_VALUE, -1), Pair(0L, -999999999)))
     }
 
     /**
@@ -128,7 +133,7 @@ public class SignedDurationInlineTests {
     @kotlin.test.Test
     public fun signedDurationDeserializeYaml() {
         val expected = SignedDuration.fromSecs(123456789L)
-        val deserialized: SignedDuration = fromStr("PT34293h33m9s").unwrap()
+        val deserialized: SignedDuration = io.github.kotlinmania.serdeyaml.fromStr("PT34293h33m9s").unwrap()
         check(deserialized == expected)
         val deserialized1: SignedDuration = fromSlice("PT34293h33m9s".encodeToByteArray().map { it.toUByte() }).unwrap()
         check(deserialized1 == expected)
@@ -158,7 +163,7 @@ public class SignedDurationInlineTests {
     public fun serdeDeserialize() {
         val p =
             { s: String ->
-                fromStr("\"$s\"")
+                io.github.kotlinmania.serdejson.de.fromStr((RustAllocString.from("\"$s\"")).asStr())
             }
         assertSnapshot(p("1 hour").unwrap(), "PT1H")
         assertSnapshot(p("+1 hour").unwrap(), "PT1H")
@@ -176,7 +181,7 @@ public class SignedDurationInlineTests {
      */
     @kotlin.test.Test
     public fun humantimeCompatibilityParse() {
-        val dur = Time.Duration.new(26784, 123456789)
+        val dur = Duration.new(26784L, 123456789)
         val formatted = formatDuration(dur).toString()
         check(formatted == "7h 26m 24s 123ms 456us 789ns")
         val expected = SignedDuration.tryFrom(dur).unwrap()
@@ -200,7 +205,7 @@ public class SignedDurationInlineTests {
         val formatted = PRINTER.durationToString(sdur)
         check(formatted == "7h 26m 24s 123ms 456us 789ns")
         val dur = parseDuration(formatted).unwrap()
-        val expected = Time.Duration.tryFrom(sdur).unwrap()
+        val expected = Duration.tryFrom(sdur).unwrap()
         check(dur == expected)
     }
 

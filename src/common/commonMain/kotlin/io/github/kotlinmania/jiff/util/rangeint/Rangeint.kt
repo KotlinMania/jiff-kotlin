@@ -2,14 +2,22 @@
 package io.github.kotlinmania.jiff.util.rangeint
 
 import io.github.kotlinmania.jiff.error.Error
+import io.github.kotlinmania.jiff.shared.util.error.err
+import io.github.kotlinmania.jiff.util.libm.signum
 import io.github.kotlinmania.jiff.util.t.Constant
 import io.github.kotlinmania.rustlang.core.I128
 import io.github.kotlinmania.rustlang.core.cmp.Ordering
-import io.github.kotlinmania.rustlang.core.cmp.clamp
+import io.github.kotlinmania.rustlang.core.cmp.Ordering.Equal
+import io.github.kotlinmania.rustlang.core.cmp.Ordering.Greater
+import io.github.kotlinmania.rustlang.core.cmp.Ordering.Less
+import io.github.kotlinmania.rustlang.core.cmp.cmp
 import io.github.kotlinmania.rustlang.core.cmp.max
 import io.github.kotlinmania.rustlang.core.cmp.min
 import io.github.kotlinmania.rustlang.core.convert.num.from
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
+import io.github.kotlinmania.rustlang.core.fmt.fmt
+import io.github.kotlinmania.rustlang.core.mem.kmCompareValues
+import io.github.kotlinmania.rustlang.core.mem.kmPartialCompareValues
 import io.github.kotlinmania.rustlang.core.num.checkedAbs
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.num.checkedDiv
@@ -37,8 +45,7 @@ import io.github.kotlinmania.rustlang.core.ops.arith.RemAssign
 import io.github.kotlinmania.rustlang.core.ops.arith.Sub
 import io.github.kotlinmania.rustlang.core.ops.arith.SubAssign
 import io.github.kotlinmania.rustlang.core.result.Result
-
-// Omitted quickcheck/rand property test items pending quickcheck-kotlin / rand-kotlin port (Hermes Kanban card 19971811).
+import io.github.kotlinmania.rustlang.core.slice.getUnchecked
 
 public open class Ri8(
     /**
@@ -65,7 +72,7 @@ public open class Ri8(
      * access the raw value directly. (For example, the conversions
      * between Unix epoch day and Gregorian date.)
      */
-    public var min: Byte,
+    internal var min: Byte,
     /**
      * The maximum possible value computed so far.
      *
@@ -80,15 +87,15 @@ public open class Ri8(
      * access the raw value directly. (For example, the conversions
      * between Unix epoch day and Gregorian date.)
      */
-    public var max: Byte,
+    internal var max: Byte,
 ) : RFrom<Constant, Ri8>, Neg<Ri8>, Add<Constant, Ri8>, AddAssign<Constant>, Sub<Constant, Ri8>, SubAssign<Constant>, Mul<Constant, Ri8>, MulAssign<Constant>, Div<Constant, Ri8>, DivAssign<Constant>, Rem<Constant, Ri8>, RemAssign<Constant> {
     public open fun clone(): Ri8 = Ri8(value, min, max)
 
     public open fun get(): Byte =
         run {
-            check(Ri8.contains(this.value, min, max)) { "ri8 val ${this.value} is not in range $MIN..=$MAX" }
-            check(Ri8.contains(this.min, min, max)) { "ri8 min ${this.min} is not in range $MIN..=$MAX" }
-            check(Ri8.contains(this.max, min, max)) { "ri8 max ${this.max} is not in range $MIN..=$MAX" }
+            check(Ri8.contains(this.value, min, max)) { "ri8 val ${this.value} is not in range $min..=$max" }
+            check(Ri8.contains(this.min, min, max)) { "ri8 min ${this.min} is not in range $min..=$max" }
+            check(Ri8.contains(this.max, min, max)) { "ri8 max ${this.max} is not in range $min..=$max" }
             this.value
         }
 
@@ -122,36 +129,36 @@ public open class Ri8(
     public open fun abs(): Ri8 =
         run {
             val value = (this.value.checkedAbs() ?: error("absolute value of ri8 value overflowed"))
-            val min = (this.min.checkedAbs() ?: error("absolute value of ri8 minimum overflowed"))
-            val max = (this.max.checkedAbs() ?: error("absolute value of ri8 maximum overflowed"))
-            Ri8(value = value, min = min, max = max)
+            val min1 = (this.min.checkedAbs() ?: error("absolute value of ri8 minimum overflowed"))
+            val max1 = (this.max.checkedAbs() ?: error("absolute value of ri8 maximum overflowed"))
+            Ri8(value = value, min = min1, max = max1)
         }
 
     public open fun signum(): Ri8 =
         run {
             val value = this.value.signum()
-            val min = this.min.signum()
-            val max = this.max.signum()
-            Ri8(value = value, min = min, max = max)
+            val min1 = this.min.signum()
+            val max1 = this.max.signum()
+            Ri8(value = value, min = min1, max = max1)
         }
 
     public open fun min(other: RInto<Ri8>): Ri8 {
         val other1 = other.rinto()
         return run {
-            val value = this.value.min(other1.value)
-            val min = this.value.min(other1.min)
-            val max = this.max.min(other1.max)
-            Ri8(value = value, min = min, max = max)
+            val value = this.value.min(other1.value.toByte())
+            val min1 = this.value.min(other1.min.toByte())
+            val max1 = this.max.min(other1.max.toByte())
+            Ri8(value = value, min = min1, max = max1)
         }
     }
 
     public open fun max(other: RInto<Ri8>): Ri8 {
         val other1 = other.rinto()
         return run {
-            val value = this.value.max(other1.value)
-            val min = this.value.max(other1.min)
-            val max = this.max.max(other1.max)
-            Ri8(value = value, min = min, max = max)
+            val value = this.value.max(other1.value.toByte())
+            val min1 = this.value.max(other1.min.toByte())
+            val max1 = this.max.max(other1.max.toByte())
+            Ri8(value = value, min = min1, max = max1)
         }
     }
 
@@ -161,9 +168,9 @@ public open class Ri8(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedDiv(rhs1.value.toByte()) ?: error("dividing(ceil) ri8 values overflowed"))
-            val min = (this.min.checkedDiv(rhs1.min.toByte()) ?: error("dividing(ceil) ri8 minimums overflowed"))
-            val max = (this.max.checkedDiv(rhs1.max.toByte()) ?: error("dividing(ceil) ri8 maximums overflowed"))
-            Ri8(value = value, min = min, max = max)
+            val min1 = (this.min.checkedDiv(rhs1.min.toByte()) ?: error("dividing(ceil) ri8 minimums overflowed"))
+            val max1 = (this.max.checkedDiv(rhs1.max.toByte()) ?: error("dividing(ceil) ri8 maximums overflowed"))
+            Ri8(value = value, min = min1, max = max1)
         }
     }
 
@@ -171,9 +178,9 @@ public open class Ri8(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedDivEuclid(rhs1.value.toByte()) ?: error("dividing(ceil) ri8 values overflowed"))
-            val min = (this.min.checkedDivEuclid(rhs1.min.toByte()) ?: error("dividing(ceil) ri8 minimums overflowed"))
-            val max = (this.max.checkedDivEuclid(rhs1.max.toByte()) ?: error("dividing(ceil) ri8 maximums overflowed"))
-            Ri8(value = value, min = min, max = max)
+            val min1 = (this.min.checkedDivEuclid(rhs1.min.toByte()) ?: error("dividing(ceil) ri8 minimums overflowed"))
+            val max1 = (this.max.checkedDivEuclid(rhs1.max.toByte()) ?: error("dividing(ceil) ri8 maximums overflowed"))
+            Ri8(value = value, min = min1, max = max1)
         }
     }
 
@@ -181,9 +188,9 @@ public open class Ri8(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedRem(rhs1.value.toByte()) ?: error("modulo(ceil) ri8 values overflowed"))
-            val min = (this.min.checkedRem(rhs1.min.toByte()) ?: error("modulo(ceil) ri8 minimums overflowed"))
-            val max = (this.max.checkedRem(rhs1.max.toByte()) ?: error("modulo(ceil) ri8 maximums overflowed"))
-            Ri8(value = value, min = min, max = max)
+            val min1 = (this.min.checkedRem(rhs1.min.toByte()) ?: error("modulo(ceil) ri8 minimums overflowed"))
+            val max1 = (this.max.checkedRem(rhs1.max.toByte()) ?: error("modulo(ceil) ri8 maximums overflowed"))
+            Ri8(value = value, min = min1, max = max1)
         }
     }
 
@@ -191,9 +198,9 @@ public open class Ri8(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedRemEuclid(rhs1.value.toByte()) ?: error("modulo(ceil) ri8 values overflowed"))
-            val min = (this.min.checkedRemEuclid(rhs1.min.toByte()) ?: error("modulo(ceil) ri8 minimums overflowed"))
-            val max = (this.max.checkedRemEuclid(rhs1.max.toByte()) ?: error("modulo(ceil) ri8 maximums overflowed"))
-            Ri8(value = value, min = min, max = max)
+            val min1 = (this.min.checkedRemEuclid(rhs1.min.toByte()) ?: error("modulo(ceil) ri8 minimums overflowed"))
+            val max1 = (this.max.checkedRemEuclid(rhs1.max.toByte()) ?: error("modulo(ceil) ri8 maximums overflowed"))
+            Ri8(value = value, min = min1, max = max1)
         }
     }
 
@@ -219,9 +226,9 @@ public open class Ri8(
             if (!Ri8.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingAdd(rhs1.min.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            val max = this.max.saturatingAdd(rhs1.max.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            Ri8(value = value, min = min, max = max)
+            val min1 = this.min.saturatingAdd(rhs1.min.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
+            val max1 = this.max.saturatingAdd(rhs1.max.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
+            Ri8(value = value, min = min1, max = max1)
         }
     }
 
@@ -232,9 +239,9 @@ public open class Ri8(
             if (!Ri8.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingSub(rhs1.min.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            val max = this.max.saturatingSub(rhs1.max.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            Ri8(value = value, min = min, max = max)
+            val min1 = this.min.saturatingSub(rhs1.min.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
+            val max1 = this.max.saturatingSub(rhs1.max.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
+            Ri8(value = value, min = min1, max = max1)
         }
     }
 
@@ -245,9 +252,9 @@ public open class Ri8(
             if (!Ri8.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingMul(rhs1.min.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            val max = this.max.saturatingMul(rhs1.max.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            Ri8(value = value, min = min, max = max)
+            val min1 = this.min.saturatingMul(rhs1.min.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
+            val max1 = this.max.saturatingMul(rhs1.max.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
+            Ri8(value = value, min = min1, max = max1)
         }
     }
 
@@ -255,9 +262,9 @@ public open class Ri8(
         val rhs1 = rhs.rinto()
         return if (Ri8.IS_PRIMITIVE) {
             val value = this.value.wrappingAdd(rhs1.value.toByte())
-            val min = this.min.wrappingAdd(rhs1.min.toByte())
-            val max = this.max.wrappingAdd(rhs1.max.toByte())
-            Ri8(value = value, min = min, max = max)
+            val min1 = this.min.wrappingAdd(rhs1.min.toByte())
+            val max1 = this.max.wrappingAdd(rhs1.max.toByte())
+            Ri8(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -267,9 +274,9 @@ public open class Ri8(
         val rhs1 = rhs.rinto()
         return if (Ri8.IS_PRIMITIVE) {
             val value = this.value.wrappingSub(rhs1.value.toByte())
-            val min = this.min.wrappingSub(rhs1.min.toByte())
-            val max = this.max.wrappingSub(rhs1.max.toByte())
-            Ri8(value = value, min = min, max = max)
+            val min1 = this.min.wrappingSub(rhs1.min.toByte())
+            val max1 = this.max.wrappingSub(rhs1.max.toByte())
+            Ri8(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -279,9 +286,9 @@ public open class Ri8(
         val rhs1 = rhs.rinto()
         return if (Ri8.IS_PRIMITIVE) {
             val value = this.value.wrappingMul(rhs1.value.toByte())
-            val min = this.min.wrappingMul(rhs1.min.toByte())
-            val max = this.max.wrappingMul(rhs1.max.toByte())
-            Ri8(value = value, min = min, max = max)
+            val min1 = this.min.wrappingMul(rhs1.min.toByte())
+            val max1 = this.max.wrappingMul(rhs1.max.toByte())
+            Ri8(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -291,9 +298,9 @@ public open class Ri8(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingAdd(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            val min = this.min.saturatingAdd(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            val max = this.max.saturatingAdd(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            Ri8(value = value, min = min, max = max)
+            val min1 = this.min.saturatingAdd(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
+            val max1 = this.max.saturatingAdd(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
+            Ri8(value = value, min = min1, max = max1)
         }
     }
 
@@ -301,9 +308,9 @@ public open class Ri8(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingSub(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            val min = this.min.saturatingSub(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            val max = this.max.saturatingSub(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            Ri8(value = value, min = min, max = max)
+            val min1 = this.min.saturatingSub(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
+            val max1 = this.max.saturatingSub(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
+            Ri8(value = value, min = min1, max = max1)
         }
     }
 
@@ -311,93 +318,110 @@ public open class Ri8(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingMul(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            val min = this.min.saturatingMul(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            val max = this.max.saturatingMul(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
-            Ri8(value = value, min = min, max = max)
+            val min1 = this.min.saturatingMul(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
+            val max1 = this.max.saturatingMul(rhs1.value.toByte()).clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
+            Ri8(value = value, min = min1, max = max1)
         }
     }
 
     public open fun debug(): RangedDebug = RangedDebug(rint = this.rinto())
 
-    public open fun eq(other: Short): Boolean = Ri16.rfrom(this).eq(other)
+    public override fun rfrom(value: Constant): Ri8 = Companion.rfrom(value)
 
-    public open fun partialCmp(other: Short): Ordering? = Ri16.rfrom(this).partialCmp(other)
+    public open fun eq(other: Short): Boolean = rfromRi16Min2Max2(this).eq(other)
 
-    public open fun eq(other: Int): Boolean = Ri32.rfrom(this).eq(other)
+    public open fun partialCmp(other: Short): Ordering? = rfromRi16Min2Max2(this).partialCmp(other)
 
-    public open fun partialCmp(other: Int): Ordering? = Ri32.rfrom(this).partialCmp(other)
+    public open fun eq(other: Int): Boolean = rfromRi32Min2Max2(this).eq(other)
 
-    public open fun eq(other: Long): Boolean = Ri64.rfrom(this).eq(other)
+    public open fun partialCmp(other: Int): Ordering? = rfromRi32Min2Max2(this).partialCmp(other)
 
-    public open fun partialCmp(other: Long): Ordering? = Ri64.rfrom(this).partialCmp(other)
+    public open fun eq(other: Long): Boolean = rfromRi64Min2Max2(this).eq(other)
 
-    public open fun eq(other: I128): Boolean = Ri128.rfrom(this).eq(other)
+    public open fun partialCmp(other: Long): Ordering? = rfromRi64Min2Max2(this).partialCmp(other)
 
-    public open fun partialCmp(other: I128): Ordering? = Ri128.rfrom(this).partialCmp(other)
+    public open fun eq(other: I128): Boolean = rfromRi128Min2Max2(this).eq(other)
+
+    public open fun partialCmp(other: I128): Ordering? = rfromRi128Min2Max2(this).partialCmp(other)
 
     public override fun neg(): Ri8 =
         run {
             val value = (this.value.checkedNeg() ?: error("negating ri8 values overflowed"))
-            val min = (this.min.checkedNeg() ?: error("negating ri8 minimums overflowed"))
-            val max = (this.max.checkedNeg() ?: error("negating ri8 maximums overflowed"))
-            Ri8(value = value, min = min, max = max)
+            val min1 = (this.min.checkedNeg() ?: error("negating ri8 minimums overflowed"))
+            val max1 = (this.max.checkedNeg() ?: error("negating ri8 maximums overflowed"))
+            Ri8(value = value, min = min1, max = max1)
         }
 
     public override fun add(rhs: Constant): Ri8 = this.add(Ri8.rfrom(rhs))
 
-    public open fun addAssign(rhs: Constant) {
+    public override fun addAssign(rhs: Constant) {
         this.addAssign(Ri8.rfrom(rhs))
     }
 
     public override fun sub(rhs: Constant): Ri8 = this.sub(Ri8.rfrom(rhs))
 
-    public open fun subAssign(rhs: Constant) {
+    public override fun subAssign(rhs: Constant) {
         this.subAssign(Ri8.rfrom(rhs))
     }
 
     public override fun mul(rhs: Constant): Ri8 = this.mul(Ri8.rfrom(rhs))
 
-    public open fun mulAssign(rhs: Constant) {
+    public override fun mulAssign(rhs: Constant) {
         this.mulAssign(Ri8.rfrom(rhs))
     }
 
     public override operator fun div(rhs: Constant): Ri8 = this.div(Ri8.rfrom(rhs))
 
-    public open fun divAssign(rhs: Constant) {
+    public override fun divAssign(rhs: Constant) {
         this.divAssign(Ri8.rfrom(rhs))
     }
 
     public override operator fun rem(rhs: Constant): Ri8 = this.rem(Ri8.rfrom(rhs))
 
-    public open fun remAssign(rhs: Constant) {
+    public override fun remAssign(rhs: Constant) {
         this.remAssign(Ri8.rfrom(rhs))
     }
 
-    public open fun eq(other: Constant): Boolean = this.value.eq(Byte.from(other, min, max), min, max)
+    public open fun eq(other: Constant): Boolean = (this.value == Byte.from(other, min, max))
 
-    public open fun eq(other: Byte): Boolean = this.value.eq(other, min, max)
+    public open fun eq(other: Byte): Boolean = (this.value == other)
 
-    public open fun cmp(other: Ri8): Ordering = this.value.cmp(other.value)
+    public open fun cmp(other: Ri8): Ordering = kmCompareValues(this.value, other.value).let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-    public open fun partialCmp(other: Constant): Ordering? = this.value.partialCmp(Byte.from(other, min, max), min, max)
+    public open fun partialCmp(other: Constant): Ordering? = kmPartialCompareValues(this.value, Byte.from(other, min, max))?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-    public open fun partialCmp(other: Byte): Ordering? = this.value.partialCmp(other, min, max)
+    public open fun partialCmp(other: Byte): Ordering? = kmPartialCompareValues(this.value, other)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-    public open fun fmt(f: StringBuilder) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         when (val matchVal = this.checkedAdd(Ri8.N(0))) {
-            null -> f.append("${this}")
+            null -> run { f.append("${this}"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
             else -> {
                 val value = matchVal
-                f.append((value.get()).toString())
+                run { f.append((value.get()).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
             }
         }
-    }
 
-    public open fun fmtDebug(f: StringBuilder) {
-        this.debug().fmt(f)
-    }
+    public open fun fmtDebug(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = this.debug().fmt(f)
 
-    public open fun withoutBounds(): Ri64 = Ri64.rfrom(this)
+    public open fun withoutBounds(): Ri64 = rfromRi64Min2Max2(this)
+
+    public open operator fun compareTo(other: Ri8): Int = when (this.cmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; Ordering.Equal -> 0 }
+
+    public open operator fun compareTo(other: Short): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Int): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Long): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: I128): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public override operator fun plus(rhs: Constant): Ri8 = this.add(rhs)
+
+    public override operator fun minus(rhs: Constant): Ri8 = this.sub(rhs)
+
+    public open operator fun compareTo(other: Constant): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Byte): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
 
     public companion object {
         /**
@@ -457,9 +481,9 @@ public open class Ri8(
 
         public val MAX_CONST: Constant = Constant(Ri8.MAX_REPR.toLong())
 
-        public fun error(what: String, given: Byte, min: I128, max: I128): Error = Error.range(what, given, Ri8.MIN_REPR, Ri8.MAX_REPR)
+        public fun error(what: String, given: Byte, min: I128 = I128(), max: I128 = I128()): Error = Error.range(what, given, Ri8.MIN_REPR, Ri8.MAX_REPR)
 
-        public fun new(value: Any, min: I128, max: I128): Ri8? {
+        public fun new(value: Any, min: I128 = I128(), max: I128 = I128()): Ri8? {
             val value1 = (value.tryInto().ok() ?: return null)
             if (!Ri8.contains(value1, min, max)) {
                 return null
@@ -470,72 +494,73 @@ public open class Ri8(
         /**
          * Like `new`, but monomorphic and works in a `const` context.
          */
-        public fun newConst(value: Byte, min: I128, max: I128): Ri8? {
+        public fun newConst(value: Byte, min: I128 = I128(), max: I128 = I128()): Ri8? {
             if (!Ri8.contains(value, min, max)) {
                 return null
             }
             return Ri8(value = value, min = Ri8.MIN_REPR, max = Ri8.MAX_REPR)
         }
 
-        public fun tryNew(what: String, value: Any, min: I128, max: I128): Result<Ri8, Error> {
+        public fun tryNew(what: String, value: Any, min: I128 = I128(), max: I128 = I128()): Result<Ri8, Error> {
             val value1 = value.into()
-            val value2 = when (val tryResult = Byte.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri8, Error>(Error.range(what, value1, Ri8.MIN_REPR, Ri8.MAX_REPR)) }
+            val value2 = when (val tryResult = Byte.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return err(Error.range(what, value1, Ri8.MIN_REPR, Ri8.MAX_REPR)) }
             return (Ri8.new(value2, min, max)?.let { Result.Ok<Ri8, Error>(it) } ?: Result.Err<Ri8, Error>(Ri8.error(what, value2, min, max)))
         }
 
-        public fun tryNew128(what: String, value: Any, min: I128, max: I128): Result<Ri8, Error> {
+        public fun tryNew128(what: String, value: Any, min: I128 = I128(), max: I128 = I128()): Result<Ri8, Error> {
             val value1 = value.into()
-            val value2 = when (val tryResult = Byte.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri8, Error>(Error.range(what, value1, Ri8.MIN_REPR, Ri8.MAX_REPR)) }
+            val value2 = when (val tryResult = Byte.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return err(Error.range(what, value1, Ri8.MIN_REPR, Ri8.MAX_REPR)) }
             return (Ri8.new(value2, min, max)?.let { Result.Ok<Ri8, Error>(it) } ?: Result.Err<Ri8, Error>(Ri8.error(what, value2, min, max)))
         }
 
-        public fun constrain(value: Any, min: I128, max: I128): Ri8 {
+        public fun constrain(value: Any, min: I128 = I128(), max: I128 = I128()): Ri8 {
             val value1 = value.into().clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)
             return Ri8.newUnchecked(value1, min, max)
         }
 
-        public fun newUnchecked(value: Byte, min: I128, max: I128): Ri8 =
+        public fun newUnchecked(value: Byte, min: I128 = I128(), max: I128 = I128()): Ri8 =
             run {
                 check(Ri8.contains(value, min, max)) { "val is not in range" }
                 Ri8(value = value, min = Ri8.MIN_REPR, max = Ri8.MAX_REPR)
             }
 
-        public fun n(min: I128, max: I128, value: Byte): Ri8 = Ri8(value = value, min = value, max = value)
+        public fun n(min: I128 = I128(), max: I128 = I128(), value: Byte): Ri8 = Ri8(value = value, min = value, max = value)
 
-        public fun n128(min: I128, max: I128, value: I128): Ri8 =
+        public fun n128(min: I128 = I128(), max: I128 = I128(), value: I128): Ri8 =
             run {
                 if (!(min <= value && value <= max)) {
                     error("constant out of range")
                 }
-                val value = value.toByte()
-                Ri8(value = value, min = value, max = value)
+                val value1 = value.toByte()
+                Ri8(value = value1, min = value1, max = value1)
             }
 
-        public fun v(min: I128, max: I128, value: Byte, start: Byte, end: Byte): Ri8 = Ri8(value = value, min = start, max = end)
+        public fun v(min: I128 = I128(), max: I128 = I128(), value: Byte, start: Byte, end: Byte): Ri8 = Ri8(value = value, min = start, max = end)
 
-        public fun contains(value: Byte, min: I128, max: I128): Boolean = Ri8.MIN_REPR <= value && value <= Ri8.MAX_REPR
+        public fun contains(value: Byte, min: I128 = I128(), max: I128 = I128()): Boolean = Ri8.MIN_REPR <= value && value <= Ri8.MAX_REPR
 
-        public fun vary(numbers: List<Ri8>, with: (List<Ri8>) -> Ri8, min: I128, max: I128, n: Int = 0, min2: I128 = I128(), max2: I128 = I128()): Ri8 {
-            val result = Ri8.varyMany(numbers, { numbers1 -> listOf(with(numbers1)) })
+        public fun vary(numbers: List<Ri8>, with: (List<Ri8>) -> Ri8, min: I128 = I128(), max: I128 = I128(), n: Int = numbers.size, min2: I128 = I128(), max2: I128 = I128()): Ri8 {
+            val sliceVal = Ri8.varyMany(numbers, { numbers1 -> listOf(with(numbers1)) }, min, max, n)
+            val result = sliceVal[0]
             return result
         }
 
-        public fun varyMany(numbers: List<Ri8>, with: (List<Ri8>) -> List<Ri8>, min: I128, max: I128, n: Int = 0, m: Int = 0, min2: I128 = I128(), max2: I128 = I128()): List<Ri8> =
+        public fun varyMany(numbers: List<Ri8>, with: (List<Ri8>) -> List<Ri8>, min: I128 = I128(), max: I128 = I128(), n: Int = numbers.size, m: Int = 0, min2: I128 = I128(), max2: I128 = I128()): List<Ri8> =
             run {
                 val vals = with(numbers)
-                val mins = with(numbers.map({ n -> Ri8(value = n.min, min = n.min, max = n.max) }))
-                val maxs = with(numbers.map({ n -> Ri8(value = n.max, min = n.min, max = n.max) }))
+                val mins = with(numbers.map({ n1 -> Ri8(value = n1.min, min = n1.min, max = n1.max) }))
+                val maxs = with(numbers.map({ n1 -> Ri8(value = n1.max, min = n1.min, max = n1.max) }))
                 val result = MutableList(m) { Ri8.MIN_SELF }
                 val it = ((vals.zip(mins)).zip(maxs)).mapIndexed { index, item -> Pair(index, item) }
-                for ((i, value, min, max) in it) {
-                    result[i] = Ri8(value = value.value, min = min.value, max = max.value)
+                for ((i, value, min1, max1) in it) {
+                    result[i] = Ri8(value = value.value, min = min1.value, max = max1.value)
                 }
                 result
             }
 
-        public fun rfrom(c: Constant, min: I128, max: I128): Ri8 =
+        public fun rfrom(c: Constant, min: I128 = I128(), max: I128 = I128()): Ri8 =
             run {
-                val value = when (val tryResult = Byte.tryFrom(c.value())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error((c).toString() + " does not fit in " + ("ri8").toString()) }
+                val value = when (val tryResult = Byte.tryFrom(c.value())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error((c).toString() + " does not fit in " + "ri8") }
                 Ri8(value = value, min = value, max = value)
             }
     }
@@ -550,7 +575,7 @@ public fun Byte.Companion.from(r: Ri8, min: I128 = I128(), max: I128 = I128()): 
 public fun tryRfromRi8Min2Max2(what: String, r: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Result<Ri8, Error> {
     return run {
         if (!Ri8.contains(r.value)) {
-            return Result.Err<Ri8, Error>(Ri8.error(what, r.value))
+            return err(Ri8.error(what, r.value))
         }
         Result.Ok<Ri8, Error>(Ri8(value = r.value, min = r.min.clamp(Ri8.MIN_REPR, Ri8.MAX_REPR), max = r.max.clamp(Ri8.MIN_REPR, Ri8.MAX_REPR)))
     }
@@ -558,13 +583,13 @@ public fun tryRfromRi8Min2Max2(what: String, r: Ri8, min1: I128 = I128(), max1: 
 
 public fun rfromRi8Min2Max2(r: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri8 =
     run {
-        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri16").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri8").toString()) }
-        val min = when (val tryResult1 = Byte.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error(("ri16").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri8").toString()) }
-        val max = when (val tryResult2 = Byte.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error(("ri16").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri8").toString()) }
+        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri16" + " value " + (r.value) + " does not fit in " + "ri8") }
+        val min = when (val tryResult1 = Byte.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error("ri16" + " min value " + (r.min) + " does not fit in " + "ri8") }
+        val max = when (val tryResult2 = Byte.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error("ri16" + " max value " + (r.max) + " does not fit in " + "ri8") }
         Ri8(value = value, min = min, max = max)
     }
 
-public fun rfromShort(r: Ri8, min: I128 = I128(), max: I128 = I128()): Short = Short.from(r.get(), min, max)
+public fun rfromShort(r: Ri8, min: I128 = I128(), max: I128 = I128()): Short = r.get().toShort()
 
 public fun Short.Companion.from(r: Ri8, min: I128 = I128(), max: I128 = I128()): Short = Short.rfrom(r, min, max)
 
@@ -573,9 +598,9 @@ public fun tryRfromRi8Min2Max2(what: String, r: Ri16, min1: I128 = I128(), max1:
         val value =
             when (val tryResult = Byte.tryFrom(r.value).mapErr({
                 Error.range(what, r.value, min2, max2)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri8, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ri8, Error>(tryResult.errValue()) }
         if (!Ri8.contains(value)) {
-            return Result.Err<Ri8, Error>(Ri8.error(what, value))
+            return err(Ri8.error(what, value))
         }
         val min =
             Byte.tryFrom(r.min).unwrapOrElse({
@@ -599,9 +624,9 @@ public fun tryRfromRi8Min2Max2(what: String, r: Ri16, min1: I128 = I128(), max1:
     }
 }
 
-public fun Ri8.eq(other: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = Ri16.rfrom(this, min1, max1, min2, max2).eq(other)
+public fun Ri8.eq(other: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = rfromRi16Min2Max2(this).eq(other, min1, max1, min2, max2)
 
-public fun Ri8.partialCmp(other: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = Ri16.rfrom(this, min1, max1, min2, max2).partialCmp(other)
+public fun Ri8.partialCmp(other: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = rfromRi16Min2Max2(this).partialCmp(other, min1, max1, min2, max2)
 
 public fun Ri8.add(rhs: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri8 = this.add(Ri8.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 
@@ -635,13 +660,13 @@ public fun Ri8.remAssign(rhs: Ri16, min1: I128 = I128(), max1: I128 = I128(), mi
 
 public fun rfromRi8Min2Max2(r: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri8 =
     run {
-        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri32").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri8").toString()) }
-        val min = when (val tryResult1 = Byte.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error(("ri32").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri8").toString()) }
-        val max = when (val tryResult2 = Byte.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error(("ri32").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri8").toString()) }
+        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri32" + " value " + (r.value) + " does not fit in " + "ri8") }
+        val min = when (val tryResult1 = Byte.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error("ri32" + " min value " + (r.min) + " does not fit in " + "ri8") }
+        val max = when (val tryResult2 = Byte.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error("ri32" + " max value " + (r.max) + " does not fit in " + "ri8") }
         Ri8(value = value, min = min, max = max)
     }
 
-public fun rfromInt(r: Ri8, min: I128 = I128(), max: I128 = I128()): Int = Int.from(r.get(), min, max)
+public fun rfromInt(r: Ri8, min: I128 = I128(), max: I128 = I128()): Int = r.get().toInt()
 
 public fun Int.Companion.from(r: Ri8, min: I128 = I128(), max: I128 = I128()): Int = Int.rfrom(r, min, max)
 
@@ -650,9 +675,9 @@ public fun tryRfromRi8Min2Max2(what: String, r: Ri32, min1: I128 = I128(), max1:
         val value =
             when (val tryResult = Byte.tryFrom(r.value).mapErr({
                 Error.range(what, r.value, min2, max2)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri8, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ri8, Error>(tryResult.errValue()) }
         if (!Ri8.contains(value)) {
-            return Result.Err<Ri8, Error>(Ri8.error(what, value))
+            return err(Ri8.error(what, value))
         }
         val min =
             Byte.tryFrom(r.min).unwrapOrElse({
@@ -676,9 +701,9 @@ public fun tryRfromRi8Min2Max2(what: String, r: Ri32, min1: I128 = I128(), max1:
     }
 }
 
-public fun Ri8.eq(other: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = Ri32.rfrom(this, min1, max1, min2, max2).eq(other)
+public fun Ri8.eq(other: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = rfromRi32Min2Max2(this).eq(other, min1, max1, min2, max2)
 
-public fun Ri8.partialCmp(other: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = Ri32.rfrom(this, min1, max1, min2, max2).partialCmp(other)
+public fun Ri8.partialCmp(other: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = rfromRi32Min2Max2(this).partialCmp(other, min1, max1, min2, max2)
 
 public fun Ri8.add(rhs: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri8 = this.add(Ri8.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 
@@ -712,13 +737,13 @@ public fun Ri8.remAssign(rhs: Ri32, min1: I128 = I128(), max1: I128 = I128(), mi
 
 public fun rfromRi8Min2Max2(r: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri8 =
     run {
-        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri64").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri8").toString()) }
-        val min = when (val tryResult1 = Byte.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error(("ri64").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri8").toString()) }
-        val max = when (val tryResult2 = Byte.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error(("ri64").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri8").toString()) }
+        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri64" + " value " + (r.value) + " does not fit in " + "ri8") }
+        val min = when (val tryResult1 = Byte.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error("ri64" + " min value " + (r.min) + " does not fit in " + "ri8") }
+        val max = when (val tryResult2 = Byte.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error("ri64" + " max value " + (r.max) + " does not fit in " + "ri8") }
         Ri8(value = value, min = min, max = max)
     }
 
-public fun rfromLong(r: Ri8, min: I128 = I128(), max: I128 = I128()): Long = Long.from(r.get(), min, max)
+public fun rfromLong(r: Ri8, min: I128 = I128(), max: I128 = I128()): Long = r.get().toLong()
 
 public fun Long.Companion.from(r: Ri8, min: I128 = I128(), max: I128 = I128()): Long = Long.rfrom(r, min, max)
 
@@ -727,9 +752,9 @@ public fun tryRfromRi8Min2Max2(what: String, r: Ri64, min1: I128 = I128(), max1:
         val value =
             when (val tryResult = Byte.tryFrom(r.value).mapErr({
                 Error.range(what, r.value, min2, max2)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri8, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ri8, Error>(tryResult.errValue()) }
         if (!Ri8.contains(value)) {
-            return Result.Err<Ri8, Error>(Ri8.error(what, value))
+            return err(Ri8.error(what, value))
         }
         val min =
             Byte.tryFrom(r.min).unwrapOrElse({
@@ -753,9 +778,9 @@ public fun tryRfromRi8Min2Max2(what: String, r: Ri64, min1: I128 = I128(), max1:
     }
 }
 
-public fun Ri8.eq(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = Ri64.rfrom(this, min1, max1, min2, max2).eq(other)
+public fun Ri8.eq(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = rfromRi64Min2Max2(this).eq(other, min1, max1, min2, max2)
 
-public fun Ri8.partialCmp(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = Ri64.rfrom(this, min1, max1, min2, max2).partialCmp(other)
+public fun Ri8.partialCmp(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = rfromRi64Min2Max2(this).partialCmp(other, min1, max1, min2, max2)
 
 public fun Ri8.add(rhs: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri8 = this.add(Ri8.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 
@@ -789,9 +814,9 @@ public fun Ri8.remAssign(rhs: Ri64, min1: I128 = I128(), max1: I128 = I128(), mi
 
 public fun rfromRi8Min2Max2(r: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri8 =
     run {
-        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri8").toString()) }
-        val min = when (val tryResult1 = Byte.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri8").toString()) }
-        val max = when (val tryResult2 = Byte.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri8").toString()) }
+        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri128" + " value " + (r.value) + " does not fit in " + "ri8") }
+        val min = when (val tryResult1 = Byte.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error("ri128" + " min value " + (r.min) + " does not fit in " + "ri8") }
+        val max = when (val tryResult2 = Byte.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error("ri128" + " max value " + (r.max) + " does not fit in " + "ri8") }
         Ri8(value = value, min = min, max = max)
     }
 
@@ -804,9 +829,9 @@ public fun tryRfromRi8Min2Max2(what: String, r: Ri128, min1: I128 = I128(), max1
         val value =
             when (val tryResult = Byte.tryFrom(r.value).mapErr({
                 Error.range(what, r.value, min2, max2)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri8, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ri8, Error>(tryResult.errValue()) }
         if (!Ri8.contains(value)) {
-            return Result.Err<Ri8, Error>(Ri8.error(what, value))
+            return err(Ri8.error(what, value))
         }
         val min =
             Byte.tryFrom(r.min).unwrapOrElse({
@@ -830,9 +855,9 @@ public fun tryRfromRi8Min2Max2(what: String, r: Ri128, min1: I128 = I128(), max1
     }
 }
 
-public fun Ri8.eq(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = Ri128.rfrom(this, min1, max1, min2, max2).eq(other)
+public fun Ri8.eq(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = rfromRi128Min2Max2(this).eq(other, min1, max1, min2, max2)
 
-public fun Ri8.partialCmp(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = Ri128.rfrom(this, min1, max1, min2, max2).partialCmp(other)
+public fun Ri8.partialCmp(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = rfromRi128Min2Max2(this).partialCmp(other, min1, max1, min2, max2)
 
 public fun Ri8.add(rhs: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri8 = this.add(Ri8.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 
@@ -929,27 +954,27 @@ public fun Ri8.remAssign(rhs: Ri8, min1: I128 = I128(), max1: I128 = I128(), min
     selfMut = selfMut.rem(rhs, min1, max1, min2, max2)
 }
 
-public fun Constant.add(rhs: Ri8, min: I128 = I128(), max: I128 = I128()): Ri8 = Ri8.rfrom(this).add(rhs)
+public fun Constant.add(rhs: Ri8, min: I128 = I128(), max: I128 = I128()): Ri8 = rfromRi8Min2Max2(this).add(rhs)
 
-public fun Constant.sub(rhs: Ri8, min: I128 = I128(), max: I128 = I128()): Ri8 = Ri8.rfrom(this).sub(rhs)
+public fun Constant.sub(rhs: Ri8, min: I128 = I128(), max: I128 = I128()): Ri8 = rfromRi8Min2Max2(this).sub(rhs)
 
-public fun Constant.mul(rhs: Ri8, min: I128 = I128(), max: I128 = I128()): Ri8 = Ri8.rfrom(this).mul(rhs)
+public fun Constant.mul(rhs: Ri8, min: I128 = I128(), max: I128 = I128()): Ri8 = rfromRi8Min2Max2(this).mul(rhs)
 
-public fun Constant.div(rhs: Ri8, min: I128 = I128(), max: I128 = I128()): Ri8 = Ri8.rfrom(this).div(rhs)
+public fun Constant.div(rhs: Ri8, min: I128 = I128(), max: I128 = I128()): Ri8 = rfromRi8Min2Max2(this).div(rhs)
 
-public fun Constant.rem(rhs: Ri8, min: I128 = I128(), max: I128 = I128()): Ri8 = Ri8.rfrom(this).rem(rhs)
+public fun Constant.rem(rhs: Ri8, min: I128 = I128(), max: I128 = I128()): Ri8 = rfromRi8Min2Max2(this).rem(rhs)
 
-public fun Ri8.eq(other: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = this.value.eq(other.value)
+public fun Ri8.eq(other: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = (this.value == other.value)
 
-public fun Constant.eq(other: Ri8, min: I128 = I128(), max: I128 = I128()): Boolean = Byte.from(this, min, max).eq(other.value)
+public fun Constant.eq(other: Ri8, min: I128 = I128(), max: I128 = I128()): Boolean = (Byte.from(this, min, max) == other.value)
 
-public fun Byte.eqPartialEq(other: Ri8, min: I128 = I128(), max: I128 = I128()): Boolean = this.eq(other.value, min, max)
+public fun Byte.eqPartialEq(other: Ri8, min: I128 = I128(), max: I128 = I128()): Boolean = (this == other.value)
 
-public fun Ri8.partialCmp(other: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = this.value.partialCmp(other.value)
+public fun Ri8.partialCmp(other: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = kmPartialCompareValues(this.value, other.value)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-public fun Constant.partialCmp(other: Ri8, min: I128 = I128(), max: I128 = I128()): Ordering? = Byte.from(this, min, max).partialCmp(other.value)
+public fun Constant.partialCmp(other: Ri8, min: I128 = I128(), max: I128 = I128()): Ordering? = kmPartialCompareValues(Byte.from(this, min, max), other.value)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-public fun Byte.partialCmpPartialOrd(other: Ri8, min: I128 = I128(), max: I128 = I128()): Ordering? = this.partialCmp(other.value, min, max)
+public fun Byte.partialCmpPartialOrd(other: Ri8, min: I128 = I128(), max: I128 = I128()): Ordering? = kmPartialCompareValues(this, other.value)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
 public open class Ri16(
     /**
@@ -976,7 +1001,7 @@ public open class Ri16(
      * access the raw value directly. (For example, the conversions
      * between Unix epoch day and Gregorian date.)
      */
-    public var min: Short,
+    internal var min: Short,
     /**
      * The maximum possible value computed so far.
      *
@@ -991,15 +1016,15 @@ public open class Ri16(
      * access the raw value directly. (For example, the conversions
      * between Unix epoch day and Gregorian date.)
      */
-    public var max: Short,
+    internal var max: Short,
 ) : RFrom<Constant, Ri16>, Neg<Ri16>, Add<Constant, Ri16>, AddAssign<Constant>, Sub<Constant, Ri16>, SubAssign<Constant>, Mul<Constant, Ri16>, MulAssign<Constant>, Div<Constant, Ri16>, DivAssign<Constant>, Rem<Constant, Ri16>, RemAssign<Constant> {
     public open fun clone(): Ri16 = Ri16(value, min, max)
 
     public open fun get(): Short =
         run {
-            check(Ri16.contains(this.value, min, max)) { "ri16 val ${this.value} is not in range $MIN..=$MAX" }
-            check(Ri16.contains(this.min, min, max)) { "ri16 min ${this.min} is not in range $MIN..=$MAX" }
-            check(Ri16.contains(this.max, min, max)) { "ri16 max ${this.max} is not in range $MIN..=$MAX" }
+            check(Ri16.contains(this.value, min, max)) { "ri16 val ${this.value} is not in range $min..=$max" }
+            check(Ri16.contains(this.min, min, max)) { "ri16 min ${this.min} is not in range $min..=$max" }
+            check(Ri16.contains(this.max, min, max)) { "ri16 max ${this.max} is not in range $min..=$max" }
             this.value
         }
 
@@ -1033,36 +1058,36 @@ public open class Ri16(
     public open fun abs(): Ri16 =
         run {
             val value = (this.value.checkedAbs() ?: error("absolute value of ri16 value overflowed"))
-            val min = (this.min.checkedAbs() ?: error("absolute value of ri16 minimum overflowed"))
-            val max = (this.max.checkedAbs() ?: error("absolute value of ri16 maximum overflowed"))
-            Ri16(value = value, min = min, max = max)
+            val min1 = (this.min.checkedAbs() ?: error("absolute value of ri16 minimum overflowed"))
+            val max1 = (this.max.checkedAbs() ?: error("absolute value of ri16 maximum overflowed"))
+            Ri16(value = value, min = min1, max = max1)
         }
 
     public open fun signum(): Ri16 =
         run {
             val value = this.value.signum()
-            val min = this.min.signum()
-            val max = this.max.signum()
-            Ri16(value = value, min = min, max = max)
+            val min1 = this.min.signum()
+            val max1 = this.max.signum()
+            Ri16(value = value, min = min1, max = max1)
         }
 
     public open fun min(other: RInto<Ri16>): Ri16 {
         val other1 = other.rinto()
         return run {
-            val value = this.value.min(other1.value)
-            val min = this.value.min(other1.min)
-            val max = this.max.min(other1.max)
-            Ri16(value = value, min = min, max = max)
+            val value = this.value.min(other1.value.toShort())
+            val min1 = this.value.min(other1.min.toShort())
+            val max1 = this.max.min(other1.max.toShort())
+            Ri16(value = value, min = min1, max = max1)
         }
     }
 
     public open fun max(other: RInto<Ri16>): Ri16 {
         val other1 = other.rinto()
         return run {
-            val value = this.value.max(other1.value)
-            val min = this.value.max(other1.min)
-            val max = this.max.max(other1.max)
-            Ri16(value = value, min = min, max = max)
+            val value = this.value.max(other1.value.toShort())
+            val min1 = this.value.max(other1.min.toShort())
+            val max1 = this.max.max(other1.max.toShort())
+            Ri16(value = value, min = min1, max = max1)
         }
     }
 
@@ -1072,9 +1097,9 @@ public open class Ri16(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedDiv(rhs1.value.toShort()) ?: error("dividing(ceil) ri16 values overflowed"))
-            val min = (this.min.checkedDiv(rhs1.min.toShort()) ?: error("dividing(ceil) ri16 minimums overflowed"))
-            val max = (this.max.checkedDiv(rhs1.max.toShort()) ?: error("dividing(ceil) ri16 maximums overflowed"))
-            Ri16(value = value, min = min, max = max)
+            val min1 = (this.min.checkedDiv(rhs1.min.toShort()) ?: error("dividing(ceil) ri16 minimums overflowed"))
+            val max1 = (this.max.checkedDiv(rhs1.max.toShort()) ?: error("dividing(ceil) ri16 maximums overflowed"))
+            Ri16(value = value, min = min1, max = max1)
         }
     }
 
@@ -1082,9 +1107,9 @@ public open class Ri16(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedDivEuclid(rhs1.value.toShort()) ?: error("dividing(ceil) ri16 values overflowed"))
-            val min = (this.min.checkedDivEuclid(rhs1.min.toShort()) ?: error("dividing(ceil) ri16 minimums overflowed"))
-            val max = (this.max.checkedDivEuclid(rhs1.max.toShort()) ?: error("dividing(ceil) ri16 maximums overflowed"))
-            Ri16(value = value, min = min, max = max)
+            val min1 = (this.min.checkedDivEuclid(rhs1.min.toShort()) ?: error("dividing(ceil) ri16 minimums overflowed"))
+            val max1 = (this.max.checkedDivEuclid(rhs1.max.toShort()) ?: error("dividing(ceil) ri16 maximums overflowed"))
+            Ri16(value = value, min = min1, max = max1)
         }
     }
 
@@ -1092,9 +1117,9 @@ public open class Ri16(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedRem(rhs1.value.toShort()) ?: error("modulo(ceil) ri16 values overflowed"))
-            val min = (this.min.checkedRem(rhs1.min.toShort()) ?: error("modulo(ceil) ri16 minimums overflowed"))
-            val max = (this.max.checkedRem(rhs1.max.toShort()) ?: error("modulo(ceil) ri16 maximums overflowed"))
-            Ri16(value = value, min = min, max = max)
+            val min1 = (this.min.checkedRem(rhs1.min.toShort()) ?: error("modulo(ceil) ri16 minimums overflowed"))
+            val max1 = (this.max.checkedRem(rhs1.max.toShort()) ?: error("modulo(ceil) ri16 maximums overflowed"))
+            Ri16(value = value, min = min1, max = max1)
         }
     }
 
@@ -1102,9 +1127,9 @@ public open class Ri16(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedRemEuclid(rhs1.value.toShort()) ?: error("modulo(ceil) ri16 values overflowed"))
-            val min = (this.min.checkedRemEuclid(rhs1.min.toShort()) ?: error("modulo(ceil) ri16 minimums overflowed"))
-            val max = (this.max.checkedRemEuclid(rhs1.max.toShort()) ?: error("modulo(ceil) ri16 maximums overflowed"))
-            Ri16(value = value, min = min, max = max)
+            val min1 = (this.min.checkedRemEuclid(rhs1.min.toShort()) ?: error("modulo(ceil) ri16 minimums overflowed"))
+            val max1 = (this.max.checkedRemEuclid(rhs1.max.toShort()) ?: error("modulo(ceil) ri16 maximums overflowed"))
+            Ri16(value = value, min = min1, max = max1)
         }
     }
 
@@ -1130,9 +1155,9 @@ public open class Ri16(
             if (!Ri16.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingAdd(rhs1.min.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            val max = this.max.saturatingAdd(rhs1.max.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            Ri16(value = value, min = min, max = max)
+            val min1 = this.min.saturatingAdd(rhs1.min.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
+            val max1 = this.max.saturatingAdd(rhs1.max.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
+            Ri16(value = value, min = min1, max = max1)
         }
     }
 
@@ -1143,9 +1168,9 @@ public open class Ri16(
             if (!Ri16.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingSub(rhs1.min.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            val max = this.max.saturatingSub(rhs1.max.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            Ri16(value = value, min = min, max = max)
+            val min1 = this.min.saturatingSub(rhs1.min.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
+            val max1 = this.max.saturatingSub(rhs1.max.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
+            Ri16(value = value, min = min1, max = max1)
         }
     }
 
@@ -1156,9 +1181,9 @@ public open class Ri16(
             if (!Ri16.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingMul(rhs1.min.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            val max = this.max.saturatingMul(rhs1.max.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            Ri16(value = value, min = min, max = max)
+            val min1 = this.min.saturatingMul(rhs1.min.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
+            val max1 = this.max.saturatingMul(rhs1.max.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
+            Ri16(value = value, min = min1, max = max1)
         }
     }
 
@@ -1166,9 +1191,9 @@ public open class Ri16(
         val rhs1 = rhs.rinto()
         return if (Ri16.IS_PRIMITIVE) {
             val value = this.value.wrappingAdd(rhs1.value.toShort())
-            val min = this.min.wrappingAdd(rhs1.min.toShort())
-            val max = this.max.wrappingAdd(rhs1.max.toShort())
-            Ri16(value = value, min = min, max = max)
+            val min1 = this.min.wrappingAdd(rhs1.min.toShort())
+            val max1 = this.max.wrappingAdd(rhs1.max.toShort())
+            Ri16(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -1178,9 +1203,9 @@ public open class Ri16(
         val rhs1 = rhs.rinto()
         return if (Ri16.IS_PRIMITIVE) {
             val value = this.value.wrappingSub(rhs1.value.toShort())
-            val min = this.min.wrappingSub(rhs1.min.toShort())
-            val max = this.max.wrappingSub(rhs1.max.toShort())
-            Ri16(value = value, min = min, max = max)
+            val min1 = this.min.wrappingSub(rhs1.min.toShort())
+            val max1 = this.max.wrappingSub(rhs1.max.toShort())
+            Ri16(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -1190,9 +1215,9 @@ public open class Ri16(
         val rhs1 = rhs.rinto()
         return if (Ri16.IS_PRIMITIVE) {
             val value = this.value.wrappingMul(rhs1.value.toShort())
-            val min = this.min.wrappingMul(rhs1.min.toShort())
-            val max = this.max.wrappingMul(rhs1.max.toShort())
-            Ri16(value = value, min = min, max = max)
+            val min1 = this.min.wrappingMul(rhs1.min.toShort())
+            val max1 = this.max.wrappingMul(rhs1.max.toShort())
+            Ri16(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -1202,9 +1227,9 @@ public open class Ri16(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingAdd(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            val min = this.min.saturatingAdd(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            val max = this.max.saturatingAdd(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            Ri16(value = value, min = min, max = max)
+            val min1 = this.min.saturatingAdd(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
+            val max1 = this.max.saturatingAdd(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
+            Ri16(value = value, min = min1, max = max1)
         }
     }
 
@@ -1212,9 +1237,9 @@ public open class Ri16(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingSub(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            val min = this.min.saturatingSub(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            val max = this.max.saturatingSub(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            Ri16(value = value, min = min, max = max)
+            val min1 = this.min.saturatingSub(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
+            val max1 = this.max.saturatingSub(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
+            Ri16(value = value, min = min1, max = max1)
         }
     }
 
@@ -1222,93 +1247,110 @@ public open class Ri16(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingMul(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            val min = this.min.saturatingMul(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            val max = this.max.saturatingMul(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
-            Ri16(value = value, min = min, max = max)
+            val min1 = this.min.saturatingMul(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
+            val max1 = this.max.saturatingMul(rhs1.value.toShort()).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
+            Ri16(value = value, min = min1, max = max1)
         }
     }
 
     public open fun debug(): RangedDebug = RangedDebug(rint = this.rinto())
 
-    public open fun eq(other: Byte): Boolean = this.eq(Short.from(other, min, max))
+    public override fun rfrom(value: Constant): Ri16 = Companion.rfrom(value)
 
-    public open fun partialCmp(other: Byte): Ordering? = this.partialCmp(Short.from(other, min, max))
+    public open fun eq(other: Byte): Boolean = this.eq(other.toShort())
 
-    public open fun eq(other: Int): Boolean = Ri32.rfrom(this).eq(other)
+    public open fun partialCmp(other: Byte): Ordering? = this.partialCmp(other.toShort())
 
-    public open fun partialCmp(other: Int): Ordering? = Ri32.rfrom(this).partialCmp(other)
+    public open fun eq(other: Int): Boolean = rfromRi32Min2Max2(this).eq(other)
 
-    public open fun eq(other: Long): Boolean = Ri64.rfrom(this).eq(other)
+    public open fun partialCmp(other: Int): Ordering? = rfromRi32Min2Max2(this).partialCmp(other)
 
-    public open fun partialCmp(other: Long): Ordering? = Ri64.rfrom(this).partialCmp(other)
+    public open fun eq(other: Long): Boolean = rfromRi64Min2Max2(this).eq(other)
 
-    public open fun eq(other: I128): Boolean = Ri128.rfrom(this).eq(other)
+    public open fun partialCmp(other: Long): Ordering? = rfromRi64Min2Max2(this).partialCmp(other)
 
-    public open fun partialCmp(other: I128): Ordering? = Ri128.rfrom(this).partialCmp(other)
+    public open fun eq(other: I128): Boolean = rfromRi128Min2Max2(this).eq(other)
+
+    public open fun partialCmp(other: I128): Ordering? = rfromRi128Min2Max2(this).partialCmp(other)
 
     public override fun neg(): Ri16 =
         run {
             val value = (this.value.checkedNeg() ?: error("negating ri16 values overflowed"))
-            val min = (this.min.checkedNeg() ?: error("negating ri16 minimums overflowed"))
-            val max = (this.max.checkedNeg() ?: error("negating ri16 maximums overflowed"))
-            Ri16(value = value, min = min, max = max)
+            val min1 = (this.min.checkedNeg() ?: error("negating ri16 minimums overflowed"))
+            val max1 = (this.max.checkedNeg() ?: error("negating ri16 maximums overflowed"))
+            Ri16(value = value, min = min1, max = max1)
         }
 
     public override fun add(rhs: Constant): Ri16 = this.add(Ri16.rfrom(rhs))
 
-    public open fun addAssign(rhs: Constant) {
+    public override fun addAssign(rhs: Constant) {
         this.addAssign(Ri16.rfrom(rhs))
     }
 
     public override fun sub(rhs: Constant): Ri16 = this.sub(Ri16.rfrom(rhs))
 
-    public open fun subAssign(rhs: Constant) {
+    public override fun subAssign(rhs: Constant) {
         this.subAssign(Ri16.rfrom(rhs))
     }
 
     public override fun mul(rhs: Constant): Ri16 = this.mul(Ri16.rfrom(rhs))
 
-    public open fun mulAssign(rhs: Constant) {
+    public override fun mulAssign(rhs: Constant) {
         this.mulAssign(Ri16.rfrom(rhs))
     }
 
     public override operator fun div(rhs: Constant): Ri16 = this.div(Ri16.rfrom(rhs))
 
-    public open fun divAssign(rhs: Constant) {
+    public override fun divAssign(rhs: Constant) {
         this.divAssign(Ri16.rfrom(rhs))
     }
 
     public override operator fun rem(rhs: Constant): Ri16 = this.rem(Ri16.rfrom(rhs))
 
-    public open fun remAssign(rhs: Constant) {
+    public override fun remAssign(rhs: Constant) {
         this.remAssign(Ri16.rfrom(rhs))
     }
 
-    public open fun eq(other: Constant): Boolean = this.value.eq(Short.from(other, min, max), min, max)
+    public open fun eq(other: Constant): Boolean = (this.value == Short.from(other, min, max))
 
-    public open fun eq(other: Short): Boolean = this.value.eq(other, min, max)
+    public open fun eq(other: Short): Boolean = (this.value == other)
 
-    public open fun cmp(other: Ri16): Ordering = this.value.cmp(other.value)
+    public open fun cmp(other: Ri16): Ordering = kmCompareValues(this.value, other.value).let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-    public open fun partialCmp(other: Constant): Ordering? = this.value.partialCmp(Short.from(other, min, max), min, max)
+    public open fun partialCmp(other: Constant): Ordering? = kmPartialCompareValues(this.value, Short.from(other, min, max))?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-    public open fun partialCmp(other: Short): Ordering? = this.value.partialCmp(other, min, max)
+    public open fun partialCmp(other: Short): Ordering? = kmPartialCompareValues(this.value, other)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-    public open fun fmt(f: StringBuilder) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         when (val matchVal = this.checkedAdd(Ri16.N(0))) {
-            null -> f.append("${this}")
+            null -> run { f.append("${this}"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
             else -> {
                 val value = matchVal
-                f.append((value.get()).toString())
+                run { f.append((value.get()).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
             }
         }
-    }
 
-    public open fun fmtDebug(f: StringBuilder) {
-        this.debug().fmt(f)
-    }
+    public open fun fmtDebug(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = this.debug().fmt(f)
 
-    public open fun withoutBounds(): Ri64 = Ri64.rfrom(this)
+    public open fun withoutBounds(): Ri64 = rfromRi64Min2Max2(this)
+
+    public open operator fun compareTo(other: Ri16): Int = when (this.cmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; Ordering.Equal -> 0 }
+
+    public open operator fun compareTo(other: Byte): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Int): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Long): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: I128): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public override operator fun plus(rhs: Constant): Ri16 = this.add(rhs)
+
+    public override operator fun minus(rhs: Constant): Ri16 = this.sub(rhs)
+
+    public open operator fun compareTo(other: Constant): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Short): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
 
     public companion object {
         /**
@@ -1368,9 +1410,9 @@ public open class Ri16(
 
         public val MAX_CONST: Constant = Constant(Ri16.MAX_REPR.toLong())
 
-        public fun error(what: String, given: Short, min: I128, max: I128): Error = Error.range(what, given, Ri16.MIN_REPR, Ri16.MAX_REPR)
+        public fun error(what: String, given: Short, min: I128 = I128(), max: I128 = I128()): Error = Error.range(what, given, Ri16.MIN_REPR, Ri16.MAX_REPR)
 
-        public fun new(value: Any, min: I128, max: I128): Ri16? {
+        public fun new(value: Any, min: I128 = I128(), max: I128 = I128()): Ri16? {
             val value1 = (value.tryInto().ok() ?: return null)
             if (!Ri16.contains(value1, min, max)) {
                 return null
@@ -1381,72 +1423,73 @@ public open class Ri16(
         /**
          * Like `new`, but monomorphic and works in a `const` context.
          */
-        public fun newConst(value: Short, min: I128, max: I128): Ri16? {
+        public fun newConst(value: Short, min: I128 = I128(), max: I128 = I128()): Ri16? {
             if (!Ri16.contains(value, min, max)) {
                 return null
             }
             return Ri16(value = value, min = Ri16.MIN_REPR, max = Ri16.MAX_REPR)
         }
 
-        public fun tryNew(what: String, value: Any, min: I128, max: I128): Result<Ri16, Error> {
+        public fun tryNew(what: String, value: Any, min: I128 = I128(), max: I128 = I128()): Result<Ri16, Error> {
             val value1 = value.into()
-            val value2 = when (val tryResult = Short.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri16, Error>(Error.range(what, value1, Ri16.MIN_REPR, Ri16.MAX_REPR)) }
+            val value2 = when (val tryResult = Short.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return err(Error.range(what, value1, Ri16.MIN_REPR, Ri16.MAX_REPR)) }
             return (Ri16.new(value2, min, max)?.let { Result.Ok<Ri16, Error>(it) } ?: Result.Err<Ri16, Error>(Ri16.error(what, value2, min, max)))
         }
 
-        public fun tryNew128(what: String, value: Any, min: I128, max: I128): Result<Ri16, Error> {
+        public fun tryNew128(what: String, value: Any, min: I128 = I128(), max: I128 = I128()): Result<Ri16, Error> {
             val value1 = value.into()
-            val value2 = when (val tryResult = Short.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri16, Error>(Error.range(what, value1, Ri16.MIN_REPR, Ri16.MAX_REPR)) }
+            val value2 = when (val tryResult = Short.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return err(Error.range(what, value1, Ri16.MIN_REPR, Ri16.MAX_REPR)) }
             return (Ri16.new(value2, min, max)?.let { Result.Ok<Ri16, Error>(it) } ?: Result.Err<Ri16, Error>(Ri16.error(what, value2, min, max)))
         }
 
-        public fun constrain(value: Any, min: I128, max: I128): Ri16 {
+        public fun constrain(value: Any, min: I128 = I128(), max: I128 = I128()): Ri16 {
             val value1 = value.into().clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)
             return Ri16.newUnchecked(value1, min, max)
         }
 
-        public fun newUnchecked(value: Short, min: I128, max: I128): Ri16 =
+        public fun newUnchecked(value: Short, min: I128 = I128(), max: I128 = I128()): Ri16 =
             run {
                 check(Ri16.contains(value, min, max)) { "val is not in range" }
                 Ri16(value = value, min = Ri16.MIN_REPR, max = Ri16.MAX_REPR)
             }
 
-        public fun n(min: I128, max: I128, value: Short): Ri16 = Ri16(value = value, min = value, max = value)
+        public fun n(min: I128 = I128(), max: I128 = I128(), value: Short): Ri16 = Ri16(value = value, min = value, max = value)
 
-        public fun n128(min: I128, max: I128, value: I128): Ri16 =
+        public fun n128(min: I128 = I128(), max: I128 = I128(), value: I128): Ri16 =
             run {
                 if (!(min <= value && value <= max)) {
                     error("constant out of range")
                 }
-                val value = value.toShort()
-                Ri16(value = value, min = value, max = value)
+                val value1 = value.toShort()
+                Ri16(value = value1, min = value1, max = value1)
             }
 
-        public fun v(min: I128, max: I128, value: Short, start: Short, end: Short): Ri16 = Ri16(value = value, min = start, max = end)
+        public fun v(min: I128 = I128(), max: I128 = I128(), value: Short, start: Short, end: Short): Ri16 = Ri16(value = value, min = start, max = end)
 
-        public fun contains(value: Short, min: I128, max: I128): Boolean = Ri16.MIN_REPR <= value && value <= Ri16.MAX_REPR
+        public fun contains(value: Short, min: I128 = I128(), max: I128 = I128()): Boolean = Ri16.MIN_REPR <= value && value <= Ri16.MAX_REPR
 
-        public fun vary(numbers: List<Ri16>, with: (List<Ri16>) -> Ri16, min: I128, max: I128, n: Int = 0, min2: I128 = I128(), max2: I128 = I128()): Ri16 {
-            val result = Ri16.varyMany(numbers, { numbers1 -> listOf(with(numbers1)) })
+        public fun vary(numbers: List<Ri16>, with: (List<Ri16>) -> Ri16, min: I128 = I128(), max: I128 = I128(), n: Int = numbers.size, min2: I128 = I128(), max2: I128 = I128()): Ri16 {
+            val sliceVal = Ri16.varyMany(numbers, { numbers1 -> listOf(with(numbers1)) }, min, max, n)
+            val result = sliceVal[0]
             return result
         }
 
-        public fun varyMany(numbers: List<Ri16>, with: (List<Ri16>) -> List<Ri16>, min: I128, max: I128, n: Int = 0, m: Int = 0, min2: I128 = I128(), max2: I128 = I128()): List<Ri16> =
+        public fun varyMany(numbers: List<Ri16>, with: (List<Ri16>) -> List<Ri16>, min: I128 = I128(), max: I128 = I128(), n: Int = numbers.size, m: Int = 0, min2: I128 = I128(), max2: I128 = I128()): List<Ri16> =
             run {
                 val vals = with(numbers)
-                val mins = with(numbers.map({ n -> Ri16(value = n.min, min = n.min, max = n.max) }))
-                val maxs = with(numbers.map({ n -> Ri16(value = n.max, min = n.min, max = n.max) }))
+                val mins = with(numbers.map({ n1 -> Ri16(value = n1.min, min = n1.min, max = n1.max) }))
+                val maxs = with(numbers.map({ n1 -> Ri16(value = n1.max, min = n1.min, max = n1.max) }))
                 val result = MutableList(m) { Ri16.MIN_SELF }
                 val it = ((vals.zip(mins)).zip(maxs)).mapIndexed { index, item -> Pair(index, item) }
-                for ((i, value, min, max) in it) {
-                    result[i] = Ri16(value = value.value, min = min.value, max = max.value)
+                for ((i, value, min1, max1) in it) {
+                    result[i] = Ri16(value = value.value, min = min1.value, max = max1.value)
                 }
                 result
             }
 
-        public fun rfrom(c: Constant, min: I128, max: I128): Ri16 =
+        public fun rfrom(c: Constant, min: I128 = I128(), max: I128 = I128()): Ri16 =
             run {
-                val value = when (val tryResult = Short.tryFrom(c.value())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error((c).toString() + " does not fit in " + ("ri16").toString()) }
+                val value = when (val tryResult = Short.tryFrom(c.value())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error((c).toString() + " does not fit in " + "ri16") }
                 Ri16(value = value, min = value, max = value)
             }
     }
@@ -1461,22 +1504,22 @@ public fun Short.Companion.from(r: Ri16, min: I128 = I128(), max: I128 = I128())
 public fun tryRfromRi16Min2Max2(what: String, r: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Result<Ri16, Error> {
     return run {
         if (!Ri16.contains(r.value)) {
-            return Result.Err<Ri16, Error>(Ri16.error(what, r.value))
+            return err(Ri16.error(what, r.value))
         }
         Result.Ok<Ri16, Error>(Ri16(value = r.value, min = r.min.clamp(Ri16.MIN_REPR, Ri16.MAX_REPR), max = r.max.clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)))
     }
 }
 
-public fun rfromRi16Min2Max2(r: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri16 = Ri16(value = Short.from(r.value), min = Short.from(r.min), max = Short.from(r.max))
+public fun rfromRi16Min2Max2(r: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri16 = Ri16(value = r.value.toShort(), min = r.min.toShort(), max = r.max.toShort())
 
 public fun rfromByte(r: Ri16, min: I128 = I128(), max: I128 = I128()): Byte =
     run {
-        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri16").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri8").toString()) }
+        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri16" + " value " + (r.value) + " does not fit in " + "ri8") }
         if (Byte.tryFrom(r.min).isErr()) {
-            error(("ri16").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri8").toString())
+            error("ri16" + " min value " + (r.min) + " does not fit in " + "ri8")
         }
         if (Byte.tryFrom(r.max).isErr()) {
-            error(("ri16").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri8").toString())
+            error("ri16" + " max value " + (r.max) + " does not fit in " + "ri8")
         }
         value
     }
@@ -1485,11 +1528,11 @@ public fun Byte.Companion.from(r: Ri16, min: I128 = I128(), max: I128 = I128()):
 
 public fun tryRfromRi16Min2Max2(what: String, r: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Result<Ri16, Error> {
     return run {
-        val value = Short.from(r.value)
+        val value = r.value.toShort()
         if (!Ri16.contains(value)) {
-            return Result.Err<Ri16, Error>(Ri16.error(what, value))
+            return err(Ri16.error(what, value))
         }
-        Result.Ok<Ri16, Error>(Ri16(value = value, min = Short.from(r.min).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR), max = Short.from(r.max).clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)))
+        Result.Ok<Ri16, Error>(Ri16(value = value, min = r.min.toShort().clamp(Ri16.MIN_REPR, Ri16.MAX_REPR), max = r.max.toShort().clamp(Ri16.MIN_REPR, Ri16.MAX_REPR)))
     }
 }
 
@@ -1529,13 +1572,13 @@ public fun Ri16.remAssign(rhs: Ri8, min1: I128 = I128(), max1: I128 = I128(), mi
 
 public fun rfromRi16Min2Max2(r: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri16 =
     run {
-        val value = when (val tryResult = Short.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri32").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri16").toString()) }
-        val min = when (val tryResult1 = Short.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error(("ri32").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri16").toString()) }
-        val max = when (val tryResult2 = Short.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error(("ri32").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri16").toString()) }
+        val value = when (val tryResult = Short.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri32" + " value " + (r.value) + " does not fit in " + "ri16") }
+        val min = when (val tryResult1 = Short.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error("ri32" + " min value " + (r.min) + " does not fit in " + "ri16") }
+        val max = when (val tryResult2 = Short.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error("ri32" + " max value " + (r.max) + " does not fit in " + "ri16") }
         Ri16(value = value, min = min, max = max)
     }
 
-public fun rfromInt(r: Ri16, min: I128 = I128(), max: I128 = I128()): Int = Int.from(r.get(), min, max)
+public fun rfromInt(r: Ri16, min: I128 = I128(), max: I128 = I128()): Int = r.get().toInt()
 
 public fun Int.Companion.from(r: Ri16, min: I128 = I128(), max: I128 = I128()): Int = Int.rfrom(r, min, max)
 
@@ -1544,9 +1587,9 @@ public fun tryRfromRi16Min2Max2(what: String, r: Ri32, min1: I128 = I128(), max1
         val value =
             when (val tryResult = Short.tryFrom(r.value).mapErr({
                 Error.range(what, r.value, min2, max2)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri16, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ri16, Error>(tryResult.errValue()) }
         if (!Ri16.contains(value)) {
-            return Result.Err<Ri16, Error>(Ri16.error(what, value))
+            return err(Ri16.error(what, value))
         }
         val min =
             Short.tryFrom(r.min).unwrapOrElse({
@@ -1570,9 +1613,9 @@ public fun tryRfromRi16Min2Max2(what: String, r: Ri32, min1: I128 = I128(), max1
     }
 }
 
-public fun Ri16.eq(other: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = Ri32.rfrom(this, min1, max1, min2, max2).eq(other)
+public fun Ri16.eq(other: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = rfromRi32Min2Max2(this).eq(other, min1, max1, min2, max2)
 
-public fun Ri16.partialCmp(other: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = Ri32.rfrom(this, min1, max1, min2, max2).partialCmp(other)
+public fun Ri16.partialCmp(other: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = rfromRi32Min2Max2(this).partialCmp(other, min1, max1, min2, max2)
 
 public fun Ri16.add(rhs: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri16 = this.add(Ri16.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 
@@ -1606,13 +1649,13 @@ public fun Ri16.remAssign(rhs: Ri32, min1: I128 = I128(), max1: I128 = I128(), m
 
 public fun rfromRi16Min2Max2(r: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri16 =
     run {
-        val value = when (val tryResult = Short.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri64").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri16").toString()) }
-        val min = when (val tryResult1 = Short.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error(("ri64").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri16").toString()) }
-        val max = when (val tryResult2 = Short.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error(("ri64").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri16").toString()) }
+        val value = when (val tryResult = Short.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri64" + " value " + (r.value) + " does not fit in " + "ri16") }
+        val min = when (val tryResult1 = Short.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error("ri64" + " min value " + (r.min) + " does not fit in " + "ri16") }
+        val max = when (val tryResult2 = Short.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error("ri64" + " max value " + (r.max) + " does not fit in " + "ri16") }
         Ri16(value = value, min = min, max = max)
     }
 
-public fun rfromLong(r: Ri16, min: I128 = I128(), max: I128 = I128()): Long = Long.from(r.get(), min, max)
+public fun rfromLong(r: Ri16, min: I128 = I128(), max: I128 = I128()): Long = r.get().toLong()
 
 public fun Long.Companion.from(r: Ri16, min: I128 = I128(), max: I128 = I128()): Long = Long.rfrom(r, min, max)
 
@@ -1621,9 +1664,9 @@ public fun tryRfromRi16Min2Max2(what: String, r: Ri64, min1: I128 = I128(), max1
         val value =
             when (val tryResult = Short.tryFrom(r.value).mapErr({
                 Error.range(what, r.value, min2, max2)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri16, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ri16, Error>(tryResult.errValue()) }
         if (!Ri16.contains(value)) {
-            return Result.Err<Ri16, Error>(Ri16.error(what, value))
+            return err(Ri16.error(what, value))
         }
         val min =
             Short.tryFrom(r.min).unwrapOrElse({
@@ -1647,9 +1690,9 @@ public fun tryRfromRi16Min2Max2(what: String, r: Ri64, min1: I128 = I128(), max1
     }
 }
 
-public fun Ri16.eq(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = Ri64.rfrom(this, min1, max1, min2, max2).eq(other)
+public fun Ri16.eq(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = rfromRi64Min2Max2(this).eq(other, min1, max1, min2, max2)
 
-public fun Ri16.partialCmp(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = Ri64.rfrom(this, min1, max1, min2, max2).partialCmp(other)
+public fun Ri16.partialCmp(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = rfromRi64Min2Max2(this).partialCmp(other, min1, max1, min2, max2)
 
 public fun Ri16.add(rhs: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri16 = this.add(Ri16.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 
@@ -1683,9 +1726,9 @@ public fun Ri16.remAssign(rhs: Ri64, min1: I128 = I128(), max1: I128 = I128(), m
 
 public fun rfromRi16Min2Max2(r: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri16 =
     run {
-        val value = when (val tryResult = Short.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri16").toString()) }
-        val min = when (val tryResult1 = Short.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri16").toString()) }
-        val max = when (val tryResult2 = Short.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri16").toString()) }
+        val value = when (val tryResult = Short.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri128" + " value " + (r.value) + " does not fit in " + "ri16") }
+        val min = when (val tryResult1 = Short.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error("ri128" + " min value " + (r.min) + " does not fit in " + "ri16") }
+        val max = when (val tryResult2 = Short.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error("ri128" + " max value " + (r.max) + " does not fit in " + "ri16") }
         Ri16(value = value, min = min, max = max)
     }
 
@@ -1698,9 +1741,9 @@ public fun tryRfromRi16Min2Max2(what: String, r: Ri128, min1: I128 = I128(), max
         val value =
             when (val tryResult = Short.tryFrom(r.value).mapErr({
                 Error.range(what, r.value, min2, max2)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri16, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ri16, Error>(tryResult.errValue()) }
         if (!Ri16.contains(value)) {
-            return Result.Err<Ri16, Error>(Ri16.error(what, value))
+            return err(Ri16.error(what, value))
         }
         val min =
             Short.tryFrom(r.min).unwrapOrElse({
@@ -1724,9 +1767,9 @@ public fun tryRfromRi16Min2Max2(what: String, r: Ri128, min1: I128 = I128(), max
     }
 }
 
-public fun Ri16.eq(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = Ri128.rfrom(this, min1, max1, min2, max2).eq(other)
+public fun Ri16.eq(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = rfromRi128Min2Max2(this).eq(other, min1, max1, min2, max2)
 
-public fun Ri16.partialCmp(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = Ri128.rfrom(this, min1, max1, min2, max2).partialCmp(other)
+public fun Ri16.partialCmp(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = rfromRi128Min2Max2(this).partialCmp(other, min1, max1, min2, max2)
 
 public fun Ri16.add(rhs: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri16 = this.add(Ri16.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 
@@ -1823,27 +1866,27 @@ public fun Ri16.remAssign(rhs: Ri16, min1: I128 = I128(), max1: I128 = I128(), m
     selfMut = selfMut.rem(rhs, min1, max1, min2, max2)
 }
 
-public fun Constant.add(rhs: Ri16, min: I128 = I128(), max: I128 = I128()): Ri16 = Ri16.rfrom(this).add(rhs)
+public fun Constant.add(rhs: Ri16, min: I128 = I128(), max: I128 = I128()): Ri16 = rfromRi16Min2Max2(this).add(rhs)
 
-public fun Constant.sub(rhs: Ri16, min: I128 = I128(), max: I128 = I128()): Ri16 = Ri16.rfrom(this).sub(rhs)
+public fun Constant.sub(rhs: Ri16, min: I128 = I128(), max: I128 = I128()): Ri16 = rfromRi16Min2Max2(this).sub(rhs)
 
-public fun Constant.mul(rhs: Ri16, min: I128 = I128(), max: I128 = I128()): Ri16 = Ri16.rfrom(this).mul(rhs)
+public fun Constant.mul(rhs: Ri16, min: I128 = I128(), max: I128 = I128()): Ri16 = rfromRi16Min2Max2(this).mul(rhs)
 
-public fun Constant.div(rhs: Ri16, min: I128 = I128(), max: I128 = I128()): Ri16 = Ri16.rfrom(this).div(rhs)
+public fun Constant.div(rhs: Ri16, min: I128 = I128(), max: I128 = I128()): Ri16 = rfromRi16Min2Max2(this).div(rhs)
 
-public fun Constant.rem(rhs: Ri16, min: I128 = I128(), max: I128 = I128()): Ri16 = Ri16.rfrom(this).rem(rhs)
+public fun Constant.rem(rhs: Ri16, min: I128 = I128(), max: I128 = I128()): Ri16 = rfromRi16Min2Max2(this).rem(rhs)
 
-public fun Ri16.eq(other: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = this.value.eq(other.value)
+public fun Ri16.eq(other: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = (this.value == other.value)
 
-public fun Constant.eq(other: Ri16, min: I128 = I128(), max: I128 = I128()): Boolean = Short.from(this, min, max).eq(other.value)
+public fun Constant.eq(other: Ri16, min: I128 = I128(), max: I128 = I128()): Boolean = (Short.from(this, min, max) == other.value)
 
-public fun Short.eqPartialEq(other: Ri16, min: I128 = I128(), max: I128 = I128()): Boolean = this.eq(other.value, min, max)
+public fun Short.eqPartialEq(other: Ri16, min: I128 = I128(), max: I128 = I128()): Boolean = (this == other.value)
 
-public fun Ri16.partialCmp(other: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = this.value.partialCmp(other.value)
+public fun Ri16.partialCmp(other: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = kmPartialCompareValues(this.value, other.value)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-public fun Constant.partialCmp(other: Ri16, min: I128 = I128(), max: I128 = I128()): Ordering? = Short.from(this, min, max).partialCmp(other.value)
+public fun Constant.partialCmp(other: Ri16, min: I128 = I128(), max: I128 = I128()): Ordering? = kmPartialCompareValues(Short.from(this, min, max), other.value)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-public fun Short.partialCmpPartialOrd(other: Ri16, min: I128 = I128(), max: I128 = I128()): Ordering? = this.partialCmp(other.value, min, max)
+public fun Short.partialCmpPartialOrd(other: Ri16, min: I128 = I128(), max: I128 = I128()): Ordering? = kmPartialCompareValues(this, other.value)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
 public open class Ri32(
     /**
@@ -1870,7 +1913,7 @@ public open class Ri32(
      * access the raw value directly. (For example, the conversions
      * between Unix epoch day and Gregorian date.)
      */
-    public var min: Int,
+    internal var min: Int,
     /**
      * The maximum possible value computed so far.
      *
@@ -1885,15 +1928,15 @@ public open class Ri32(
      * access the raw value directly. (For example, the conversions
      * between Unix epoch day and Gregorian date.)
      */
-    public var max: Int,
+    internal var max: Int,
 ) : RFrom<Constant, Ri32>, Neg<Ri32>, Add<Constant, Ri32>, AddAssign<Constant>, Sub<Constant, Ri32>, SubAssign<Constant>, Mul<Constant, Ri32>, MulAssign<Constant>, Div<Constant, Ri32>, DivAssign<Constant>, Rem<Constant, Ri32>, RemAssign<Constant> {
     public open fun clone(): Ri32 = Ri32(value, min, max)
 
     public open fun get(): Int =
         run {
-            check(Ri32.contains(this.value, min, max)) { "ri32 val ${this.value} is not in range $MIN..=$MAX" }
-            check(Ri32.contains(this.min, min, max)) { "ri32 min ${this.min} is not in range $MIN..=$MAX" }
-            check(Ri32.contains(this.max, min, max)) { "ri32 max ${this.max} is not in range $MIN..=$MAX" }
+            check(Ri32.contains(this.value, min, max)) { "ri32 val ${this.value} is not in range $min..=$max" }
+            check(Ri32.contains(this.min, min, max)) { "ri32 min ${this.min} is not in range $min..=$max" }
+            check(Ri32.contains(this.max, min, max)) { "ri32 max ${this.max} is not in range $min..=$max" }
             this.value
         }
 
@@ -1927,36 +1970,36 @@ public open class Ri32(
     public open fun abs(): Ri32 =
         run {
             val value = (this.value.checkedAbs() ?: error("absolute value of ri32 value overflowed"))
-            val min = (this.min.checkedAbs() ?: error("absolute value of ri32 minimum overflowed"))
-            val max = (this.max.checkedAbs() ?: error("absolute value of ri32 maximum overflowed"))
-            Ri32(value = value, min = min, max = max)
+            val min1 = (this.min.checkedAbs() ?: error("absolute value of ri32 minimum overflowed"))
+            val max1 = (this.max.checkedAbs() ?: error("absolute value of ri32 maximum overflowed"))
+            Ri32(value = value, min = min1, max = max1)
         }
 
     public open fun signum(): Ri32 =
         run {
             val value = this.value.signum()
-            val min = this.min.signum()
-            val max = this.max.signum()
-            Ri32(value = value, min = min, max = max)
+            val min1 = this.min.signum()
+            val max1 = this.max.signum()
+            Ri32(value = value, min = min1, max = max1)
         }
 
     public open fun min(other: RInto<Ri32>): Ri32 {
         val other1 = other.rinto()
         return run {
-            val value = this.value.min(other1.value)
-            val min = this.value.min(other1.min)
-            val max = this.max.min(other1.max)
-            Ri32(value = value, min = min, max = max)
+            val value = this.value.min(other1.value.toInt())
+            val min1 = this.value.min(other1.min.toInt())
+            val max1 = this.max.min(other1.max.toInt())
+            Ri32(value = value, min = min1, max = max1)
         }
     }
 
     public open fun max(other: RInto<Ri32>): Ri32 {
         val other1 = other.rinto()
         return run {
-            val value = this.value.max(other1.value)
-            val min = this.value.max(other1.min)
-            val max = this.max.max(other1.max)
-            Ri32(value = value, min = min, max = max)
+            val value = this.value.max(other1.value.toInt())
+            val min1 = this.value.max(other1.min.toInt())
+            val max1 = this.max.max(other1.max.toInt())
+            Ri32(value = value, min = min1, max = max1)
         }
     }
 
@@ -1966,9 +2009,9 @@ public open class Ri32(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedDiv(rhs1.value.toInt()) ?: error("dividing(ceil) ri32 values overflowed"))
-            val min = (this.min.checkedDiv(rhs1.min.toInt()) ?: error("dividing(ceil) ri32 minimums overflowed"))
-            val max = (this.max.checkedDiv(rhs1.max.toInt()) ?: error("dividing(ceil) ri32 maximums overflowed"))
-            Ri32(value = value, min = min, max = max)
+            val min1 = (this.min.checkedDiv(rhs1.min.toInt()) ?: error("dividing(ceil) ri32 minimums overflowed"))
+            val max1 = (this.max.checkedDiv(rhs1.max.toInt()) ?: error("dividing(ceil) ri32 maximums overflowed"))
+            Ri32(value = value, min = min1, max = max1)
         }
     }
 
@@ -1976,9 +2019,9 @@ public open class Ri32(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedDivEuclid(rhs1.value.toInt()) ?: error("dividing(ceil) ri32 values overflowed"))
-            val min = (this.min.checkedDivEuclid(rhs1.min.toInt()) ?: error("dividing(ceil) ri32 minimums overflowed"))
-            val max = (this.max.checkedDivEuclid(rhs1.max.toInt()) ?: error("dividing(ceil) ri32 maximums overflowed"))
-            Ri32(value = value, min = min, max = max)
+            val min1 = (this.min.checkedDivEuclid(rhs1.min.toInt()) ?: error("dividing(ceil) ri32 minimums overflowed"))
+            val max1 = (this.max.checkedDivEuclid(rhs1.max.toInt()) ?: error("dividing(ceil) ri32 maximums overflowed"))
+            Ri32(value = value, min = min1, max = max1)
         }
     }
 
@@ -1986,9 +2029,9 @@ public open class Ri32(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedRem(rhs1.value.toInt()) ?: error("modulo(ceil) ri32 values overflowed"))
-            val min = (this.min.checkedRem(rhs1.min.toInt()) ?: error("modulo(ceil) ri32 minimums overflowed"))
-            val max = (this.max.checkedRem(rhs1.max.toInt()) ?: error("modulo(ceil) ri32 maximums overflowed"))
-            Ri32(value = value, min = min, max = max)
+            val min1 = (this.min.checkedRem(rhs1.min.toInt()) ?: error("modulo(ceil) ri32 minimums overflowed"))
+            val max1 = (this.max.checkedRem(rhs1.max.toInt()) ?: error("modulo(ceil) ri32 maximums overflowed"))
+            Ri32(value = value, min = min1, max = max1)
         }
     }
 
@@ -1996,9 +2039,9 @@ public open class Ri32(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedRemEuclid(rhs1.value.toInt()) ?: error("modulo(ceil) ri32 values overflowed"))
-            val min = (this.min.checkedRemEuclid(rhs1.min.toInt()) ?: error("modulo(ceil) ri32 minimums overflowed"))
-            val max = (this.max.checkedRemEuclid(rhs1.max.toInt()) ?: error("modulo(ceil) ri32 maximums overflowed"))
-            Ri32(value = value, min = min, max = max)
+            val min1 = (this.min.checkedRemEuclid(rhs1.min.toInt()) ?: error("modulo(ceil) ri32 minimums overflowed"))
+            val max1 = (this.max.checkedRemEuclid(rhs1.max.toInt()) ?: error("modulo(ceil) ri32 maximums overflowed"))
+            Ri32(value = value, min = min1, max = max1)
         }
     }
 
@@ -2024,9 +2067,9 @@ public open class Ri32(
             if (!Ri32.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingAdd(rhs1.min.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            val max = this.max.saturatingAdd(rhs1.max.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            Ri32(value = value, min = min, max = max)
+            val min1 = this.min.saturatingAdd(rhs1.min.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
+            val max1 = this.max.saturatingAdd(rhs1.max.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
+            Ri32(value = value, min = min1, max = max1)
         }
     }
 
@@ -2037,9 +2080,9 @@ public open class Ri32(
             if (!Ri32.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingSub(rhs1.min.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            val max = this.max.saturatingSub(rhs1.max.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            Ri32(value = value, min = min, max = max)
+            val min1 = this.min.saturatingSub(rhs1.min.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
+            val max1 = this.max.saturatingSub(rhs1.max.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
+            Ri32(value = value, min = min1, max = max1)
         }
     }
 
@@ -2050,9 +2093,9 @@ public open class Ri32(
             if (!Ri32.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingMul(rhs1.min.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            val max = this.max.saturatingMul(rhs1.max.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            Ri32(value = value, min = min, max = max)
+            val min1 = this.min.saturatingMul(rhs1.min.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
+            val max1 = this.max.saturatingMul(rhs1.max.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
+            Ri32(value = value, min = min1, max = max1)
         }
     }
 
@@ -2060,9 +2103,9 @@ public open class Ri32(
         val rhs1 = rhs.rinto()
         return if (Ri32.IS_PRIMITIVE) {
             val value = this.value.wrappingAdd(rhs1.value.toInt())
-            val min = this.min.wrappingAdd(rhs1.min.toInt())
-            val max = this.max.wrappingAdd(rhs1.max.toInt())
-            Ri32(value = value, min = min, max = max)
+            val min1 = this.min.wrappingAdd(rhs1.min.toInt())
+            val max1 = this.max.wrappingAdd(rhs1.max.toInt())
+            Ri32(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -2072,9 +2115,9 @@ public open class Ri32(
         val rhs1 = rhs.rinto()
         return if (Ri32.IS_PRIMITIVE) {
             val value = this.value.wrappingSub(rhs1.value.toInt())
-            val min = this.min.wrappingSub(rhs1.min.toInt())
-            val max = this.max.wrappingSub(rhs1.max.toInt())
-            Ri32(value = value, min = min, max = max)
+            val min1 = this.min.wrappingSub(rhs1.min.toInt())
+            val max1 = this.max.wrappingSub(rhs1.max.toInt())
+            Ri32(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -2084,9 +2127,9 @@ public open class Ri32(
         val rhs1 = rhs.rinto()
         return if (Ri32.IS_PRIMITIVE) {
             val value = this.value.wrappingMul(rhs1.value.toInt())
-            val min = this.min.wrappingMul(rhs1.min.toInt())
-            val max = this.max.wrappingMul(rhs1.max.toInt())
-            Ri32(value = value, min = min, max = max)
+            val min1 = this.min.wrappingMul(rhs1.min.toInt())
+            val max1 = this.max.wrappingMul(rhs1.max.toInt())
+            Ri32(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -2096,9 +2139,9 @@ public open class Ri32(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingAdd(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            val min = this.min.saturatingAdd(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            val max = this.max.saturatingAdd(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            Ri32(value = value, min = min, max = max)
+            val min1 = this.min.saturatingAdd(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
+            val max1 = this.max.saturatingAdd(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
+            Ri32(value = value, min = min1, max = max1)
         }
     }
 
@@ -2106,9 +2149,9 @@ public open class Ri32(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingSub(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            val min = this.min.saturatingSub(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            val max = this.max.saturatingSub(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            Ri32(value = value, min = min, max = max)
+            val min1 = this.min.saturatingSub(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
+            val max1 = this.max.saturatingSub(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
+            Ri32(value = value, min = min1, max = max1)
         }
     }
 
@@ -2116,93 +2159,110 @@ public open class Ri32(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingMul(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            val min = this.min.saturatingMul(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            val max = this.max.saturatingMul(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
-            Ri32(value = value, min = min, max = max)
+            val min1 = this.min.saturatingMul(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
+            val max1 = this.max.saturatingMul(rhs1.value.toInt()).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
+            Ri32(value = value, min = min1, max = max1)
         }
     }
 
     public open fun debug(): RangedDebug = RangedDebug(rint = this.rinto())
 
-    public open fun eq(other: Byte): Boolean = this.eq(Int.from(other, min, max))
+    public override fun rfrom(value: Constant): Ri32 = Companion.rfrom(value)
 
-    public open fun partialCmp(other: Byte): Ordering? = this.partialCmp(Int.from(other, min, max))
+    public open fun eq(other: Byte): Boolean = this.eq(other.toInt())
 
-    public open fun eq(other: Short): Boolean = this.eq(Int.from(other, min, max))
+    public open fun partialCmp(other: Byte): Ordering? = this.partialCmp(other.toInt())
 
-    public open fun partialCmp(other: Short): Ordering? = this.partialCmp(Int.from(other, min, max))
+    public open fun eq(other: Short): Boolean = this.eq(other.toInt())
 
-    public open fun eq(other: Long): Boolean = Ri64.rfrom(this).eq(other)
+    public open fun partialCmp(other: Short): Ordering? = this.partialCmp(other.toInt())
 
-    public open fun partialCmp(other: Long): Ordering? = Ri64.rfrom(this).partialCmp(other)
+    public open fun eq(other: Long): Boolean = rfromRi64Min2Max2(this).eq(other)
 
-    public open fun eq(other: I128): Boolean = Ri128.rfrom(this).eq(other)
+    public open fun partialCmp(other: Long): Ordering? = rfromRi64Min2Max2(this).partialCmp(other)
 
-    public open fun partialCmp(other: I128): Ordering? = Ri128.rfrom(this).partialCmp(other)
+    public open fun eq(other: I128): Boolean = rfromRi128Min2Max2(this).eq(other)
+
+    public open fun partialCmp(other: I128): Ordering? = rfromRi128Min2Max2(this).partialCmp(other)
 
     public override fun neg(): Ri32 =
         run {
             val value = (this.value.checkedNeg() ?: error("negating ri32 values overflowed"))
-            val min = (this.min.checkedNeg() ?: error("negating ri32 minimums overflowed"))
-            val max = (this.max.checkedNeg() ?: error("negating ri32 maximums overflowed"))
-            Ri32(value = value, min = min, max = max)
+            val min1 = (this.min.checkedNeg() ?: error("negating ri32 minimums overflowed"))
+            val max1 = (this.max.checkedNeg() ?: error("negating ri32 maximums overflowed"))
+            Ri32(value = value, min = min1, max = max1)
         }
 
     public override fun add(rhs: Constant): Ri32 = this.add(Ri32.rfrom(rhs))
 
-    public open fun addAssign(rhs: Constant) {
+    public override fun addAssign(rhs: Constant) {
         this.addAssign(Ri32.rfrom(rhs))
     }
 
     public override fun sub(rhs: Constant): Ri32 = this.sub(Ri32.rfrom(rhs))
 
-    public open fun subAssign(rhs: Constant) {
+    public override fun subAssign(rhs: Constant) {
         this.subAssign(Ri32.rfrom(rhs))
     }
 
     public override fun mul(rhs: Constant): Ri32 = this.mul(Ri32.rfrom(rhs))
 
-    public open fun mulAssign(rhs: Constant) {
+    public override fun mulAssign(rhs: Constant) {
         this.mulAssign(Ri32.rfrom(rhs))
     }
 
     public override operator fun div(rhs: Constant): Ri32 = this.div(Ri32.rfrom(rhs))
 
-    public open fun divAssign(rhs: Constant) {
+    public override fun divAssign(rhs: Constant) {
         this.divAssign(Ri32.rfrom(rhs))
     }
 
     public override operator fun rem(rhs: Constant): Ri32 = this.rem(Ri32.rfrom(rhs))
 
-    public open fun remAssign(rhs: Constant) {
+    public override fun remAssign(rhs: Constant) {
         this.remAssign(Ri32.rfrom(rhs))
     }
 
-    public open fun eq(other: Constant): Boolean = this.value.eq(Int.from(other, min, max), min, max)
+    public open fun eq(other: Constant): Boolean = (this.value == Int.from(other, min, max))
 
-    public open fun eq(other: Int): Boolean = this.value.eq(other, min, max)
+    public open fun eq(other: Int): Boolean = (this.value == other)
 
-    public open fun cmp(other: Ri32): Ordering = this.value.cmp(other.value)
+    public open fun cmp(other: Ri32): Ordering = kmCompareValues(this.value, other.value).let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-    public open fun partialCmp(other: Constant): Ordering? = this.value.partialCmp(Int.from(other, min, max), min, max)
+    public open fun partialCmp(other: Constant): Ordering? = kmPartialCompareValues(this.value, Int.from(other, min, max))?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-    public open fun partialCmp(other: Int): Ordering? = this.value.partialCmp(other, min, max)
+    public open fun partialCmp(other: Int): Ordering? = kmPartialCompareValues(this.value, other)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-    public open fun fmt(f: StringBuilder) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         when (val matchVal = this.checkedAdd(Ri32.N(0))) {
-            null -> f.append("${this}")
+            null -> run { f.append("${this}"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
             else -> {
                 val value = matchVal
-                f.append((value.get()).toString())
+                run { f.append((value.get()).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
             }
         }
-    }
 
-    public open fun fmtDebug(f: StringBuilder) {
-        this.debug().fmt(f)
-    }
+    public open fun fmtDebug(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = this.debug().fmt(f)
 
-    public open fun withoutBounds(): Ri64 = Ri64.rfrom(this)
+    public open fun withoutBounds(): Ri64 = rfromRi64Min2Max2(this)
+
+    public open operator fun compareTo(other: Ri32): Int = when (this.cmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; Ordering.Equal -> 0 }
+
+    public open operator fun compareTo(other: Byte): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Short): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Long): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: I128): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public override operator fun plus(rhs: Constant): Ri32 = this.add(rhs)
+
+    public override operator fun minus(rhs: Constant): Ri32 = this.sub(rhs)
+
+    public open operator fun compareTo(other: Constant): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Int): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
 
     public companion object {
         /**
@@ -2262,9 +2322,9 @@ public open class Ri32(
 
         public val MAX_CONST: Constant = Constant(Ri32.MAX_REPR.toLong())
 
-        public fun error(what: String, given: Int, min: I128, max: I128): Error = Error.range(what, given, Ri32.MIN_REPR, Ri32.MAX_REPR)
+        public fun error(what: String, given: Int, min: I128 = I128(), max: I128 = I128()): Error = Error.range(what, given, Ri32.MIN_REPR, Ri32.MAX_REPR)
 
-        public fun new(value: Any, min: I128, max: I128): Ri32? {
+        public fun new(value: Any, min: I128 = I128(), max: I128 = I128()): Ri32? {
             val value1 = (value.tryInto().ok() ?: return null)
             if (!Ri32.contains(value1, min, max)) {
                 return null
@@ -2275,72 +2335,73 @@ public open class Ri32(
         /**
          * Like `new`, but monomorphic and works in a `const` context.
          */
-        public fun newConst(value: Int, min: I128, max: I128): Ri32? {
+        public fun newConst(value: Int, min: I128 = I128(), max: I128 = I128()): Ri32? {
             if (!Ri32.contains(value, min, max)) {
                 return null
             }
             return Ri32(value = value, min = Ri32.MIN_REPR, max = Ri32.MAX_REPR)
         }
 
-        public fun tryNew(what: String, value: Any, min: I128, max: I128): Result<Ri32, Error> {
+        public fun tryNew(what: String, value: Any, min: I128 = I128(), max: I128 = I128()): Result<Ri32, Error> {
             val value1 = value.into()
-            val value2 = when (val tryResult = Int.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri32, Error>(Error.range(what, value1, Ri32.MIN_REPR, Ri32.MAX_REPR)) }
+            val value2 = when (val tryResult = Int.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return err(Error.range(what, value1, Ri32.MIN_REPR, Ri32.MAX_REPR)) }
             return (Ri32.new(value2, min, max)?.let { Result.Ok<Ri32, Error>(it) } ?: Result.Err<Ri32, Error>(Ri32.error(what, value2, min, max)))
         }
 
-        public fun tryNew128(what: String, value: Any, min: I128, max: I128): Result<Ri32, Error> {
+        public fun tryNew128(what: String, value: Any, min: I128 = I128(), max: I128 = I128()): Result<Ri32, Error> {
             val value1 = value.into()
-            val value2 = when (val tryResult = Int.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri32, Error>(Error.range(what, value1, Ri32.MIN_REPR, Ri32.MAX_REPR)) }
+            val value2 = when (val tryResult = Int.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return err(Error.range(what, value1, Ri32.MIN_REPR, Ri32.MAX_REPR)) }
             return (Ri32.new(value2, min, max)?.let { Result.Ok<Ri32, Error>(it) } ?: Result.Err<Ri32, Error>(Ri32.error(what, value2, min, max)))
         }
 
-        public fun constrain(value: Any, min: I128, max: I128): Ri32 {
+        public fun constrain(value: Any, min: I128 = I128(), max: I128 = I128()): Ri32 {
             val value1 = value.into().clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)
             return Ri32.newUnchecked(value1, min, max)
         }
 
-        public fun newUnchecked(value: Int, min: I128, max: I128): Ri32 =
+        public fun newUnchecked(value: Int, min: I128 = I128(), max: I128 = I128()): Ri32 =
             run {
                 check(Ri32.contains(value, min, max)) { "val is not in range" }
                 Ri32(value = value, min = Ri32.MIN_REPR, max = Ri32.MAX_REPR)
             }
 
-        public fun n(min: I128, max: I128, value: Int): Ri32 = Ri32(value = value, min = value, max = value)
+        public fun n(min: I128 = I128(), max: I128 = I128(), value: Int): Ri32 = Ri32(value = value, min = value, max = value)
 
-        public fun n128(min: I128, max: I128, value: I128): Ri32 =
+        public fun n128(min: I128 = I128(), max: I128 = I128(), value: I128): Ri32 =
             run {
                 if (!(min <= value && value <= max)) {
                     error("constant out of range")
                 }
-                val value = value.toInt()
-                Ri32(value = value, min = value, max = value)
+                val value1 = value.toInt()
+                Ri32(value = value1, min = value1, max = value1)
             }
 
-        public fun v(min: I128, max: I128, value: Int, start: Int, end: Int): Ri32 = Ri32(value = value, min = start, max = end)
+        public fun v(min: I128 = I128(), max: I128 = I128(), value: Int, start: Int, end: Int): Ri32 = Ri32(value = value, min = start, max = end)
 
-        public fun contains(value: Int, min: I128, max: I128): Boolean = Ri32.MIN_REPR <= value && value <= Ri32.MAX_REPR
+        public fun contains(value: Int, min: I128 = I128(), max: I128 = I128()): Boolean = Ri32.MIN_REPR <= value && value <= Ri32.MAX_REPR
 
-        public fun vary(numbers: List<Ri32>, with: (List<Ri32>) -> Ri32, min: I128, max: I128, n: Int = 0, min2: I128 = I128(), max2: I128 = I128()): Ri32 {
-            val result = Ri32.varyMany(numbers, { numbers1 -> listOf(with(numbers1)) })
+        public fun vary(numbers: List<Ri32>, with: (List<Ri32>) -> Ri32, min: I128 = I128(), max: I128 = I128(), n: Int = numbers.size, min2: I128 = I128(), max2: I128 = I128()): Ri32 {
+            val sliceVal = Ri32.varyMany(numbers, { numbers1 -> listOf(with(numbers1)) }, min, max, n)
+            val result = sliceVal[0]
             return result
         }
 
-        public fun varyMany(numbers: List<Ri32>, with: (List<Ri32>) -> List<Ri32>, min: I128, max: I128, n: Int = 0, m: Int = 0, min2: I128 = I128(), max2: I128 = I128()): List<Ri32> =
+        public fun varyMany(numbers: List<Ri32>, with: (List<Ri32>) -> List<Ri32>, min: I128 = I128(), max: I128 = I128(), n: Int = numbers.size, m: Int = 0, min2: I128 = I128(), max2: I128 = I128()): List<Ri32> =
             run {
                 val vals = with(numbers)
-                val mins = with(numbers.map({ n -> Ri32(value = n.min, min = n.min, max = n.max) }))
-                val maxs = with(numbers.map({ n -> Ri32(value = n.max, min = n.min, max = n.max) }))
+                val mins = with(numbers.map({ n1 -> Ri32(value = n1.min, min = n1.min, max = n1.max) }))
+                val maxs = with(numbers.map({ n1 -> Ri32(value = n1.max, min = n1.min, max = n1.max) }))
                 val result = MutableList(m) { Ri32.MIN_SELF }
                 val it = ((vals.zip(mins)).zip(maxs)).mapIndexed { index, item -> Pair(index, item) }
-                for ((i, value, min, max) in it) {
-                    result[i] = Ri32(value = value.value, min = min.value, max = max.value)
+                for ((i, value, min1, max1) in it) {
+                    result[i] = Ri32(value = value.value, min = min1.value, max = max1.value)
                 }
                 result
             }
 
-        public fun rfrom(c: Constant, min: I128, max: I128): Ri32 =
+        public fun rfrom(c: Constant, min: I128 = I128(), max: I128 = I128()): Ri32 =
             run {
-                val value = when (val tryResult = Int.tryFrom(c.value())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error((c).toString() + " does not fit in " + ("ri32").toString()) }
+                val value = when (val tryResult = Int.tryFrom(c.value())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error((c).toString() + " does not fit in " + "ri32") }
                 Ri32(value = value, min = value, max = value)
             }
     }
@@ -2355,22 +2416,22 @@ public fun Int.Companion.from(r: Ri32, min: I128 = I128(), max: I128 = I128()): 
 public fun tryRfromRi32Min2Max2(what: String, r: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Result<Ri32, Error> {
     return run {
         if (!Ri32.contains(r.value)) {
-            return Result.Err<Ri32, Error>(Ri32.error(what, r.value))
+            return err(Ri32.error(what, r.value))
         }
         Result.Ok<Ri32, Error>(Ri32(value = r.value, min = r.min.clamp(Ri32.MIN_REPR, Ri32.MAX_REPR), max = r.max.clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)))
     }
 }
 
-public fun rfromRi32Min2Max2(r: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri32 = Ri32(value = Int.from(r.value), min = Int.from(r.min), max = Int.from(r.max))
+public fun rfromRi32Min2Max2(r: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri32 = Ri32(value = r.value.toInt(), min = r.min.toInt(), max = r.max.toInt())
 
 public fun rfromByte(r: Ri32, min: I128 = I128(), max: I128 = I128()): Byte =
     run {
-        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri32").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri8").toString()) }
+        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri32" + " value " + (r.value) + " does not fit in " + "ri8") }
         if (Byte.tryFrom(r.min).isErr()) {
-            error(("ri32").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri8").toString())
+            error("ri32" + " min value " + (r.min) + " does not fit in " + "ri8")
         }
         if (Byte.tryFrom(r.max).isErr()) {
-            error(("ri32").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri8").toString())
+            error("ri32" + " max value " + (r.max) + " does not fit in " + "ri8")
         }
         value
     }
@@ -2379,11 +2440,11 @@ public fun Byte.Companion.from(r: Ri32, min: I128 = I128(), max: I128 = I128()):
 
 public fun tryRfromRi32Min2Max2(what: String, r: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Result<Ri32, Error> {
     return run {
-        val value = Int.from(r.value)
+        val value = r.value.toInt()
         if (!Ri32.contains(value)) {
-            return Result.Err<Ri32, Error>(Ri32.error(what, value))
+            return err(Ri32.error(what, value))
         }
-        Result.Ok<Ri32, Error>(Ri32(value = value, min = Int.from(r.min).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR), max = Int.from(r.max).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)))
+        Result.Ok<Ri32, Error>(Ri32(value = value, min = r.min.toInt().clamp(Ri32.MIN_REPR, Ri32.MAX_REPR), max = r.max.toInt().clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)))
     }
 }
 
@@ -2421,16 +2482,16 @@ public fun Ri32.remAssign(rhs: Ri8, min1: I128 = I128(), max1: I128 = I128(), mi
     this.remAssign(Ri32.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 }
 
-public fun rfromRi32Min2Max2(r: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri32 = Ri32(value = Int.from(r.value), min = Int.from(r.min), max = Int.from(r.max))
+public fun rfromRi32Min2Max2(r: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri32 = Ri32(value = r.value.toInt(), min = r.min.toInt(), max = r.max.toInt())
 
 public fun rfromShort(r: Ri32, min: I128 = I128(), max: I128 = I128()): Short =
     run {
-        val value = when (val tryResult = Short.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri32").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri16").toString()) }
+        val value = when (val tryResult = Short.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri32" + " value " + (r.value) + " does not fit in " + "ri16") }
         if (Short.tryFrom(r.min).isErr()) {
-            error(("ri32").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri16").toString())
+            error("ri32" + " min value " + (r.min) + " does not fit in " + "ri16")
         }
         if (Short.tryFrom(r.max).isErr()) {
-            error(("ri32").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri16").toString())
+            error("ri32" + " max value " + (r.max) + " does not fit in " + "ri16")
         }
         value
     }
@@ -2439,11 +2500,11 @@ public fun Short.Companion.from(r: Ri32, min: I128 = I128(), max: I128 = I128())
 
 public fun tryRfromRi32Min2Max2(what: String, r: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Result<Ri32, Error> {
     return run {
-        val value = Int.from(r.value)
+        val value = r.value.toInt()
         if (!Ri32.contains(value)) {
-            return Result.Err<Ri32, Error>(Ri32.error(what, value))
+            return err(Ri32.error(what, value))
         }
-        Result.Ok<Ri32, Error>(Ri32(value = value, min = Int.from(r.min).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR), max = Int.from(r.max).clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)))
+        Result.Ok<Ri32, Error>(Ri32(value = value, min = r.min.toInt().clamp(Ri32.MIN_REPR, Ri32.MAX_REPR), max = r.max.toInt().clamp(Ri32.MIN_REPR, Ri32.MAX_REPR)))
     }
 }
 
@@ -2483,13 +2544,13 @@ public fun Ri32.remAssign(rhs: Ri16, min1: I128 = I128(), max1: I128 = I128(), m
 
 public fun rfromRi32Min2Max2(r: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri32 =
     run {
-        val value = when (val tryResult = Int.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri64").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri32").toString()) }
-        val min = when (val tryResult1 = Int.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error(("ri64").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri32").toString()) }
-        val max = when (val tryResult2 = Int.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error(("ri64").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri32").toString()) }
+        val value = when (val tryResult = Int.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri64" + " value " + (r.value) + " does not fit in " + "ri32") }
+        val min = when (val tryResult1 = Int.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error("ri64" + " min value " + (r.min) + " does not fit in " + "ri32") }
+        val max = when (val tryResult2 = Int.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error("ri64" + " max value " + (r.max) + " does not fit in " + "ri32") }
         Ri32(value = value, min = min, max = max)
     }
 
-public fun rfromLong(r: Ri32, min: I128 = I128(), max: I128 = I128()): Long = Long.from(r.get(), min, max)
+public fun rfromLong(r: Ri32, min: I128 = I128(), max: I128 = I128()): Long = r.get().toLong()
 
 public fun Long.Companion.from(r: Ri32, min: I128 = I128(), max: I128 = I128()): Long = Long.rfrom(r, min, max)
 
@@ -2498,9 +2559,9 @@ public fun tryRfromRi32Min2Max2(what: String, r: Ri64, min1: I128 = I128(), max1
         val value =
             when (val tryResult = Int.tryFrom(r.value).mapErr({
                 Error.range(what, r.value, min2, max2)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri32, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ri32, Error>(tryResult.errValue()) }
         if (!Ri32.contains(value)) {
-            return Result.Err<Ri32, Error>(Ri32.error(what, value))
+            return err(Ri32.error(what, value))
         }
         val min =
             Int.tryFrom(r.min).unwrapOrElse({
@@ -2524,9 +2585,9 @@ public fun tryRfromRi32Min2Max2(what: String, r: Ri64, min1: I128 = I128(), max1
     }
 }
 
-public fun Ri32.eq(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = Ri64.rfrom(this, min1, max1, min2, max2).eq(other)
+public fun Ri32.eq(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = rfromRi64Min2Max2(this).eq(other, min1, max1, min2, max2)
 
-public fun Ri32.partialCmp(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = Ri64.rfrom(this, min1, max1, min2, max2).partialCmp(other)
+public fun Ri32.partialCmp(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = rfromRi64Min2Max2(this).partialCmp(other, min1, max1, min2, max2)
 
 public fun Ri32.add(rhs: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri32 = this.add(Ri32.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 
@@ -2560,9 +2621,9 @@ public fun Ri32.remAssign(rhs: Ri64, min1: I128 = I128(), max1: I128 = I128(), m
 
 public fun rfromRi32Min2Max2(r: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri32 =
     run {
-        val value = when (val tryResult = Int.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri32").toString()) }
-        val min = when (val tryResult1 = Int.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri32").toString()) }
-        val max = when (val tryResult2 = Int.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri32").toString()) }
+        val value = when (val tryResult = Int.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri128" + " value " + (r.value) + " does not fit in " + "ri32") }
+        val min = when (val tryResult1 = Int.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error("ri128" + " min value " + (r.min) + " does not fit in " + "ri32") }
+        val max = when (val tryResult2 = Int.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error("ri128" + " max value " + (r.max) + " does not fit in " + "ri32") }
         Ri32(value = value, min = min, max = max)
     }
 
@@ -2575,9 +2636,9 @@ public fun tryRfromRi32Min2Max2(what: String, r: Ri128, min1: I128 = I128(), max
         val value =
             when (val tryResult = Int.tryFrom(r.value).mapErr({
                 Error.range(what, r.value, min2, max2)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri32, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ri32, Error>(tryResult.errValue()) }
         if (!Ri32.contains(value)) {
-            return Result.Err<Ri32, Error>(Ri32.error(what, value))
+            return err(Ri32.error(what, value))
         }
         val min =
             Int.tryFrom(r.min).unwrapOrElse({
@@ -2601,9 +2662,9 @@ public fun tryRfromRi32Min2Max2(what: String, r: Ri128, min1: I128 = I128(), max
     }
 }
 
-public fun Ri32.eq(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = Ri128.rfrom(this, min1, max1, min2, max2).eq(other)
+public fun Ri32.eq(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = rfromRi128Min2Max2(this).eq(other, min1, max1, min2, max2)
 
-public fun Ri32.partialCmp(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = Ri128.rfrom(this, min1, max1, min2, max2).partialCmp(other)
+public fun Ri32.partialCmp(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = rfromRi128Min2Max2(this).partialCmp(other, min1, max1, min2, max2)
 
 public fun Ri32.add(rhs: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri32 = this.add(Ri32.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 
@@ -2700,27 +2761,27 @@ public fun Ri32.remAssign(rhs: Ri32, min1: I128 = I128(), max1: I128 = I128(), m
     selfMut = selfMut.rem(rhs, min1, max1, min2, max2)
 }
 
-public fun Constant.add(rhs: Ri32, min: I128 = I128(), max: I128 = I128()): Ri32 = Ri32.rfrom(this).add(rhs)
+public fun Constant.add(rhs: Ri32, min: I128 = I128(), max: I128 = I128()): Ri32 = rfromRi32Min2Max2(this).add(rhs)
 
-public fun Constant.sub(rhs: Ri32, min: I128 = I128(), max: I128 = I128()): Ri32 = Ri32.rfrom(this).sub(rhs)
+public fun Constant.sub(rhs: Ri32, min: I128 = I128(), max: I128 = I128()): Ri32 = rfromRi32Min2Max2(this).sub(rhs)
 
-public fun Constant.mul(rhs: Ri32, min: I128 = I128(), max: I128 = I128()): Ri32 = Ri32.rfrom(this).mul(rhs)
+public fun Constant.mul(rhs: Ri32, min: I128 = I128(), max: I128 = I128()): Ri32 = rfromRi32Min2Max2(this).mul(rhs)
 
-public fun Constant.div(rhs: Ri32, min: I128 = I128(), max: I128 = I128()): Ri32 = Ri32.rfrom(this).div(rhs)
+public fun Constant.div(rhs: Ri32, min: I128 = I128(), max: I128 = I128()): Ri32 = rfromRi32Min2Max2(this).div(rhs)
 
-public fun Constant.rem(rhs: Ri32, min: I128 = I128(), max: I128 = I128()): Ri32 = Ri32.rfrom(this).rem(rhs)
+public fun Constant.rem(rhs: Ri32, min: I128 = I128(), max: I128 = I128()): Ri32 = rfromRi32Min2Max2(this).rem(rhs)
 
-public fun Ri32.eq(other: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = this.value.eq(other.value)
+public fun Ri32.eq(other: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = (this.value == other.value)
 
-public fun Constant.eq(other: Ri32, min: I128 = I128(), max: I128 = I128()): Boolean = Int.from(this, min, max).eq(other.value)
+public fun Constant.eq(other: Ri32, min: I128 = I128(), max: I128 = I128()): Boolean = (Int.from(this, min, max) == other.value)
 
-public fun Int.eqPartialEq(other: Ri32, min: I128 = I128(), max: I128 = I128()): Boolean = this.eq(other.value, min, max)
+public fun Int.eqPartialEq(other: Ri32, min: I128 = I128(), max: I128 = I128()): Boolean = (this == other.value)
 
-public fun Ri32.partialCmp(other: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = this.value.partialCmp(other.value)
+public fun Ri32.partialCmp(other: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = kmPartialCompareValues(this.value, other.value)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-public fun Constant.partialCmp(other: Ri32, min: I128 = I128(), max: I128 = I128()): Ordering? = Int.from(this, min, max).partialCmp(other.value)
+public fun Constant.partialCmp(other: Ri32, min: I128 = I128(), max: I128 = I128()): Ordering? = kmPartialCompareValues(Int.from(this, min, max), other.value)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-public fun Int.partialCmpPartialOrd(other: Ri32, min: I128 = I128(), max: I128 = I128()): Ordering? = this.partialCmp(other.value, min, max)
+public fun Int.partialCmpPartialOrd(other: Ri32, min: I128 = I128(), max: I128 = I128()): Ordering? = kmPartialCompareValues(this, other.value)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
 public open class Ri64(
     /**
@@ -2747,7 +2808,7 @@ public open class Ri64(
      * access the raw value directly. (For example, the conversions
      * between Unix epoch day and Gregorian date.)
      */
-    public var min: Long,
+    internal var min: Long,
     /**
      * The maximum possible value computed so far.
      *
@@ -2762,15 +2823,15 @@ public open class Ri64(
      * access the raw value directly. (For example, the conversions
      * between Unix epoch day and Gregorian date.)
      */
-    public var max: Long,
+    internal var max: Long,
 ) : RFrom<Constant, Ri64>, Neg<Ri64>, Add<Constant, Ri64>, AddAssign<Constant>, Sub<Constant, Ri64>, SubAssign<Constant>, Mul<Constant, Ri64>, MulAssign<Constant>, Div<Constant, Ri64>, DivAssign<Constant>, Rem<Constant, Ri64>, RemAssign<Constant> {
     public open fun clone(): Ri64 = Ri64(value, min, max)
 
     public open fun get(): Long =
         run {
-            check(Ri64.contains(this.value, min, max)) { "ri64 val ${this.value} is not in range $MIN..=$MAX" }
-            check(Ri64.contains(this.min, min, max)) { "ri64 min ${this.min} is not in range $MIN..=$MAX" }
-            check(Ri64.contains(this.max, min, max)) { "ri64 max ${this.max} is not in range $MIN..=$MAX" }
+            check(Ri64.contains(this.value, min, max)) { "ri64 val ${this.value} is not in range $min..=$max" }
+            check(Ri64.contains(this.min, min, max)) { "ri64 min ${this.min} is not in range $min..=$max" }
+            check(Ri64.contains(this.max, min, max)) { "ri64 max ${this.max} is not in range $min..=$max" }
             this.value
         }
 
@@ -2804,36 +2865,36 @@ public open class Ri64(
     public open fun abs(): Ri64 =
         run {
             val value = (this.value.checkedAbs() ?: error("absolute value of ri64 value overflowed"))
-            val min = (this.min.checkedAbs() ?: error("absolute value of ri64 minimum overflowed"))
-            val max = (this.max.checkedAbs() ?: error("absolute value of ri64 maximum overflowed"))
-            Ri64(value = value, min = min, max = max)
+            val min1 = (this.min.checkedAbs() ?: error("absolute value of ri64 minimum overflowed"))
+            val max1 = (this.max.checkedAbs() ?: error("absolute value of ri64 maximum overflowed"))
+            Ri64(value = value, min = min1, max = max1)
         }
 
     public open fun signum(): Ri64 =
         run {
             val value = this.value.signum()
-            val min = this.min.signum()
-            val max = this.max.signum()
-            Ri64(value = value, min = min, max = max)
+            val min1 = this.min.signum()
+            val max1 = this.max.signum()
+            Ri64(value = value, min = min1, max = max1)
         }
 
     public open fun min(other: RInto<Ri64>): Ri64 {
         val other1 = other.rinto()
         return run {
-            val value = this.value.min(other1.value)
-            val min = this.value.min(other1.min)
-            val max = this.max.min(other1.max)
-            Ri64(value = value, min = min, max = max)
+            val value = this.value.min(other1.value.toLong())
+            val min1 = this.value.min(other1.min.toLong())
+            val max1 = this.max.min(other1.max.toLong())
+            Ri64(value = value, min = min1, max = max1)
         }
     }
 
     public open fun max(other: RInto<Ri64>): Ri64 {
         val other1 = other.rinto()
         return run {
-            val value = this.value.max(other1.value)
-            val min = this.value.max(other1.min)
-            val max = this.max.max(other1.max)
-            Ri64(value = value, min = min, max = max)
+            val value = this.value.max(other1.value.toLong())
+            val min1 = this.value.max(other1.min.toLong())
+            val max1 = this.max.max(other1.max.toLong())
+            Ri64(value = value, min = min1, max = max1)
         }
     }
 
@@ -2843,9 +2904,9 @@ public open class Ri64(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedDiv(rhs1.value.toLong()) ?: error("dividing(ceil) ri64 values overflowed"))
-            val min = (this.min.checkedDiv(rhs1.min.toLong()) ?: error("dividing(ceil) ri64 minimums overflowed"))
-            val max = (this.max.checkedDiv(rhs1.max.toLong()) ?: error("dividing(ceil) ri64 maximums overflowed"))
-            Ri64(value = value, min = min, max = max)
+            val min1 = (this.min.checkedDiv(rhs1.min.toLong()) ?: error("dividing(ceil) ri64 minimums overflowed"))
+            val max1 = (this.max.checkedDiv(rhs1.max.toLong()) ?: error("dividing(ceil) ri64 maximums overflowed"))
+            Ri64(value = value, min = min1, max = max1)
         }
     }
 
@@ -2853,9 +2914,9 @@ public open class Ri64(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedDivEuclid(rhs1.value.toLong()) ?: error("dividing(ceil) ri64 values overflowed"))
-            val min = (this.min.checkedDivEuclid(rhs1.min.toLong()) ?: error("dividing(ceil) ri64 minimums overflowed"))
-            val max = (this.max.checkedDivEuclid(rhs1.max.toLong()) ?: error("dividing(ceil) ri64 maximums overflowed"))
-            Ri64(value = value, min = min, max = max)
+            val min1 = (this.min.checkedDivEuclid(rhs1.min.toLong()) ?: error("dividing(ceil) ri64 minimums overflowed"))
+            val max1 = (this.max.checkedDivEuclid(rhs1.max.toLong()) ?: error("dividing(ceil) ri64 maximums overflowed"))
+            Ri64(value = value, min = min1, max = max1)
         }
     }
 
@@ -2863,9 +2924,9 @@ public open class Ri64(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedRem(rhs1.value.toLong()) ?: error("modulo(ceil) ri64 values overflowed"))
-            val min = (this.min.checkedRem(rhs1.min.toLong()) ?: error("modulo(ceil) ri64 minimums overflowed"))
-            val max = (this.max.checkedRem(rhs1.max.toLong()) ?: error("modulo(ceil) ri64 maximums overflowed"))
-            Ri64(value = value, min = min, max = max)
+            val min1 = (this.min.checkedRem(rhs1.min.toLong()) ?: error("modulo(ceil) ri64 minimums overflowed"))
+            val max1 = (this.max.checkedRem(rhs1.max.toLong()) ?: error("modulo(ceil) ri64 maximums overflowed"))
+            Ri64(value = value, min = min1, max = max1)
         }
     }
 
@@ -2873,9 +2934,9 @@ public open class Ri64(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedRemEuclid(rhs1.value.toLong()) ?: error("modulo(ceil) ri64 values overflowed"))
-            val min = (this.min.checkedRemEuclid(rhs1.min.toLong()) ?: error("modulo(ceil) ri64 minimums overflowed"))
-            val max = (this.max.checkedRemEuclid(rhs1.max.toLong()) ?: error("modulo(ceil) ri64 maximums overflowed"))
-            Ri64(value = value, min = min, max = max)
+            val min1 = (this.min.checkedRemEuclid(rhs1.min.toLong()) ?: error("modulo(ceil) ri64 minimums overflowed"))
+            val max1 = (this.max.checkedRemEuclid(rhs1.max.toLong()) ?: error("modulo(ceil) ri64 maximums overflowed"))
+            Ri64(value = value, min = min1, max = max1)
         }
     }
 
@@ -2901,9 +2962,9 @@ public open class Ri64(
             if (!Ri64.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingAdd(rhs1.min.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            val max = this.max.saturatingAdd(rhs1.max.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            Ri64(value = value, min = min, max = max)
+            val min1 = this.min.saturatingAdd(rhs1.min.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
+            val max1 = this.max.saturatingAdd(rhs1.max.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
+            Ri64(value = value, min = min1, max = max1)
         }
     }
 
@@ -2914,9 +2975,9 @@ public open class Ri64(
             if (!Ri64.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingSub(rhs1.min.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            val max = this.max.saturatingSub(rhs1.max.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            Ri64(value = value, min = min, max = max)
+            val min1 = this.min.saturatingSub(rhs1.min.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
+            val max1 = this.max.saturatingSub(rhs1.max.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
+            Ri64(value = value, min = min1, max = max1)
         }
     }
 
@@ -2927,9 +2988,9 @@ public open class Ri64(
             if (!Ri64.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingMul(rhs1.min.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            val max = this.max.saturatingMul(rhs1.max.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            Ri64(value = value, min = min, max = max)
+            val min1 = this.min.saturatingMul(rhs1.min.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
+            val max1 = this.max.saturatingMul(rhs1.max.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
+            Ri64(value = value, min = min1, max = max1)
         }
     }
 
@@ -2937,9 +2998,9 @@ public open class Ri64(
         val rhs1 = rhs.rinto()
         return if (Ri64.IS_PRIMITIVE) {
             val value = this.value.wrappingAdd(rhs1.value.toLong())
-            val min = this.min.wrappingAdd(rhs1.min.toLong())
-            val max = this.max.wrappingAdd(rhs1.max.toLong())
-            Ri64(value = value, min = min, max = max)
+            val min1 = this.min.wrappingAdd(rhs1.min.toLong())
+            val max1 = this.max.wrappingAdd(rhs1.max.toLong())
+            Ri64(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -2949,9 +3010,9 @@ public open class Ri64(
         val rhs1 = rhs.rinto()
         return if (Ri64.IS_PRIMITIVE) {
             val value = this.value.wrappingSub(rhs1.value.toLong())
-            val min = this.min.wrappingSub(rhs1.min.toLong())
-            val max = this.max.wrappingSub(rhs1.max.toLong())
-            Ri64(value = value, min = min, max = max)
+            val min1 = this.min.wrappingSub(rhs1.min.toLong())
+            val max1 = this.max.wrappingSub(rhs1.max.toLong())
+            Ri64(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -2961,9 +3022,9 @@ public open class Ri64(
         val rhs1 = rhs.rinto()
         return if (Ri64.IS_PRIMITIVE) {
             val value = this.value.wrappingMul(rhs1.value.toLong())
-            val min = this.min.wrappingMul(rhs1.min.toLong())
-            val max = this.max.wrappingMul(rhs1.max.toLong())
-            Ri64(value = value, min = min, max = max)
+            val min1 = this.min.wrappingMul(rhs1.min.toLong())
+            val max1 = this.max.wrappingMul(rhs1.max.toLong())
+            Ri64(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -2973,9 +3034,9 @@ public open class Ri64(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingAdd(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            val min = this.min.saturatingAdd(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            val max = this.max.saturatingAdd(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            Ri64(value = value, min = min, max = max)
+            val min1 = this.min.saturatingAdd(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
+            val max1 = this.max.saturatingAdd(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
+            Ri64(value = value, min = min1, max = max1)
         }
     }
 
@@ -2983,9 +3044,9 @@ public open class Ri64(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingSub(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            val min = this.min.saturatingSub(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            val max = this.max.saturatingSub(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            Ri64(value = value, min = min, max = max)
+            val min1 = this.min.saturatingSub(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
+            val max1 = this.max.saturatingSub(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
+            Ri64(value = value, min = min1, max = max1)
         }
     }
 
@@ -2993,93 +3054,110 @@ public open class Ri64(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingMul(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            val min = this.min.saturatingMul(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            val max = this.max.saturatingMul(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
-            Ri64(value = value, min = min, max = max)
+            val min1 = this.min.saturatingMul(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
+            val max1 = this.max.saturatingMul(rhs1.value.toLong()).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
+            Ri64(value = value, min = min1, max = max1)
         }
     }
 
     public open fun debug(): RangedDebug = RangedDebug(rint = this.rinto())
 
-    public open fun eq(other: Byte): Boolean = this.eq(Long.from(other, min, max))
+    public override fun rfrom(value: Constant): Ri64 = Companion.rfrom(value)
 
-    public open fun partialCmp(other: Byte): Ordering? = this.partialCmp(Long.from(other, min, max))
+    public open fun eq(other: Byte): Boolean = this.eq(other.toLong())
 
-    public open fun eq(other: Short): Boolean = this.eq(Long.from(other, min, max))
+    public open fun partialCmp(other: Byte): Ordering? = this.partialCmp(other.toLong())
 
-    public open fun partialCmp(other: Short): Ordering? = this.partialCmp(Long.from(other, min, max))
+    public open fun eq(other: Short): Boolean = this.eq(other.toLong())
 
-    public open fun eq(other: Int): Boolean = this.eq(Long.from(other, min, max))
+    public open fun partialCmp(other: Short): Ordering? = this.partialCmp(other.toLong())
 
-    public open fun partialCmp(other: Int): Ordering? = this.partialCmp(Long.from(other, min, max))
+    public open fun eq(other: Int): Boolean = this.eq(other.toLong())
 
-    public open fun eq(other: I128): Boolean = Ri128.rfrom(this).eq(other)
+    public open fun partialCmp(other: Int): Ordering? = this.partialCmp(other.toLong())
 
-    public open fun partialCmp(other: I128): Ordering? = Ri128.rfrom(this).partialCmp(other)
+    public open fun eq(other: I128): Boolean = rfromRi128Min2Max2(this).eq(other)
+
+    public open fun partialCmp(other: I128): Ordering? = rfromRi128Min2Max2(this).partialCmp(other)
 
     public override fun neg(): Ri64 =
         run {
             val value = (this.value.checkedNeg() ?: error("negating ri64 values overflowed"))
-            val min = (this.min.checkedNeg() ?: error("negating ri64 minimums overflowed"))
-            val max = (this.max.checkedNeg() ?: error("negating ri64 maximums overflowed"))
-            Ri64(value = value, min = min, max = max)
+            val min1 = (this.min.checkedNeg() ?: error("negating ri64 minimums overflowed"))
+            val max1 = (this.max.checkedNeg() ?: error("negating ri64 maximums overflowed"))
+            Ri64(value = value, min = min1, max = max1)
         }
 
     public override fun add(rhs: Constant): Ri64 = this.add(Ri64.rfrom(rhs))
 
-    public open fun addAssign(rhs: Constant) {
+    public override fun addAssign(rhs: Constant) {
         this.addAssign(Ri64.rfrom(rhs))
     }
 
     public override fun sub(rhs: Constant): Ri64 = this.sub(Ri64.rfrom(rhs))
 
-    public open fun subAssign(rhs: Constant) {
+    public override fun subAssign(rhs: Constant) {
         this.subAssign(Ri64.rfrom(rhs))
     }
 
     public override fun mul(rhs: Constant): Ri64 = this.mul(Ri64.rfrom(rhs))
 
-    public open fun mulAssign(rhs: Constant) {
+    public override fun mulAssign(rhs: Constant) {
         this.mulAssign(Ri64.rfrom(rhs))
     }
 
     public override operator fun div(rhs: Constant): Ri64 = this.div(Ri64.rfrom(rhs))
 
-    public open fun divAssign(rhs: Constant) {
+    public override fun divAssign(rhs: Constant) {
         this.divAssign(Ri64.rfrom(rhs))
     }
 
     public override operator fun rem(rhs: Constant): Ri64 = this.rem(Ri64.rfrom(rhs))
 
-    public open fun remAssign(rhs: Constant) {
+    public override fun remAssign(rhs: Constant) {
         this.remAssign(Ri64.rfrom(rhs))
     }
 
-    public open fun eq(other: Constant): Boolean = this.value.eq(Long.from(other, min, max), min, max)
+    public open fun eq(other: Constant): Boolean = (this.value == Long.from(other, min, max))
 
-    public open fun eq(other: Long): Boolean = this.value.eq(other, min, max)
+    public open fun eq(other: Long): Boolean = (this.value == other)
 
-    public open fun cmp(other: Ri64): Ordering = this.value.cmp(other.value)
+    public open fun cmp(other: Ri64): Ordering = kmCompareValues(this.value, other.value).let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-    public open fun partialCmp(other: Constant): Ordering? = this.value.partialCmp(Long.from(other, min, max), min, max)
+    public open fun partialCmp(other: Constant): Ordering? = kmPartialCompareValues(this.value, Long.from(other, min, max))?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-    public open fun partialCmp(other: Long): Ordering? = this.value.partialCmp(other, min, max)
+    public open fun partialCmp(other: Long): Ordering? = kmPartialCompareValues(this.value, other)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-    public open fun fmt(f: StringBuilder) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         when (val matchVal = this.checkedAdd(Ri64.N(0))) {
-            null -> f.append("${this}")
+            null -> run { f.append("${this}"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
             else -> {
                 val value = matchVal
-                f.append((value.get()).toString())
+                run { f.append((value.get()).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
             }
         }
-    }
 
-    public open fun fmtDebug(f: StringBuilder) {
-        this.debug().fmt(f)
-    }
+    public open fun fmtDebug(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = this.debug().fmt(f)
 
-    public open fun withoutBounds(): Ri64 = Ri64.rfrom(this)
+    public open fun withoutBounds(): Ri64 = rfromRi64Min2Max2(this)
+
+    public open operator fun compareTo(other: Ri64): Int = when (this.cmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; Ordering.Equal -> 0 }
+
+    public open operator fun compareTo(other: Byte): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Short): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Int): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: I128): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public override operator fun plus(rhs: Constant): Ri64 = this.add(rhs)
+
+    public override operator fun minus(rhs: Constant): Ri64 = this.sub(rhs)
+
+    public open operator fun compareTo(other: Constant): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Long): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
 
     public companion object {
         /**
@@ -3135,13 +3213,13 @@ public open class Ri64(
         /**
          * The min/max values of this type as a constant.
          */
-        public val MIN_CONST: Constant = Constant(Ri64.MIN_REPR.toLong())
+        public val MIN_CONST: Constant = Constant(Ri64.MIN_REPR)
 
-        public val MAX_CONST: Constant = Constant(Ri64.MAX_REPR.toLong())
+        public val MAX_CONST: Constant = Constant(Ri64.MAX_REPR)
 
-        public fun error(what: String, given: Long, min: I128, max: I128): Error = Error.range(what, given, Ri64.MIN_REPR, Ri64.MAX_REPR)
+        public fun error(what: String, given: Long, min: I128 = I128(), max: I128 = I128()): Error = Error.range(what, given, Ri64.MIN_REPR, Ri64.MAX_REPR)
 
-        public fun new(value: Any, min: I128, max: I128): Ri64? {
+        public fun new(value: Any, min: I128 = I128(), max: I128 = I128()): Ri64? {
             val value1 = (value.tryInto().ok() ?: return null)
             if (!Ri64.contains(value1, min, max)) {
                 return null
@@ -3152,72 +3230,73 @@ public open class Ri64(
         /**
          * Like `new`, but monomorphic and works in a `const` context.
          */
-        public fun newConst(value: Long, min: I128, max: I128): Ri64? {
+        public fun newConst(value: Long, min: I128 = I128(), max: I128 = I128()): Ri64? {
             if (!Ri64.contains(value, min, max)) {
                 return null
             }
             return Ri64(value = value, min = Ri64.MIN_REPR, max = Ri64.MAX_REPR)
         }
 
-        public fun tryNew(what: String, value: Any, min: I128, max: I128): Result<Ri64, Error> {
+        public fun tryNew(what: String, value: Any, min: I128 = I128(), max: I128 = I128()): Result<Ri64, Error> {
             val value1 = value.into()
-            val value2 = when (val tryResult = Long.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri64, Error>(Error.range(what, value1, Ri64.MIN_REPR, Ri64.MAX_REPR)) }
+            val value2 = when (val tryResult = Long.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return err(Error.range(what, value1, Ri64.MIN_REPR, Ri64.MAX_REPR)) }
             return (Ri64.new(value2, min, max)?.let { Result.Ok<Ri64, Error>(it) } ?: Result.Err<Ri64, Error>(Ri64.error(what, value2, min, max)))
         }
 
-        public fun tryNew128(what: String, value: Any, min: I128, max: I128): Result<Ri64, Error> {
+        public fun tryNew128(what: String, value: Any, min: I128 = I128(), max: I128 = I128()): Result<Ri64, Error> {
             val value1 = value.into()
-            val value2 = when (val tryResult = Long.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri64, Error>(Error.range(what, value1, Ri64.MIN_REPR, Ri64.MAX_REPR)) }
+            val value2 = when (val tryResult = Long.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return err(Error.range(what, value1, Ri64.MIN_REPR, Ri64.MAX_REPR)) }
             return (Ri64.new(value2, min, max)?.let { Result.Ok<Ri64, Error>(it) } ?: Result.Err<Ri64, Error>(Ri64.error(what, value2, min, max)))
         }
 
-        public fun constrain(value: Any, min: I128, max: I128): Ri64 {
+        public fun constrain(value: Any, min: I128 = I128(), max: I128 = I128()): Ri64 {
             val value1 = value.into().clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)
             return Ri64.newUnchecked(value1, min, max)
         }
 
-        public fun newUnchecked(value: Long, min: I128, max: I128): Ri64 =
+        public fun newUnchecked(value: Long, min: I128 = I128(), max: I128 = I128()): Ri64 =
             run {
                 check(Ri64.contains(value, min, max)) { "val is not in range" }
                 Ri64(value = value, min = Ri64.MIN_REPR, max = Ri64.MAX_REPR)
             }
 
-        public fun n(min: I128, max: I128, value: Long): Ri64 = Ri64(value = value, min = value, max = value)
+        public fun n(min: I128 = I128(), max: I128 = I128(), value: Long): Ri64 = Ri64(value = value, min = value, max = value)
 
-        public fun n128(min: I128, max: I128, value: I128): Ri64 =
+        public fun n128(min: I128 = I128(), max: I128 = I128(), value: I128): Ri64 =
             run {
                 if (!(min <= value && value <= max)) {
                     error("constant out of range")
                 }
-                val value = value.toLong()
-                Ri64(value = value, min = value, max = value)
+                val value1 = value.toLong()
+                Ri64(value = value1, min = value1, max = value1)
             }
 
-        public fun v(min: I128, max: I128, value: Long, start: Long, end: Long): Ri64 = Ri64(value = value, min = start, max = end)
+        public fun v(min: I128 = I128(), max: I128 = I128(), value: Long, start: Long, end: Long): Ri64 = Ri64(value = value, min = start, max = end)
 
-        public fun contains(value: Long, min: I128, max: I128): Boolean = Ri64.MIN_REPR <= value && value <= Ri64.MAX_REPR
+        public fun contains(value: Long, min: I128 = I128(), max: I128 = I128()): Boolean = Ri64.MIN_REPR <= value && value <= Ri64.MAX_REPR
 
-        public fun vary(numbers: List<Ri64>, with: (List<Ri64>) -> Ri64, min: I128, max: I128, n: Int = 0, min2: I128 = I128(), max2: I128 = I128()): Ri64 {
-            val result = Ri64.varyMany(numbers, { numbers1 -> listOf(with(numbers1)) })
+        public fun vary(numbers: List<Ri64>, with: (List<Ri64>) -> Ri64, min: I128 = I128(), max: I128 = I128(), n: Int = numbers.size, min2: I128 = I128(), max2: I128 = I128()): Ri64 {
+            val sliceVal = Ri64.varyMany(numbers, { numbers1 -> listOf(with(numbers1)) }, min, max, n)
+            val result = sliceVal[0]
             return result
         }
 
-        public fun varyMany(numbers: List<Ri64>, with: (List<Ri64>) -> List<Ri64>, min: I128, max: I128, n: Int = 0, m: Int = 0, min2: I128 = I128(), max2: I128 = I128()): List<Ri64> =
+        public fun varyMany(numbers: List<Ri64>, with: (List<Ri64>) -> List<Ri64>, min: I128 = I128(), max: I128 = I128(), n: Int = numbers.size, m: Int = 0, min2: I128 = I128(), max2: I128 = I128()): List<Ri64> =
             run {
                 val vals = with(numbers)
-                val mins = with(numbers.map({ n -> Ri64(value = n.min, min = n.min, max = n.max) }))
-                val maxs = with(numbers.map({ n -> Ri64(value = n.max, min = n.min, max = n.max) }))
+                val mins = with(numbers.map({ n1 -> Ri64(value = n1.min, min = n1.min, max = n1.max) }))
+                val maxs = with(numbers.map({ n1 -> Ri64(value = n1.max, min = n1.min, max = n1.max) }))
                 val result = MutableList(m) { Ri64.MIN_SELF }
                 val it = ((vals.zip(mins)).zip(maxs)).mapIndexed { index, item -> Pair(index, item) }
-                for ((i, value, min, max) in it) {
-                    result[i] = Ri64(value = value.value, min = min.value, max = max.value)
+                for ((i, value, min1, max1) in it) {
+                    result[i] = Ri64(value = value.value, min = min1.value, max = max1.value)
                 }
                 result
             }
 
-        public fun rfrom(c: Constant, min: I128, max: I128): Ri64 =
+        public fun rfrom(c: Constant, min: I128 = I128(), max: I128 = I128()): Ri64 =
             run {
-                val value = when (val tryResult = Long.tryFrom(c.value())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error((c).toString() + " does not fit in " + ("ri64").toString()) }
+                val value = when (val tryResult = Result.Ok<Long, Nothing>(c.value())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error((c).toString() + " does not fit in " + "ri64") }
                 Ri64(value = value, min = value, max = value)
             }
     }
@@ -3232,22 +3311,22 @@ public fun Long.Companion.from(r: Ri64, min: I128 = I128(), max: I128 = I128()):
 public fun tryRfromRi64Min2Max2(what: String, r: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Result<Ri64, Error> {
     return run {
         if (!Ri64.contains(r.value)) {
-            return Result.Err<Ri64, Error>(Ri64.error(what, r.value))
+            return err(Ri64.error(what, r.value))
         }
         Result.Ok<Ri64, Error>(Ri64(value = r.value, min = r.min.clamp(Ri64.MIN_REPR, Ri64.MAX_REPR), max = r.max.clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)))
     }
 }
 
-public fun rfromRi64Min2Max2(r: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri64 = Ri64(value = Long.from(r.value), min = Long.from(r.min), max = Long.from(r.max))
+public fun rfromRi64Min2Max2(r: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri64 = Ri64(value = r.value.toLong(), min = r.min.toLong(), max = r.max.toLong())
 
 public fun rfromByte(r: Ri64, min: I128 = I128(), max: I128 = I128()): Byte =
     run {
-        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri64").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri8").toString()) }
+        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri64" + " value " + (r.value) + " does not fit in " + "ri8") }
         if (Byte.tryFrom(r.min).isErr()) {
-            error(("ri64").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri8").toString())
+            error("ri64" + " min value " + (r.min) + " does not fit in " + "ri8")
         }
         if (Byte.tryFrom(r.max).isErr()) {
-            error(("ri64").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri8").toString())
+            error("ri64" + " max value " + (r.max) + " does not fit in " + "ri8")
         }
         value
     }
@@ -3256,11 +3335,11 @@ public fun Byte.Companion.from(r: Ri64, min: I128 = I128(), max: I128 = I128()):
 
 public fun tryRfromRi64Min2Max2(what: String, r: Ri8, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Result<Ri64, Error> {
     return run {
-        val value = Long.from(r.value)
+        val value = r.value.toLong()
         if (!Ri64.contains(value)) {
-            return Result.Err<Ri64, Error>(Ri64.error(what, value))
+            return err(Ri64.error(what, value))
         }
-        Result.Ok<Ri64, Error>(Ri64(value = value, min = Long.from(r.min).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR), max = Long.from(r.max).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)))
+        Result.Ok<Ri64, Error>(Ri64(value = value, min = r.min.toLong().clamp(Ri64.MIN_REPR, Ri64.MAX_REPR), max = r.max.toLong().clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)))
     }
 }
 
@@ -3298,16 +3377,16 @@ public fun Ri64.remAssign(rhs: Ri8, min1: I128 = I128(), max1: I128 = I128(), mi
     this.remAssign(Ri64.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 }
 
-public fun rfromRi64Min2Max2(r: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri64 = Ri64(value = Long.from(r.value), min = Long.from(r.min), max = Long.from(r.max))
+public fun rfromRi64Min2Max2(r: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri64 = Ri64(value = r.value.toLong(), min = r.min.toLong(), max = r.max.toLong())
 
 public fun rfromShort(r: Ri64, min: I128 = I128(), max: I128 = I128()): Short =
     run {
-        val value = when (val tryResult = Short.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri64").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri16").toString()) }
+        val value = when (val tryResult = Short.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri64" + " value " + (r.value) + " does not fit in " + "ri16") }
         if (Short.tryFrom(r.min).isErr()) {
-            error(("ri64").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri16").toString())
+            error("ri64" + " min value " + (r.min) + " does not fit in " + "ri16")
         }
         if (Short.tryFrom(r.max).isErr()) {
-            error(("ri64").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri16").toString())
+            error("ri64" + " max value " + (r.max) + " does not fit in " + "ri16")
         }
         value
     }
@@ -3316,11 +3395,11 @@ public fun Short.Companion.from(r: Ri64, min: I128 = I128(), max: I128 = I128())
 
 public fun tryRfromRi64Min2Max2(what: String, r: Ri16, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Result<Ri64, Error> {
     return run {
-        val value = Long.from(r.value)
+        val value = r.value.toLong()
         if (!Ri64.contains(value)) {
-            return Result.Err<Ri64, Error>(Ri64.error(what, value))
+            return err(Ri64.error(what, value))
         }
-        Result.Ok<Ri64, Error>(Ri64(value = value, min = Long.from(r.min).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR), max = Long.from(r.max).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)))
+        Result.Ok<Ri64, Error>(Ri64(value = value, min = r.min.toLong().clamp(Ri64.MIN_REPR, Ri64.MAX_REPR), max = r.max.toLong().clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)))
     }
 }
 
@@ -3358,16 +3437,16 @@ public fun Ri64.remAssign(rhs: Ri16, min1: I128 = I128(), max1: I128 = I128(), m
     this.remAssign(Ri64.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 }
 
-public fun rfromRi64Min2Max2(r: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri64 = Ri64(value = Long.from(r.value), min = Long.from(r.min), max = Long.from(r.max))
+public fun rfromRi64Min2Max2(r: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri64 = Ri64(value = r.value.toLong(), min = r.min.toLong(), max = r.max.toLong())
 
 public fun rfromInt(r: Ri64, min: I128 = I128(), max: I128 = I128()): Int =
     run {
-        val value = when (val tryResult = Int.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri64").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri32").toString()) }
+        val value = when (val tryResult = Int.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri64" + " value " + (r.value) + " does not fit in " + "ri32") }
         if (Int.tryFrom(r.min).isErr()) {
-            error(("ri64").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri32").toString())
+            error("ri64" + " min value " + (r.min) + " does not fit in " + "ri32")
         }
         if (Int.tryFrom(r.max).isErr()) {
-            error(("ri64").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri32").toString())
+            error("ri64" + " max value " + (r.max) + " does not fit in " + "ri32")
         }
         value
     }
@@ -3376,11 +3455,11 @@ public fun Int.Companion.from(r: Ri64, min: I128 = I128(), max: I128 = I128()): 
 
 public fun tryRfromRi64Min2Max2(what: String, r: Ri32, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Result<Ri64, Error> {
     return run {
-        val value = Long.from(r.value)
+        val value = r.value.toLong()
         if (!Ri64.contains(value)) {
-            return Result.Err<Ri64, Error>(Ri64.error(what, value))
+            return err(Ri64.error(what, value))
         }
-        Result.Ok<Ri64, Error>(Ri64(value = value, min = Long.from(r.min).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR), max = Long.from(r.max).clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)))
+        Result.Ok<Ri64, Error>(Ri64(value = value, min = r.min.toLong().clamp(Ri64.MIN_REPR, Ri64.MAX_REPR), max = r.max.toLong().clamp(Ri64.MIN_REPR, Ri64.MAX_REPR)))
     }
 }
 
@@ -3420,9 +3499,9 @@ public fun Ri64.remAssign(rhs: Ri32, min1: I128 = I128(), max1: I128 = I128(), m
 
 public fun rfromRi64Min2Max2(r: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri64 =
     run {
-        val value = when (val tryResult = Long.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri64").toString()) }
-        val min = when (val tryResult1 = Long.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri64").toString()) }
-        val max = when (val tryResult2 = Long.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri64").toString()) }
+        val value = when (val tryResult = Long.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri128" + " value " + (r.value) + " does not fit in " + "ri64") }
+        val min = when (val tryResult1 = Long.tryFrom(r.min)) { is Result.Ok<*, *> -> tryResult1.okValue(); is Result.Err<*, *> -> error("ri128" + " min value " + (r.min) + " does not fit in " + "ri64") }
+        val max = when (val tryResult2 = Long.tryFrom(r.max)) { is Result.Ok<*, *> -> tryResult2.okValue(); is Result.Err<*, *> -> error("ri128" + " max value " + (r.max) + " does not fit in " + "ri64") }
         Ri64(value = value, min = min, max = max)
     }
 
@@ -3435,9 +3514,9 @@ public fun tryRfromRi64Min2Max2(what: String, r: Ri128, min1: I128 = I128(), max
         val value =
             when (val tryResult = Long.tryFrom(r.value).mapErr({
                 Error.range(what, r.value, min2, max2)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri64, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ri64, Error>(tryResult.errValue()) }
         if (!Ri64.contains(value)) {
-            return Result.Err<Ri64, Error>(Ri64.error(what, value))
+            return err(Ri64.error(what, value))
         }
         val min =
             Long.tryFrom(r.min).unwrapOrElse({
@@ -3461,9 +3540,9 @@ public fun tryRfromRi64Min2Max2(what: String, r: Ri128, min1: I128 = I128(), max
     }
 }
 
-public fun Ri64.eq(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = Ri128.rfrom(this, min1, max1, min2, max2).eq(other)
+public fun Ri64.eq(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = rfromRi128Min2Max2(this).eq(other, min1, max1, min2, max2)
 
-public fun Ri64.partialCmp(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = Ri128.rfrom(this, min1, max1, min2, max2).partialCmp(other)
+public fun Ri64.partialCmp(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = rfromRi128Min2Max2(this).partialCmp(other, min1, max1, min2, max2)
 
 public fun Ri64.add(rhs: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ri64 = this.add(Ri64.rfrom(rhs, min1, max1, min2, max2), min1, max1, min2, max2)
 
@@ -3560,27 +3639,27 @@ public fun Ri64.remAssign(rhs: Ri64, min1: I128 = I128(), max1: I128 = I128(), m
     selfMut = selfMut.rem(rhs, min1, max1, min2, max2)
 }
 
-public fun Constant.add(rhs: Ri64, min: I128 = I128(), max: I128 = I128()): Ri64 = Ri64.rfrom(this).add(rhs)
+public fun Constant.add(rhs: Ri64, min: I128 = I128(), max: I128 = I128()): Ri64 = rfromRi64Min2Max2(this).add(rhs)
 
-public fun Constant.sub(rhs: Ri64, min: I128 = I128(), max: I128 = I128()): Ri64 = Ri64.rfrom(this).sub(rhs)
+public fun Constant.sub(rhs: Ri64, min: I128 = I128(), max: I128 = I128()): Ri64 = rfromRi64Min2Max2(this).sub(rhs)
 
-public fun Constant.mul(rhs: Ri64, min: I128 = I128(), max: I128 = I128()): Ri64 = Ri64.rfrom(this).mul(rhs)
+public fun Constant.mul(rhs: Ri64, min: I128 = I128(), max: I128 = I128()): Ri64 = rfromRi64Min2Max2(this).mul(rhs)
 
-public fun Constant.div(rhs: Ri64, min: I128 = I128(), max: I128 = I128()): Ri64 = Ri64.rfrom(this).div(rhs)
+public fun Constant.div(rhs: Ri64, min: I128 = I128(), max: I128 = I128()): Ri64 = rfromRi64Min2Max2(this).div(rhs)
 
-public fun Constant.rem(rhs: Ri64, min: I128 = I128(), max: I128 = I128()): Ri64 = Ri64.rfrom(this).rem(rhs)
+public fun Constant.rem(rhs: Ri64, min: I128 = I128(), max: I128 = I128()): Ri64 = rfromRi64Min2Max2(this).rem(rhs)
 
-public fun Ri64.eq(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = this.value.eq(other.value)
+public fun Ri64.eq(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = (this.value == other.value)
 
-public fun Constant.eq(other: Ri64, min: I128 = I128(), max: I128 = I128()): Boolean = Long.from(this, min, max).eq(other.value)
+public fun Constant.eq(other: Ri64, min: I128 = I128(), max: I128 = I128()): Boolean = (Long.from(this, min, max) == other.value)
 
-public fun Long.eqPartialEq(other: Ri64, min: I128 = I128(), max: I128 = I128()): Boolean = this.eq(other.value, min, max)
+public fun Long.eqPartialEq(other: Ri64, min: I128 = I128(), max: I128 = I128()): Boolean = (this == other.value)
 
-public fun Ri64.partialCmp(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = this.value.partialCmp(other.value)
+public fun Ri64.partialCmp(other: Ri64, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = kmPartialCompareValues(this.value, other.value)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-public fun Constant.partialCmp(other: Ri64, min: I128 = I128(), max: I128 = I128()): Ordering? = Long.from(this, min, max).partialCmp(other.value)
+public fun Constant.partialCmp(other: Ri64, min: I128 = I128(), max: I128 = I128()): Ordering? = kmPartialCompareValues(Long.from(this, min, max), other.value)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
-public fun Long.partialCmpPartialOrd(other: Ri64, min: I128 = I128(), max: I128 = I128()): Ordering? = this.partialCmp(other.value, min, max)
+public fun Long.partialCmpPartialOrd(other: Ri64, min: I128 = I128(), max: I128 = I128()): Ordering? = kmPartialCompareValues(this, other.value)?.let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
 
 public open class Ri128(
     /**
@@ -3607,7 +3686,7 @@ public open class Ri128(
      * access the raw value directly. (For example, the conversions
      * between Unix epoch day and Gregorian date.)
      */
-    public var min: I128,
+    internal var min: I128,
     /**
      * The maximum possible value computed so far.
      *
@@ -3622,15 +3701,15 @@ public open class Ri128(
      * access the raw value directly. (For example, the conversions
      * between Unix epoch day and Gregorian date.)
      */
-    public var max: I128,
+    internal var max: I128,
 ) : RFrom<Constant, Ri128>, Neg<Ri128>, Add<Constant, Ri128>, AddAssign<Constant>, Sub<Constant, Ri128>, SubAssign<Constant>, Mul<Constant, Ri128>, MulAssign<Constant>, Div<Constant, Ri128>, DivAssign<Constant>, Rem<Constant, Ri128>, RemAssign<Constant> {
     public open fun clone(): Ri128 = Ri128(value, min, max)
 
     public open fun get(): I128 =
         run {
-            check(Ri128.contains(this.value, min, max)) { "ri128 val ${this.value} is not in range $MIN..=$MAX" }
-            check(Ri128.contains(this.min, min, max)) { "ri128 min ${this.min} is not in range $MIN..=$MAX" }
-            check(Ri128.contains(this.max, min, max)) { "ri128 max ${this.max} is not in range $MIN..=$MAX" }
+            check(Ri128.contains(this.value, min, max)) { "ri128 val ${this.value} is not in range $min..=$max" }
+            check(Ri128.contains(this.min, min, max)) { "ri128 min ${this.min} is not in range $min..=$max" }
+            check(Ri128.contains(this.max, min, max)) { "ri128 max ${this.max} is not in range $min..=$max" }
             this.value
         }
 
@@ -3664,26 +3743,26 @@ public open class Ri128(
     public open fun abs(): Ri128 =
         run {
             val value = (this.value.checkedAbs() ?: error("absolute value of ri128 value overflowed"))
-            val min = (this.min.checkedAbs() ?: error("absolute value of ri128 minimum overflowed"))
-            val max = (this.max.checkedAbs() ?: error("absolute value of ri128 maximum overflowed"))
-            Ri128(value = value, min = min, max = max)
+            val min1 = (this.min.checkedAbs() ?: error("absolute value of ri128 minimum overflowed"))
+            val max1 = (this.max.checkedAbs() ?: error("absolute value of ri128 maximum overflowed"))
+            Ri128(value = value, min = min1, max = max1)
         }
 
     public open fun signum(): Ri128 =
         run {
             val value = this.value.signum()
-            val min = this.min.signum()
-            val max = this.max.signum()
-            Ri128(value = value, min = min, max = max)
+            val min1 = this.min.signum()
+            val max1 = this.max.signum()
+            Ri128(value = value, min = min1, max = max1)
         }
 
     public open fun min(other: RInto<Ri128>): Ri128 {
         val other1 = other.rinto()
         return run {
             val value = this.value.min(other1.value)
-            val min = this.value.min(other1.min)
-            val max = this.max.min(other1.max)
-            Ri128(value = value, min = min, max = max)
+            val min1 = this.value.min(other1.min)
+            val max1 = this.max.min(other1.max)
+            Ri128(value = value, min = min1, max = max1)
         }
     }
 
@@ -3691,9 +3770,9 @@ public open class Ri128(
         val other1 = other.rinto()
         return run {
             val value = this.value.max(other1.value)
-            val min = this.value.max(other1.min)
-            val max = this.max.max(other1.max)
-            Ri128(value = value, min = min, max = max)
+            val min1 = this.value.max(other1.min)
+            val max1 = this.max.max(other1.max)
+            Ri128(value = value, min = min1, max = max1)
         }
     }
 
@@ -3703,9 +3782,9 @@ public open class Ri128(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedDiv(rhs1.value) ?: error("dividing(ceil) ri128 values overflowed"))
-            val min = (this.min.checkedDiv(rhs1.min) ?: error("dividing(ceil) ri128 minimums overflowed"))
-            val max = (this.max.checkedDiv(rhs1.max) ?: error("dividing(ceil) ri128 maximums overflowed"))
-            Ri128(value = value, min = min, max = max)
+            val min1 = (this.min.checkedDiv(rhs1.min) ?: error("dividing(ceil) ri128 minimums overflowed"))
+            val max1 = (this.max.checkedDiv(rhs1.max) ?: error("dividing(ceil) ri128 maximums overflowed"))
+            Ri128(value = value, min = min1, max = max1)
         }
     }
 
@@ -3713,9 +3792,9 @@ public open class Ri128(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedDivEuclid(rhs1.value) ?: error("dividing(ceil) ri128 values overflowed"))
-            val min = (this.min.checkedDivEuclid(rhs1.min) ?: error("dividing(ceil) ri128 minimums overflowed"))
-            val max = (this.max.checkedDivEuclid(rhs1.max) ?: error("dividing(ceil) ri128 maximums overflowed"))
-            Ri128(value = value, min = min, max = max)
+            val min1 = (this.min.checkedDivEuclid(rhs1.min) ?: error("dividing(ceil) ri128 minimums overflowed"))
+            val max1 = (this.max.checkedDivEuclid(rhs1.max) ?: error("dividing(ceil) ri128 maximums overflowed"))
+            Ri128(value = value, min = min1, max = max1)
         }
     }
 
@@ -3723,9 +3802,9 @@ public open class Ri128(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedRem(rhs1.value) ?: error("modulo(ceil) ri128 values overflowed"))
-            val min = (this.min.checkedRem(rhs1.min) ?: error("modulo(ceil) ri128 minimums overflowed"))
-            val max = (this.max.checkedRem(rhs1.max) ?: error("modulo(ceil) ri128 maximums overflowed"))
-            Ri128(value = value, min = min, max = max)
+            val min1 = (this.min.checkedRem(rhs1.min) ?: error("modulo(ceil) ri128 minimums overflowed"))
+            val max1 = (this.max.checkedRem(rhs1.max) ?: error("modulo(ceil) ri128 maximums overflowed"))
+            Ri128(value = value, min = min1, max = max1)
         }
     }
 
@@ -3733,9 +3812,9 @@ public open class Ri128(
         val rhs1 = rhs.rinto()
         return run {
             val value = (this.value.checkedRemEuclid(rhs1.value) ?: error("modulo(ceil) ri128 values overflowed"))
-            val min = (this.min.checkedRemEuclid(rhs1.min) ?: error("modulo(ceil) ri128 minimums overflowed"))
-            val max = (this.max.checkedRemEuclid(rhs1.max) ?: error("modulo(ceil) ri128 maximums overflowed"))
-            Ri128(value = value, min = min, max = max)
+            val min1 = (this.min.checkedRemEuclid(rhs1.min) ?: error("modulo(ceil) ri128 minimums overflowed"))
+            val max1 = (this.max.checkedRemEuclid(rhs1.max) ?: error("modulo(ceil) ri128 maximums overflowed"))
+            Ri128(value = value, min = min1, max = max1)
         }
     }
 
@@ -3761,9 +3840,9 @@ public open class Ri128(
             if (!Ri128.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingAdd(rhs1.min).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            val max = this.max.saturatingAdd(rhs1.max).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            Ri128(value = value, min = min, max = max)
+            val min1 = this.min.saturatingAdd(rhs1.min).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
+            val max1 = this.max.saturatingAdd(rhs1.max).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
+            Ri128(value = value, min = min1, max = max1)
         }
     }
 
@@ -3774,9 +3853,9 @@ public open class Ri128(
             if (!Ri128.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingSub(rhs1.min).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            val max = this.max.saturatingSub(rhs1.max).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            Ri128(value = value, min = min, max = max)
+            val min1 = this.min.saturatingSub(rhs1.min).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
+            val max1 = this.max.saturatingSub(rhs1.max).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
+            Ri128(value = value, min = min1, max = max1)
         }
     }
 
@@ -3787,9 +3866,9 @@ public open class Ri128(
             if (!Ri128.contains(value, min, max)) {
                 return null
             }
-            val min = this.min.saturatingMul(rhs1.min).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            val max = this.max.saturatingMul(rhs1.max).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            Ri128(value = value, min = min, max = max)
+            val min1 = this.min.saturatingMul(rhs1.min).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
+            val max1 = this.max.saturatingMul(rhs1.max).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
+            Ri128(value = value, min = min1, max = max1)
         }
     }
 
@@ -3797,9 +3876,9 @@ public open class Ri128(
         val rhs1 = rhs.rinto()
         return if (Ri128.IS_PRIMITIVE) {
             val value = this.value.wrappingAdd(rhs1.value)
-            val min = this.min.wrappingAdd(rhs1.min)
-            val max = this.max.wrappingAdd(rhs1.max)
-            Ri128(value = value, min = min, max = max)
+            val min1 = this.min.wrappingAdd(rhs1.min)
+            val max1 = this.max.wrappingAdd(rhs1.max)
+            Ri128(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -3809,9 +3888,9 @@ public open class Ri128(
         val rhs1 = rhs.rinto()
         return if (Ri128.IS_PRIMITIVE) {
             val value = this.value.wrappingSub(rhs1.value)
-            val min = this.min.wrappingSub(rhs1.min)
-            val max = this.max.wrappingSub(rhs1.max)
-            Ri128(value = value, min = min, max = max)
+            val min1 = this.min.wrappingSub(rhs1.min)
+            val max1 = this.max.wrappingSub(rhs1.max)
+            Ri128(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -3821,9 +3900,9 @@ public open class Ri128(
         val rhs1 = rhs.rinto()
         return if (Ri128.IS_PRIMITIVE) {
             val value = this.value.wrappingMul(rhs1.value)
-            val min = this.min.wrappingMul(rhs1.min)
-            val max = this.max.wrappingMul(rhs1.max)
-            Ri128(value = value, min = min, max = max)
+            val min1 = this.min.wrappingMul(rhs1.min)
+            val max1 = this.max.wrappingMul(rhs1.max)
+            Ri128(value = value, min = min1, max = max1)
         } else {
             error("wrapping arithmetic for non-primitive ranged integers is not implemented yet")
         }
@@ -3833,9 +3912,9 @@ public open class Ri128(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingAdd(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            val min = this.min.saturatingAdd(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            val max = this.max.saturatingAdd(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            Ri128(value = value, min = min, max = max)
+            val min1 = this.min.saturatingAdd(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
+            val max1 = this.max.saturatingAdd(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
+            Ri128(value = value, min = min1, max = max1)
         }
     }
 
@@ -3843,9 +3922,9 @@ public open class Ri128(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingSub(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            val min = this.min.saturatingSub(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            val max = this.max.saturatingSub(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            Ri128(value = value, min = min, max = max)
+            val min1 = this.min.saturatingSub(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
+            val max1 = this.max.saturatingSub(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
+            Ri128(value = value, min = min1, max = max1)
         }
     }
 
@@ -3853,13 +3932,15 @@ public open class Ri128(
         val rhs1 = rhs.rinto()
         return run {
             val value = this.value.saturatingMul(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            val min = this.min.saturatingMul(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            val max = this.max.saturatingMul(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
-            Ri128(value = value, min = min, max = max)
+            val min1 = this.min.saturatingMul(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
+            val max1 = this.max.saturatingMul(rhs1.value).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
+            Ri128(value = value, min = min1, max = max1)
         }
     }
 
     public open fun debug(): RangedDebug = RangedDebug(rint = this.rinto())
+
+    public override fun rfrom(value: Constant): Ri128 = Companion.rfrom(value)
 
     public open fun eq(other: Byte): Boolean = this.eq(I128.from(other, min, max))
 
@@ -3880,38 +3961,38 @@ public open class Ri128(
     public override fun neg(): Ri128 =
         run {
             val value = (this.value.checkedNeg() ?: error("negating ri128 values overflowed"))
-            val min = (this.min.checkedNeg() ?: error("negating ri128 minimums overflowed"))
-            val max = (this.max.checkedNeg() ?: error("negating ri128 maximums overflowed"))
-            Ri128(value = value, min = min, max = max)
+            val min1 = (this.min.checkedNeg() ?: error("negating ri128 minimums overflowed"))
+            val max1 = (this.max.checkedNeg() ?: error("negating ri128 maximums overflowed"))
+            Ri128(value = value, min = min1, max = max1)
         }
 
     public override fun add(rhs: Constant): Ri128 = this.add(Ri128.rfrom(rhs))
 
-    public open fun addAssign(rhs: Constant) {
+    public override fun addAssign(rhs: Constant) {
         this.addAssign(Ri128.rfrom(rhs))
     }
 
     public override fun sub(rhs: Constant): Ri128 = this.sub(Ri128.rfrom(rhs))
 
-    public open fun subAssign(rhs: Constant) {
+    public override fun subAssign(rhs: Constant) {
         this.subAssign(Ri128.rfrom(rhs))
     }
 
     public override fun mul(rhs: Constant): Ri128 = this.mul(Ri128.rfrom(rhs))
 
-    public open fun mulAssign(rhs: Constant) {
+    public override fun mulAssign(rhs: Constant) {
         this.mulAssign(Ri128.rfrom(rhs))
     }
 
     public override operator fun div(rhs: Constant): Ri128 = this.div(Ri128.rfrom(rhs))
 
-    public open fun divAssign(rhs: Constant) {
+    public override fun divAssign(rhs: Constant) {
         this.divAssign(Ri128.rfrom(rhs))
     }
 
     public override operator fun rem(rhs: Constant): Ri128 = this.rem(Ri128.rfrom(rhs))
 
-    public open fun remAssign(rhs: Constant) {
+    public override fun remAssign(rhs: Constant) {
         this.remAssign(Ri128.rfrom(rhs))
     }
 
@@ -3925,21 +4006,36 @@ public open class Ri128(
 
     public open fun partialCmp(other: I128): Ordering? = this.value.partialCmp(other, min, max)
 
-    public open fun fmt(f: StringBuilder) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         when (val matchVal = this.checkedAdd(Ri128.N(0))) {
-            null -> f.append("${this}")
+            null -> run { f.append("${this}"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
             else -> {
                 val value = matchVal
-                f.append((value.get()).toString())
+                run { f.append((value.get()).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
             }
         }
-    }
 
-    public open fun fmtDebug(f: StringBuilder) {
-        this.debug().fmt(f)
-    }
+    public open fun fmtDebug(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = this.debug().fmt(f)
 
-    public open fun withoutBounds(): Ri128 = Ri128.rfrom(this)
+    public open fun withoutBounds(): Ri128 = rfromRi128Min2Max2(this)
+
+    public open operator fun compareTo(other: Ri128): Int = when (this.cmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; Ordering.Equal -> 0 }
+
+    public open operator fun compareTo(other: Byte): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Short): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Int): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: Long): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public override operator fun plus(rhs: Constant): Ri128 = this.add(rhs)
+
+    public override operator fun minus(rhs: Constant): Ri128 = this.sub(rhs)
+
+    public open operator fun compareTo(other: Constant): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
+
+    public open operator fun compareTo(other: I128): Int = when (this.partialCmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; else -> 0 }
 
     public companion object {
         /**
@@ -3999,9 +4095,9 @@ public open class Ri128(
 
         public val MAX_CONST: Constant = Constant(Ri128.MAX_REPR.toLong())
 
-        public fun error(what: String, given: I128, min: I128, max: I128): Error = Error.range(what, given, Ri128.MIN_REPR, Ri128.MAX_REPR)
+        public fun error(what: String, given: I128, min: I128 = I128(), max: I128 = I128()): Error = Error.range(what, given, Ri128.MIN_REPR, Ri128.MAX_REPR)
 
-        public fun new(value: Any, min: I128, max: I128): Ri128? {
+        public fun new(value: Any, min: I128 = I128(), max: I128 = I128()): Ri128? {
             val value1 = (value.tryInto().ok() ?: return null)
             if (!Ri128.contains(value1, min, max)) {
                 return null
@@ -4012,72 +4108,73 @@ public open class Ri128(
         /**
          * Like `new`, but monomorphic and works in a `const` context.
          */
-        public fun newConst(value: I128, min: I128, max: I128): Ri128? {
+        public fun newConst(value: I128, min: I128 = I128(), max: I128 = I128()): Ri128? {
             if (!Ri128.contains(value, min, max)) {
                 return null
             }
             return Ri128(value = value, min = Ri128.MIN_REPR, max = Ri128.MAX_REPR)
         }
 
-        public fun tryNew(what: String, value: Any, min: I128, max: I128): Result<Ri128, Error> {
+        public fun tryNew(what: String, value: Any, min: I128 = I128(), max: I128 = I128()): Result<Ri128, Error> {
             val value1 = value.into()
-            val value2 = when (val tryResult = I128.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri128, Error>(Error.range(what, value1, Ri128.MIN_REPR, Ri128.MAX_REPR)) }
+            val value2 = when (val tryResult = I128.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return err(Error.range(what, value1, Ri128.MIN_REPR, Ri128.MAX_REPR)) }
             return (Ri128.new(value2, min, max)?.let { Result.Ok<Ri128, Error>(it) } ?: Result.Err<Ri128, Error>(Ri128.error(what, value2, min, max)))
         }
 
-        public fun tryNew128(what: String, value: Any, min: I128, max: I128): Result<Ri128, Error> {
+        public fun tryNew128(what: String, value: Any, min: I128 = I128(), max: I128 = I128()): Result<Ri128, Error> {
             val value1 = value.into()
-            val value2 = when (val tryResult = I128.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ri128, Error>(Error.range(what, value1, Ri128.MIN_REPR, Ri128.MAX_REPR)) }
+            val value2 = when (val tryResult = I128.tryFrom(value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return err(Error.range(what, value1, Ri128.MIN_REPR, Ri128.MAX_REPR)) }
             return (Ri128.new(value2, min, max)?.let { Result.Ok<Ri128, Error>(it) } ?: Result.Err<Ri128, Error>(Ri128.error(what, value2, min, max)))
         }
 
-        public fun constrain(value: Any, min: I128, max: I128): Ri128 {
+        public fun constrain(value: Any, min: I128 = I128(), max: I128 = I128()): Ri128 {
             val value1 = value.into().clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)
             return Ri128.newUnchecked(value1, min, max)
         }
 
-        public fun newUnchecked(value: I128, min: I128, max: I128): Ri128 =
+        public fun newUnchecked(value: I128, min: I128 = I128(), max: I128 = I128()): Ri128 =
             run {
                 check(Ri128.contains(value, min, max)) { "val is not in range" }
                 Ri128(value = value, min = Ri128.MIN_REPR, max = Ri128.MAX_REPR)
             }
 
-        public fun n(min: I128, max: I128, value: I128): Ri128 = Ri128(value = value, min = value, max = value)
+        public fun n(min: I128 = I128(), max: I128 = I128(), value: I128): Ri128 = Ri128(value = value, min = value, max = value)
 
-        public fun n128(min: I128, max: I128, value: I128): Ri128 =
+        public fun n128(min: I128 = I128(), max: I128 = I128(), value: I128): Ri128 =
             run {
                 if (!(min <= value && value <= max)) {
                     error("constant out of range")
                 }
-                val value = value
-                Ri128(value = value, min = value, max = value)
+                val value1 = value
+                Ri128(value = value1, min = value1, max = value1)
             }
 
-        public fun v(min: I128, max: I128, value: I128, start: I128, end: I128): Ri128 = Ri128(value = value, min = start, max = end)
+        public fun v(min: I128 = I128(), max: I128 = I128(), value: I128, start: I128, end: I128): Ri128 = Ri128(value = value, min = start, max = end)
 
-        public fun contains(value: I128, min: I128, max: I128): Boolean = Ri128.MIN_REPR <= value && value <= Ri128.MAX_REPR
+        public fun contains(value: I128, min: I128 = I128(), max: I128 = I128()): Boolean = Ri128.MIN_REPR <= value && value <= Ri128.MAX_REPR
 
-        public fun vary(numbers: List<Ri128>, with: (List<Ri128>) -> Ri128, min: I128, max: I128, n: Int = 0, min2: I128 = I128(), max2: I128 = I128()): Ri128 {
-            val result = Ri128.varyMany(numbers, { numbers1 -> listOf(with(numbers1)) })
+        public fun vary(numbers: List<Ri128>, with: (List<Ri128>) -> Ri128, min: I128 = I128(), max: I128 = I128(), n: Int = numbers.size, min2: I128 = I128(), max2: I128 = I128()): Ri128 {
+            val sliceVal = Ri128.varyMany(numbers, { numbers1 -> listOf(with(numbers1)) }, min, max, n)
+            val result = sliceVal[0]
             return result
         }
 
-        public fun varyMany(numbers: List<Ri128>, with: (List<Ri128>) -> List<Ri128>, min: I128, max: I128, n: Int = 0, m: Int = 0, min2: I128 = I128(), max2: I128 = I128()): List<Ri128> =
+        public fun varyMany(numbers: List<Ri128>, with: (List<Ri128>) -> List<Ri128>, min: I128 = I128(), max: I128 = I128(), n: Int = numbers.size, m: Int = 0, min2: I128 = I128(), max2: I128 = I128()): List<Ri128> =
             run {
                 val vals = with(numbers)
-                val mins = with(numbers.map({ n -> Ri128(value = n.min, min = n.min, max = n.max) }))
-                val maxs = with(numbers.map({ n -> Ri128(value = n.max, min = n.min, max = n.max) }))
+                val mins = with(numbers.map({ n1 -> Ri128(value = n1.min, min = n1.min, max = n1.max) }))
+                val maxs = with(numbers.map({ n1 -> Ri128(value = n1.max, min = n1.min, max = n1.max) }))
                 val result = MutableList(m) { Ri128.MIN_SELF }
                 val it = ((vals.zip(mins)).zip(maxs)).mapIndexed { index, item -> Pair(index, item) }
-                for ((i, value, min, max) in it) {
-                    result[i] = Ri128(value = value.value, min = min.value, max = max.value)
+                for ((i, value, min1, max1) in it) {
+                    result[i] = Ri128(value = value.value, min = min1.value, max = max1.value)
                 }
                 result
             }
 
-        public fun rfrom(c: Constant, min: I128, max: I128): Ri128 =
+        public fun rfrom(c: Constant, min: I128 = I128(), max: I128 = I128()): Ri128 =
             run {
-                val value = when (val tryResult = I128.tryFrom(c.value())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error((c).toString() + " does not fit in " + ("ri128").toString()) }
+                val value = when (val tryResult = I128.tryFrom(c.value().toInt())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error((c).toString() + " does not fit in " + "ri128") }
                 Ri128(value = value, min = value, max = value)
             }
     }
@@ -4092,7 +4189,7 @@ public fun I128.Companion.from(r: Ri128, min: I128 = I128(), max: I128 = I128())
 public fun tryRfromRi128Min2Max2(what: String, r: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Result<Ri128, Error> {
     return run {
         if (!Ri128.contains(r.value)) {
-            return Result.Err<Ri128, Error>(Ri128.error(what, r.value))
+            return err(Ri128.error(what, r.value))
         }
         Result.Ok<Ri128, Error>(Ri128(value = r.value, min = r.min.clamp(Ri128.MIN_REPR, Ri128.MAX_REPR), max = r.max.clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)))
     }
@@ -4102,12 +4199,12 @@ public fun rfromRi128Min2Max2(r: Ri8, min1: I128 = I128(), max1: I128 = I128(), 
 
 public fun rfromByte(r: Ri128, min: I128 = I128(), max: I128 = I128()): Byte =
     run {
-        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri8").toString()) }
+        val value = when (val tryResult = Byte.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri128" + " value " + (r.value) + " does not fit in " + "ri8") }
         if (Byte.tryFrom(r.min).isErr()) {
-            error(("ri128").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri8").toString())
+            error("ri128" + " min value " + (r.min) + " does not fit in " + "ri8")
         }
         if (Byte.tryFrom(r.max).isErr()) {
-            error(("ri128").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri8").toString())
+            error("ri128" + " max value " + (r.max) + " does not fit in " + "ri8")
         }
         value
     }
@@ -4118,7 +4215,7 @@ public fun tryRfromRi128Min2Max2(what: String, r: Ri8, min1: I128 = I128(), max1
     return run {
         val value = I128.from(r.value)
         if (!Ri128.contains(value)) {
-            return Result.Err<Ri128, Error>(Ri128.error(what, value))
+            return err(Ri128.error(what, value))
         }
         Result.Ok<Ri128, Error>(Ri128(value = value, min = I128.from(r.min).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR), max = I128.from(r.max).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)))
     }
@@ -4162,12 +4259,12 @@ public fun rfromRi128Min2Max2(r: Ri16, min1: I128 = I128(), max1: I128 = I128(),
 
 public fun rfromShort(r: Ri128, min: I128 = I128(), max: I128 = I128()): Short =
     run {
-        val value = when (val tryResult = Short.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri16").toString()) }
+        val value = when (val tryResult = Short.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri128" + " value " + (r.value) + " does not fit in " + "ri16") }
         if (Short.tryFrom(r.min).isErr()) {
-            error(("ri128").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri16").toString())
+            error("ri128" + " min value " + (r.min) + " does not fit in " + "ri16")
         }
         if (Short.tryFrom(r.max).isErr()) {
-            error(("ri128").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri16").toString())
+            error("ri128" + " max value " + (r.max) + " does not fit in " + "ri16")
         }
         value
     }
@@ -4178,7 +4275,7 @@ public fun tryRfromRi128Min2Max2(what: String, r: Ri16, min1: I128 = I128(), max
     return run {
         val value = I128.from(r.value)
         if (!Ri128.contains(value)) {
-            return Result.Err<Ri128, Error>(Ri128.error(what, value))
+            return err(Ri128.error(what, value))
         }
         Result.Ok<Ri128, Error>(Ri128(value = value, min = I128.from(r.min).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR), max = I128.from(r.max).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)))
     }
@@ -4222,12 +4319,12 @@ public fun rfromRi128Min2Max2(r: Ri32, min1: I128 = I128(), max1: I128 = I128(),
 
 public fun rfromInt(r: Ri128, min: I128 = I128(), max: I128 = I128()): Int =
     run {
-        val value = when (val tryResult = Int.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri32").toString()) }
+        val value = when (val tryResult = Int.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri128" + " value " + (r.value) + " does not fit in " + "ri32") }
         if (Int.tryFrom(r.min).isErr()) {
-            error(("ri128").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri32").toString())
+            error("ri128" + " min value " + (r.min) + " does not fit in " + "ri32")
         }
         if (Int.tryFrom(r.max).isErr()) {
-            error(("ri128").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri32").toString())
+            error("ri128" + " max value " + (r.max) + " does not fit in " + "ri32")
         }
         value
     }
@@ -4238,7 +4335,7 @@ public fun tryRfromRi128Min2Max2(what: String, r: Ri32, min1: I128 = I128(), max
     return run {
         val value = I128.from(r.value)
         if (!Ri128.contains(value)) {
-            return Result.Err<Ri128, Error>(Ri128.error(what, value))
+            return err(Ri128.error(what, value))
         }
         Result.Ok<Ri128, Error>(Ri128(value = value, min = I128.from(r.min).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR), max = I128.from(r.max).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)))
     }
@@ -4282,12 +4379,12 @@ public fun rfromRi128Min2Max2(r: Ri64, min1: I128 = I128(), max1: I128 = I128(),
 
 public fun rfromLong(r: Ri128, min: I128 = I128(), max: I128 = I128()): Long =
     run {
-        val value = when (val tryResult = Long.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error(("ri128").toString() + " value " + (r.value).toString() + " does not fit in " + ("ri64").toString()) }
+        val value = when (val tryResult = Long.tryFrom(r.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> error("ri128" + " value " + (r.value) + " does not fit in " + "ri64") }
         if (Long.tryFrom(r.min).isErr()) {
-            error(("ri128").toString() + " min value " + (r.min).toString() + " does not fit in " + ("ri64").toString())
+            error("ri128" + " min value " + (r.min) + " does not fit in " + "ri64")
         }
         if (Long.tryFrom(r.max).isErr()) {
-            error(("ri128").toString() + " max value " + (r.max).toString() + " does not fit in " + ("ri64").toString())
+            error("ri128" + " max value " + (r.max) + " does not fit in " + "ri64")
         }
         value
     }
@@ -4298,7 +4395,7 @@ public fun tryRfromRi128Min2Max2(what: String, r: Ri64, min1: I128 = I128(), max
     return run {
         val value = I128.from(r.value)
         if (!Ri128.contains(value)) {
-            return Result.Err<Ri128, Error>(Ri128.error(what, value))
+            return err(Ri128.error(what, value))
         }
         Result.Ok<Ri128, Error>(Ri128(value = value, min = I128.from(r.min).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR), max = I128.from(r.max).clamp(Ri128.MIN_REPR, Ri128.MAX_REPR)))
     }
@@ -4403,25 +4500,25 @@ public fun Ri128.remAssign(rhs: Ri128, min1: I128 = I128(), max1: I128 = I128(),
     selfMut = selfMut.rem(rhs, min1, max1, min2, max2)
 }
 
-public fun Constant.add(rhs: Ri128, min: I128 = I128(), max: I128 = I128()): Ri128 = Ri128.rfrom(this).add(rhs)
+public fun Constant.add(rhs: Ri128, min: I128 = I128(), max: I128 = I128()): Ri128 = rfromRi128Min2Max2(this).add(rhs)
 
-public fun Constant.sub(rhs: Ri128, min: I128 = I128(), max: I128 = I128()): Ri128 = Ri128.rfrom(this).sub(rhs)
+public fun Constant.sub(rhs: Ri128, min: I128 = I128(), max: I128 = I128()): Ri128 = rfromRi128Min2Max2(this).sub(rhs)
 
-public fun Constant.mul(rhs: Ri128, min: I128 = I128(), max: I128 = I128()): Ri128 = Ri128.rfrom(this).mul(rhs)
+public fun Constant.mul(rhs: Ri128, min: I128 = I128(), max: I128 = I128()): Ri128 = rfromRi128Min2Max2(this).mul(rhs)
 
-public fun Constant.div(rhs: Ri128, min: I128 = I128(), max: I128 = I128()): Ri128 = Ri128.rfrom(this).div(rhs)
+public fun Constant.div(rhs: Ri128, min: I128 = I128(), max: I128 = I128()): Ri128 = rfromRi128Min2Max2(this).div(rhs)
 
-public fun Constant.rem(rhs: Ri128, min: I128 = I128(), max: I128 = I128()): Ri128 = Ri128.rfrom(this).rem(rhs)
+public fun Constant.rem(rhs: Ri128, min: I128 = I128(), max: I128 = I128()): Ri128 = rfromRi128Min2Max2(this).rem(rhs)
 
 public fun Ri128.eq(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Boolean = this.value.eq(other.value)
 
-public fun Constant.eq(other: Ri128, min: I128 = I128(), max: I128 = I128()): Boolean = I128.from(this, min, max).eq(other.value)
+public fun Constant.eq(other: Ri128, min: I128 = I128(), max: I128 = I128()): Boolean = I128.from(this, min, max).eq(other.value, min, max)
 
 public fun I128.eqPartialEq(other: Ri128, min: I128 = I128(), max: I128 = I128()): Boolean = this.eq(other.value, min, max)
 
 public fun Ri128.partialCmp(other: Ri128, min1: I128 = I128(), max1: I128 = I128(), min2: I128 = I128(), max2: I128 = I128()): Ordering? = this.value.partialCmp(other.value)
 
-public fun Constant.partialCmp(other: Ri128, min: I128 = I128(), max: I128 = I128()): Ordering? = I128.from(this, min, max).partialCmp(other.value)
+public fun Constant.partialCmp(other: Ri128, min: I128 = I128(), max: I128 = I128()): Ordering? = I128.from(this, min, max).partialCmp(other.value, min, max)
 
 public fun I128.partialCmpPartialOrd(other: Ri128, min: I128 = I128(), max: I128 = I128()): Ordering? = this.partialCmp(other.value, min, max)
 
@@ -4432,18 +4529,17 @@ public open class RangedDebug(
 
     public val max: I128 = I128()
 
-    public open fun fmt(f: StringBuilder) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         run {
             val value = this.rint.getUnchecked()
-            val min = this.rint.min
-            val max = this.rint.max
-            if (Ri128.contains(value, min, max) && Ri128.contains(min, min, max) && Ri128.contains(max, min, max)) {
+            val min1 = this.rint.min
+            val max1 = this.rint.max
+            if (Ri128.contains(value, min, max) && Ri128.contains(min1, min, max) && Ri128.contains(max1, min, max)) {
                 value.fmt(f)
             } else {
-                f.append("#$value [out of range: $min..=$max] [possible range: $min..=$max]#")
+                run { f.append("#$value [out of range: $min..=$max] [possible range: $min1..=$max1]#"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
             }
         }
-    }
 
     public companion object
 }
@@ -4526,15 +4622,25 @@ public open class Composite<T>(
 public fun <T, U> Composite<Pair<T, U>>.unzip2(): Pair<Composite<T>, Composite<U>> = Pair(Composite(value = this.value.first, min = this.min.first, max = this.max.first), Composite(value = this.value.second, min = this.min.second, max = this.max.second))
 
 public fun <T, E> Composite<Result<T, E>>.transpose(): Result<Composite<T>, E> {
-    return Result.Ok<Composite<T>, E>(Composite(value = when (val tryResult = this.value) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Composite<T>, E>((tryResult.errValue() as E)); else -> error("Unexpected Result variant: $tryResult") }, min = when (val tryResult = this.min) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Composite<T>, E>((tryResult.errValue() as E)); else -> error("Unexpected Result variant: $tryResult") }, max = when (val tryResult = this.max) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Composite<T>, E>((tryResult.errValue() as E)); else -> error("Unexpected Result variant: $tryResult") }))
+    return Result.Ok<Composite<T>, E>(Composite(value = when (val tryResult = this.value) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Composite<T>, E>(tryResult.errValue()) }, min = when (val tryResult = this.min) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Composite<T>, E>(tryResult.errValue()) }, max = when (val tryResult = this.max) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Composite<T>, E>(tryResult.errValue()) }))
+}
+
+@kotlin.jvm.JvmName("CompositeTransposeOverload2") public fun <T> Composite<T?>.transpose(): Composite<T>? {
+    return Composite(value = (this.value ?: return null), min = (this.min ?: return null), max = (this.max ?: return null))
 }
 
 public fun Composite<Byte>.toRint(min: I128 = I128(), max: I128 = I128()): Ri8 = Ri8(value = this.value, min = this.min, max = this.max)
 
+@kotlin.jvm.JvmName("CompositeToRintOverload2") public fun Composite<Short>.toRint(min: I128 = I128(), max: I128 = I128()): Ri16 = Ri16(value = this.value, min = this.min, max = this.max)
+
+@kotlin.jvm.JvmName("CompositeToRintOverload3") public fun Composite<Int>.toRint(min: I128 = I128(), max: I128 = I128()): Ri32 = Ri32(value = this.value, min = this.min, max = this.max)
+
+@kotlin.jvm.JvmName("CompositeToRintOverload4") public fun Composite<Long>.toRint(min: I128 = I128(), max: I128 = I128()): Ri64 = Ri64(value = this.value, min = this.min, max = this.max)
+
 public fun Composite<Long>.tryToRint(what: String, min: I128 = I128(), max: I128 = I128()): Result<Ri64, Error> {
     return run {
         if (!Ri64.contains(this.value, min, max)) {
-            return Result.Err<Ri64, Error>(Ri64.error(what, this.value, min, max))
+            return err(Ri64.error(what, this.value, min, max))
         }
         Result.Ok<Ri64, Error>(Ri64(value = this.value, min = this.min.clamp(min.toLong(), max.toLong()), max = this.max.clamp(min.toLong(), max.toLong())))
     }

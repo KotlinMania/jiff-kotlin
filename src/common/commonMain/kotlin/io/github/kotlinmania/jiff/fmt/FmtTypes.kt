@@ -12,7 +12,7 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * streams.
  *
  * The most useful implementations of this trait are for the `String` and
- * `List<UByte>` types. But any implementation of [std.fmt.Write] and
+ * `Vec<UByte>` types. But any implementation of [std.fmt.Write] and
  * [std.io.Write] can be used via the [StdFmtWrite] and [StdIoWrite]
  * adapters, respectively.
  *
@@ -36,8 +36,8 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * fails when writing to the underlying buffer or stream fails.)
  * 2. Using a custom trait allows us more control over the implementations of
  * the trait. For example, a custom trait means we can format directly into
- * a `List<UByte>` buffer, which isn't possible with `std.fmt.Write` because
- * there is no `std.fmt.Write` trait implementation for `List<UByte>`.
+ * a `Vec<UByte>` buffer, which isn't possible with `std.fmt.Write` because
+ * there is no `std.fmt.Write` trait implementation for `Vec<UByte>`.
  */
 public interface Write {
     /**
@@ -50,7 +50,7 @@ public interface Write {
      * Write the given character to this writer, returning whether the write
      * succeeded or not.
      */
-    public fun writeChar(char: Char): Result<Unit, Error> = run { this.writeStr(char.encodeUtf8(List(4) { 0 })); Result.Ok<Unit, Error>(Unit) }
+    public fun writeChar(char: Char): Result<Unit, Error> = run { this.writeStr(char.encodeUtf8(MutableList(4) { 0 })); Result.Ok<Unit, Error>(Unit) }
 }
 
 /**

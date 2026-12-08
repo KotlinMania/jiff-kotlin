@@ -1,6 +1,5 @@
 package io.github.kotlinmania.jiff.tz.db
 
-import io.github.kotlinmania.rustlang.core.mem.PrimitiveLayouts
 import io.github.kotlinmania.rustlang.core.mem.UnresolvedTypeLayout
 import io.github.kotlinmania.rustlang.core.mem.sizeOf
 
@@ -15,9 +14,9 @@ public class DbInlineTests {
      */
     @kotlin.test.Test
     public fun timeZoneDatabaseSize() {
+        // A `TimeZoneDatabase` in core-only is vapid.
         run {
-            val word = sizeOf<Int>(typeLayoutT = PrimitiveLayouts.USIZE32)
-            check(word == sizeOf<TimeZoneDatabase>(typeLayoutT = UnresolvedTypeLayout<TimeZoneDatabase>()))
+            check(1 == sizeOf<TimeZoneDatabase>(typeLayoutT = UnresolvedTypeLayout<TimeZoneDatabase>()))
         }
     }
 }

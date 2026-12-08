@@ -3,13 +3,15 @@
 
 package io.github.kotlinmania.jiff.fmt.util
 
-import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.Error
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.fmt.Parsed
-import io.github.kotlinmania.jiff.shared.util.error.Error
+import io.github.kotlinmania.jiff.shared.util.error.err
+import io.github.kotlinmania.jiff.shared.util.escape.Bytes
 import io.github.kotlinmania.jiff.signedduration.SignedDuration
 import io.github.kotlinmania.jiff.span.Span
 import io.github.kotlinmania.jiff.span.Unit
-import io.github.kotlinmania.jiff.util.escape.Bytes
+import io.github.kotlinmania.jiff.util.libm.signum
 import io.github.kotlinmania.jiff.util.parse.fraction
 import io.github.kotlinmania.jiff.util.parse.slicer
 import io.github.kotlinmania.jiff.util.t.NANOS_PER_HOUR
@@ -27,11 +29,10 @@ import io.github.kotlinmania.jiff.util.t.SpanMilliseconds
 import io.github.kotlinmania.jiff.util.t.SpanMinutes
 import io.github.kotlinmania.jiff.util.t.SpanSeconds
 import io.github.kotlinmania.jiff.util.t.SubsecNanosecond
-import io.github.kotlinmania.rustlang.core.char.methods.isAsciiDigit
-import io.github.kotlinmania.rustlang.core.convert.num.from
 import io.github.kotlinmania.rustlang.core.num.checkedAbs
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.slice.len
+import io.github.kotlinmania.rustlang.core.str.fromUtf8Unchecked
 import io.github.kotlinmania.rustlang.core.str.len
 
 /**
@@ -50,7 +51,7 @@ import io.github.kotlinmania.rustlang.core.str.len
 public open class DecimalFormatter(
     public var forceSign: Boolean?,
     public var minimumDigits: UByte,
-    public var paddingByte: UByte,
+    internal var paddingByte: UByte,
 ) {
     public open fun clone(): DecimalFormatter = DecimalFormatter(forceSign, minimumDigits, paddingByte)
 
@@ -68,7 +69,7 @@ public open class DecimalFormatter(
         if (digits1 > Decimal.MAX_I64_DIGITS) {
             digits1 = Decimal.MAX_I64_DIGITS
         }
-        return this.copy(minimumDigits = digits1)
+        return this.let { structBase0 -> DecimalFormatter(forceSign = structBase0.forceSign, minimumDigits = digits1, paddingByte = structBase0.paddingByte) }
     }
 
     /**
@@ -76,7 +77,7 @@ public open class DecimalFormatter(
      *
      * The default is `0`.
      */
-    public open fun paddingByte(byte: UByte): DecimalFormatter = this.copy(paddingByte = byte)
+    public open fun paddingByte(byte: UByte): DecimalFormatter = this.let { structBase1 -> DecimalFormatter(forceSign = structBase1.forceSign, minimumDigits = structBase1.minimumDigits, paddingByte = byte) }
 
     public companion object {
         /**
@@ -107,7 +108,7 @@ public open class Decimal(
      *
      * The slice returned is guaranteed to be valid ASCII.
      */
-    public open fun asBytes(): List<UByte> = ((this.buf).sliceArray(Int.from(this.start) until Int.from(this.end)))
+    public open fun asBytes(): List<UByte> = ((this.buf).sliceArray(this.start.toInt() until this.end.toInt())).asList()
 
     /**
      * Returns the ASCII representation of this decimal as a string slice.
@@ -116,7 +117,7 @@ public open class Decimal(
         // SAFETY: This is safe because all bytes written to `self.buf` are
         // guaranteed to be ASCII (including in its initial state), and thus,
         // any subsequence is guaranteed to be valid UTF-8.
-        return String.fromUtf8Unchecked(this.asBytes())
+        return fromUtf8Unchecked(this.asBytes())
     }
 
     public companion object {
@@ -155,7 +156,7 @@ public open class Decimal(
                 decimal.start -= 1u.toUByte()
                 decimal.buf[decimal.start.toInt()] = formatter.paddingByte
             }
-            if (sign < 0) {
+            if (sign < 0L) {
                 decimal.start -= 1u.toUByte()
                 decimal.buf[decimal.start.toInt()] = 45u.toUByte()
             } else when (val matchVal = formatter.forceSign) {
@@ -163,7 +164,7 @@ public open class Decimal(
                 else -> {
                     val zeroIsPositive = matchVal
                     val asciiSign =
-                        if (sign > 0 || zeroIsPositive) {
+                        if (sign > 0L || zeroIsPositive) {
                             43u.toUByte()
                         } else {
                             45u.toUByte()
@@ -185,7 +186,7 @@ public open class Decimal(
  * nanosecond precision as a fractional second component.
  */
 public open class FractionalFormatter(
-    public var precision: UByte?,
+    internal var precision: UByte?,
 ) {
     public open fun clone(): FractionalFormatter = FractionalFormatter(precision)
 
@@ -207,16 +208,13 @@ public open class FractionalFormatter(
         val precision1 =
             when {
                 precision == null -> null
-                precision != null && precision > 9 -> {
-                    val p = precision
-                    9
-                }
+                precision != null && precision > 9u.toUByte() -> 9
                 else -> {
-                    val p1 = precision
-                    p1
+                    val p = precision
+                    p
                 }
             }
-        return this.copy(precision = precision1)
+        return this.let { structBase2 -> FractionalFormatter(precision = precision1) }
     }
 
     /**
@@ -226,7 +224,7 @@ public open class FractionalFormatter(
      * This is useful for callers that need to know whether to write
      * a decimal separator, e.g., `.`, before the digits.
      */
-    public open fun willWriteDigits(value: Long): Boolean = (this.precision?.let({ p -> p > 0 }) ?: value != 0L)
+    public open fun willWriteDigits(value: Long): Boolean = (this.precision?.let({ p -> p > 0u.toUByte() }) ?: value != 0L)
 
     /**
      * Returns true if and only if this formatter has an explicit non-zero
@@ -236,13 +234,13 @@ public open class FractionalFormatter(
      * be written in the case of a `precision = Some(3)` setting and a zero
      * value.
      */
-    public open fun hasNonZeroFixedPrecision(): Boolean = (this.precision?.let({ p -> p > 0 }) ?: false)
+    public open fun hasNonZeroFixedPrecision(): Boolean = (this.precision?.let({ p -> p > 0u.toUByte() }) ?: false)
 
     /**
      * Returns true if and only if this formatter has fixed zero precision.
      * That is, no matter what is given as input, a fraction is never written.
      */
-    public open fun hasZeroFixedPrecision(): Boolean = (this.precision?.let({ p -> p == 0 }) ?: false)
+    public open fun hasZeroFixedPrecision(): Boolean = (this.precision?.let({ p -> p == 0u.toUByte() }) ?: false)
 
     public companion object {
         /**
@@ -265,7 +263,7 @@ public open class Fractional(
      *
      * The slice returned is guaranteed to be valid ASCII.
      */
-    public open fun asBytes(): List<UByte> = ((this.buf).sliceArray(0 until Int.from(this.end)))
+    public open fun asBytes(): List<UByte> = ((this.buf).sliceArray(0 until this.end.toInt())).asList()
 
     /**
      * Returns the ASCII representation of this fractional number as a string
@@ -275,7 +273,7 @@ public open class Fractional(
         // SAFETY: This is safe because all bytes written to `self.buf` are
         // guaranteed to be ASCII (including in its initial state), and thus,
         // any subsequence is guaranteed to be valid UTF-8.
-        return String.fromUtf8Unchecked(this.asBytes())
+        return fromUtf8Unchecked(this.asBytes())
     }
 
     public companion object {
@@ -378,7 +376,7 @@ public fun parseTemporalFraction(input: List<UByte>): Result<Parsed<SubsecNanose
         }
         val digits = mkdigits(input12)
         if (digits.isEmpty()) {
-            return Result.Err<Parsed<SubsecNanosecond?>, Error>(err("found decimal after seconds component, but did not find any decimal digits after decimal"))
+            return err(err("found decimal after seconds component, but did not find any decimal digits after decimal"))
         }
         // I believe this error can never happen, since we know we have no more
         // than 9 ASCII digits. Any sequence of 9 ASCII digits can be parsed
@@ -386,12 +384,12 @@ public fun parseTemporalFraction(input: List<UByte>): Result<Parsed<SubsecNanose
         val nanoseconds =
             when (val tryResult = fraction(digits, 9).mapErr({ err ->
                 err("failed to parse {digits:?} as fractional component (up to 9 digits, nanosecond precision): {err}", digits = Bytes(digits))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<SubsecNanosecond?>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<SubsecNanosecond?>, Error>(tryResult.errValue()) }
         // I believe this is also impossible to fail, since the maximal
         // fractional nanosecond is 999_999_999, and which also corresponds
         // to the maximal expressible number with 9 ASCII digits. So every
         // possible expressible value here is in range.
-        val nanoseconds1 = when (val tryResult = SubsecNanosecond.tryNew("nanoseconds", nanoseconds).mapErr({ err -> err("fractional nanoseconds are not valid: {err}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<SubsecNanosecond?>, Error>(tryResult.errValue()) }
+        val nanoseconds1 = when (val tryResult = SubsecNanosecond.tryNew("nanoseconds", nanoseconds).mapErr({ err -> err("fractional nanoseconds are not valid: {err}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<SubsecNanosecond?>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<SubsecNanosecond?>, Error>(Parsed(value = nanoseconds1, input = input12))
     }
     if (input.isEmpty() || (input[0] != 46u.toUByte() && input[0] != 44u.toUByte())) {
@@ -428,7 +426,7 @@ public fun fractionalTimeToSpan(unit: Unit, value: NoUnits, fraction: SubsecNano
             else -> false
         }
     if (!allowed) {
-        return Result.Err<Span, Error>(err("fractional {unit} units are not allowed", unit = unit.singular()))
+        return err(err("fractional {unit} units are not allowed", unit = unit.singular()))
     }
     // We switch everything over to nanoseconds and then divy that up as
     // appropriate. In general, we always create a balanced span, but there
@@ -519,7 +517,7 @@ public fun fractionalTimeToSpan(unit: Unit, value: NoUnits, fraction: SubsecNano
     if (nanos > 0) {
         span1 = when (val tryResult = span1.tryNanosecondsRanged(nanos).withContext({
             err("failed to set nanosecond value {nanos} on span determined from {value}.{fraction}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
     }
     return Result.Ok<Span, Error>(span1)
 }
@@ -553,7 +551,7 @@ public fun fractionalTimeToDuration(unit: Unit, fraction: SubsecNanosecond): Res
             Unit.Microsecond -> fraction1 / NANOS_PER_MILLI
             else -> {
                 val unit1 = unit
-                return Result.Err<SignedDuration, Error>(err("fractional {unit} units are not allowed", unit1 = unit1.singular()))
+                return err(err("fractional {unit} units are not allowed", unit1 = unit1.singular()))
             }
         }
     return Result.Ok<SignedDuration, Error>(SignedDuration.fromNanos(nanos.get()))

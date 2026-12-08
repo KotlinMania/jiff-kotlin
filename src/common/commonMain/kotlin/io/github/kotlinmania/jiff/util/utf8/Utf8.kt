@@ -6,6 +6,7 @@ import io.github.kotlinmania.rustlang.core.cmp.Ordering
 import io.github.kotlinmania.rustlang.core.cmp.Ordering.Equal
 import io.github.kotlinmania.rustlang.core.cmp.Ordering.Greater
 import io.github.kotlinmania.rustlang.core.cmp.Ordering.Less
+import io.github.kotlinmania.rustlang.core.mem.kmCompareValues
 import io.github.kotlinmania.rustlang.core.result.Result
 
 /**
@@ -51,15 +52,11 @@ public fun cmpIgnoreAsciiCaseBytes(s1: List<UByte>, s2: List<UByte>): Ordering {
                 matchVal.first == null && matchVal.second == null -> { return Ordering.Equal }
                 matchVal.first != null && matchVal.second == null -> { return Ordering.Greater }
                 matchVal.first == null && matchVal.second != null -> { return Ordering.Less }
-                matchVal.first != null && matchVal.second != null && b1 == b2 -> {
-                    val b11 = matchVal.first
-                    val b21 = matchVal.second
-                    i += 1
-                }
+                matchVal.first != null && matchVal.second != null && matchVal.first == matchVal.second -> i += 1
                 else -> {
-                    val b12 = matchVal.first
-                    val b22 = matchVal.second
-                    return b12.cmp(b22)
+                    val b11 = matchVal.first!!
+                    val b21 = matchVal.second!!
+                    return kmCompareValues(b11, b21).let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }
                 }
             }
         }

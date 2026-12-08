@@ -1,25 +1,11 @@
 package io.github.kotlinmania.jiff.shared
 
-import io.github.kotlinmania.jiff.shared.util.arraystr.Abbreviation
-
 // only-jiff-start
 
 /**
  * An alias for TZif data whose backing storage has a `static` scope.
  */
 public typealias TzifStatic = Tzif<String, String, List<TzifLocalTimeType>, List<Long>, List<TzifDateTime>, List<TzifDateTime>, List<TzifTransitionInfo>>
-
-// only-jiff-end
-
-/**
- * An alias for TZif data whose backing storage is on the heap.
- */
-public typealias TzifOwned = Tzif<String, Abbreviation, List<TzifLocalTimeType>, List<Long>, List<TzifDateTime>, List<TzifDateTime>, List<TzifTransitionInfo>>
-
-/**
- * An alias for TZif transition data whose backing storage is on the heap.
- */
-public typealias TzifTransitionsOwned = TzifTransitions<List<Long>, List<TzifDateTime>, List<TzifDateTime>, List<TzifTransitionInfo>>
 
 /**
  * This enum corresponds to the possible indicator values for standard/wall

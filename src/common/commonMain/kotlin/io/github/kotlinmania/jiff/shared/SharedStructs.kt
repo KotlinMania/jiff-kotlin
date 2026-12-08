@@ -1,7 +1,7 @@
 package io.github.kotlinmania.jiff.shared
 
 import io.github.kotlinmania.jiff.tz.posix.PosixTimeZoneStatic
-import kotlin.experimental.or
+import io.github.kotlinmania.jiff.tz.posix.fromSharedConst
 
 public open class Tzif<Str, Abbrev, Types, Timestamps, Starts, Ends, Infos>(
     public var fixed: TzifFixed<Str, Abbrev>,

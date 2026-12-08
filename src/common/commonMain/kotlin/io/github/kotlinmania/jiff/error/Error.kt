@@ -1,11 +1,9 @@
 // port-lint: source error.rs
 package io.github.kotlinmania.jiff.error
 
-import io.github.kotlinmania.jiff.util.sync.Arc
-import io.github.kotlinmania.rustlang.core.I128
-import io.github.kotlinmania.rustlang.core.cmp.max
-import io.github.kotlinmania.rustlang.core.cmp.min
+import io.github.kotlinmania.rustlang.core.fmt.Arguments
 import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
+import io.github.kotlinmania.rustlang.core.fmt.fmt
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.jiff.shared.util.error.Error as SharedError
 
@@ -63,91 +61,31 @@ public open class Error(
 ) : IntoError, ErrorContext<Error> {
     public open fun clone(): Error = Error(inner)
 
-    /**
-     * Contextualizes this error by associating the given file path with it.
-     *
-     * This is a convenience routine for calling `Error.context` with a
-     * `FilePathError`.
-     *
-     * This is only available when the `std` feature is enabled.
-     */
-    public open fun path(path: Any): Error {
-        val err = Error.from(ErrorKind.FilePath(FilePathError(path = path.into())))
-        return this.context(err)
-    }
-
-    public open fun fmt(f: StringBuilder) {
-        run {
-            var err = this
-            while (true) {
-                val inner = err.inner ?: run {
-                    f.append("unknown jiff error")
-                    break
-                }
-                f.append("${inner.kind}")
-                err = when (val matchVal = inner.cause) {
-                    null -> { break }
-                    else -> {
-                        val err1 = matchVal
-                        err1
-                    }
-                }
-                f.append(": ")
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
+        when (val matchVal = this.inner) {
+            null -> run { f.append("unknown jiff error"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
+            else -> {
+                val inner = matchVal
+                run { f.append("${inner.kind}"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
             }
         }
-    }
 
-    public open fun fmtDebug(f: StringBuilder) {
-        if (!f.alternate()) {
-            f.append((this).toString())
+    public open fun fmtDebug(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
+        return if (!f.alternate()) {
+            run { f.append((this).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
         } else {
-            val inner = this.inner ?: return DebugStruct(f, "Error").field("kind", "None").finish()
-            DebugStruct(f, "Error").field("kind", inner.kind).field("cause", inner.cause).finish()
+            val inner = this.inner ?: return run { DebugStruct(f, "Error").field("kind", "None").finish(); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
+            DebugStruct(f, "Error").field("kind", inner.kind).finish()
         }
     }
 
     public override fun intoError(): Error = this
 
-    public override fun context(consequent: IntoError): Error =
-        run {
-            var err = consequent.intoError()
-            if (err.inner == null) {
-                err = Error.adhocFromArgs("unknown jiff error")
-            }
-            val inner = err.inner.asMut().unwrap()
-            check(inner.cause == null) { "cause of consequence must be `None`" }
-            // OK because we just created this error so the Arc
-            // has one reference.
-            Arc.getMut(inner).unwrap().cause = this
-            err
-        }
+    public override fun context(consequent: IntoError): Error = consequent.intoError()
 
-    public override fun <E : IntoError> withContext(consequent: () -> E): Error =
-        run {
-            var err = consequent().intoError()
-            if (err.inner == null) {
-                err = Error.adhocFromArgs("unknown jiff error")
-            }
-            val inner = err.inner.asMut().unwrap()
-            check(inner.cause == null) { "cause of consequence must be `None`" }
-            // OK because we just created this error so the Arc
-            // has one reference.
-            Arc.getMut(inner).unwrap().cause = this
-            err
-        }
+    public override fun <E : IntoError> withContext(consequent: () -> E): Error = consequent().intoError()
 
     public companion object {
-        /**
-         * Creates a new "ad hoc" error value.
-         *
-         * An ad hoc error value is just an opaque string. In theory we should
-         * avoid creating such error values, but in practice, they are extremely
-         * convenient. And the alternative is quite brutal given the varied ways
-         * in which things in a datetime library can fail. (Especially parsing
-         * errors.)
-         */
-        public fun adhoc(message: Any): Error = Error.from(ErrorKind.Adhoc(AdhocError.fromDisplay(message)))
-
         /**
          * Like `Error.adhoc`, but accepts a `core.fmt.Arguments`.
          *
@@ -180,24 +118,12 @@ public open class Error(
          */
         public fun shared(err: SharedError): Error = Error.from(ErrorKind.Shared(err))
 
-        /**
-         * A convenience constructor for building an I/O error.
-         *
-         * This returns an error that is just a simple wrapper around the
-         * `std.io.Error` type. In general, callers should alwasys attach some
-         * kind of context to this error (like a file path).
-         *
-         * This is only available when the `std` feature is enabled.
-         */
-        public fun io(err: Error): Error = Error.from(ErrorKind.IO(IOError(err = err)))
-
-        public fun from(kind: ErrorKind): Error = Error(inner = ErrorInner(kind = kind, cause = null))
+        public fun from(kind: ErrorKind): Error = Error(inner = ErrorInner(kind = kind))
     }
 }
 
 public open class ErrorInner(
     public var kind: ErrorKind,
-    public var cause: Error?,
 ) {
     public companion object
 }
@@ -257,30 +183,29 @@ public sealed class ErrorKind {
      */
     public data class IO(public var value: IOError) : ErrorKind()
 
-    public open fun fmt(f: StringBuilder) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         when (this) {
             is ErrorKind.Adhoc -> {
-                val (msg) = this as ErrorKind.Adhoc
+                val (msg) = this
                 msg.fmt(f)
             }
             is ErrorKind.Range -> {
-                val (err) = this as ErrorKind.Range
+                val (err) = this
                 err.fmt(f)
             }
             is ErrorKind.Shared -> {
-                val (err1) = this as ErrorKind.Shared
+                val (err1) = this
                 err1.fmt(f)
             }
             is ErrorKind.FilePath -> {
-                val (err2) = this as ErrorKind.FilePath
+                val (err2) = this
                 err2.fmt(f)
             }
             is ErrorKind.IO -> {
-                val (err3) = this as ErrorKind.IO
+                val (err3) = this
                 err3.fmt(f)
             }
         }
-    }
 }
 
 /**
@@ -293,24 +218,19 @@ public sealed class ErrorKind {
  */
 public open class AdhocError(
     public var message: String,
-) : Error {
-    public open fun fmt(f: StringBuilder) {
-        f.append((this.message).toString())
-    }
+) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append(this.message); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
-    public open fun fmtDebug(f: StringBuilder) {
-        f.append((this.message).toString())
-    }
+    public open fun fmtDebug(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append(this.message); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     public companion object {
-        public fun fromDisplay(message: Any): AdhocError {
-            val message1 = message.toString().intoBoxedStr()
-            return AdhocError(message = message1)
-        }
+        public fun fromArgs(message: Arguments): AdhocError =
+            run {
+                val message1 = message.asStr().unwrapOr("unknown Jiff error (better error messages require enabling the `alloc` feature for the `jiff` crate)")
+                AdhocError.fromStaticStr(message1)
+            }
 
-        public fun fromArgs(message: Arguments): AdhocError = AdhocError.fromDisplay(message)
-
-        public fun fromStaticStr(message: String): AdhocError = AdhocError.fromDisplay(message)
+        public fun fromStaticStr(message: String): AdhocError = AdhocError(message = message)
     }
 }
 
@@ -323,22 +243,15 @@ public open class AdhocError(
  */
 public open class RangeError(
     public var what: String,
-    public var given: I128,
-    public var min: I128,
-    public var max: I128,
-) : Error {
-    public open fun fmt(f: StringBuilder) {
+) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         run {
             val what = this.what
-            val given = this.given
-            val min = this.min
-            val max = this.max
-            f.append("parameter '$what' with value $given is not in the required range of $min..=$max")
+            run { f.append("parameter '$what' is not in the required range"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
         }
-    }
 
     public companion object {
-        public fun new(what: String, given: Any, min: Any, max: Any): RangeError = RangeError(what = what, given = given.into(), min = min.into(), max = max.into())
+        public fun new(what: String, given: Any, min: Any, max: Any): RangeError = RangeError(what = what)
     }
 }
 
@@ -353,32 +266,18 @@ public open class RangeError(
  * purpose is to encapsulate the conditional compilation based on the `std`
  * feature.
  */
-public open class IOError(
-    public var err: Error,
-) : Error {
-    public open fun fmt(f: StringBuilder) {
-        f.append("${this.err}")
-    }
+public open class IOError {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = f.append("<BUG: SHOULD NOT EXIST>")
 
-    public open fun fmtDebug(f: StringBuilder) {
-        DebugStruct(f, "IOError").field("err", this.err).finish()
-    }
+    public open fun fmtDebug(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = f.append("<BUG: SHOULD NOT EXIST>")
 
-    public companion object {
-        public fun from(err: Error): IOError = IOError(err = err)
-    }
+    public companion object
 }
 
-public open class FilePathError(
-    public var path: PathBuf,
-) : Error {
-    public open fun fmt(f: StringBuilder) {
-        f.append("${this.path.display()}")
-    }
+public open class FilePathError {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = f.append("<BUG: SHOULD NOT EXIST>")
 
-    public open fun fmtDebug(f: StringBuilder) {
-        DebugStruct(f, "FilePathError").field("path", this.path).finish()
-    }
+    public open fun fmtDebug(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = f.append("<BUG: SHOULD NOT EXIST>")
 
     public companion object
 }

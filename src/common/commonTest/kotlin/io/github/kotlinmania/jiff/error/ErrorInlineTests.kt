@@ -5,6 +5,11 @@ import io.github.kotlinmania.rustlang.core.mem.PrimitiveLayouts
 import io.github.kotlinmania.rustlang.core.mem.UnresolvedTypeLayout
 import io.github.kotlinmania.rustlang.core.mem.sizeOf
 
+// Creates a new ad hoc error with no causal chain.
+//
+// This accepts the same arguments as the `format` macro. The error it
+// creates is just a wrapper around the string created by `format`.
+
 public class ErrorInlineTests {
     // We test that our `Error` type is the size we expect. This isn't an API
     // guarantee, but if the size increases, we really want to make sure we

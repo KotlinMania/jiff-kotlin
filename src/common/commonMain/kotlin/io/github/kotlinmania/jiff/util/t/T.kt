@@ -8,7 +8,6 @@ import io.github.kotlinmania.jiff.util.rangeint.Ri64
 import io.github.kotlinmania.jiff.util.rangeint.Ri8
 import io.github.kotlinmania.rustlang.core.I128
 import io.github.kotlinmania.rustlang.core.cmp.Ordering
-import io.github.kotlinmania.rustlang.core.cmp.Ordering.*
 import io.github.kotlinmania.rustlang.core.cmp.Ordering.Equal
 import io.github.kotlinmania.rustlang.core.cmp.Ordering.Greater
 import io.github.kotlinmania.rustlang.core.cmp.Ordering.Less
@@ -394,7 +393,7 @@ public typealias SpanZoneOffset = Ri32
 /**
  * The number of whole hours in one day.
  */
-public val HOURS_PER_CIVIL_DAY: Constant = Constant(24)
+public val HOURS_PER_CIVIL_DAY: Constant = Constant(24L)
 
 /**
  * The number of hours allowed in a time zone offset.
@@ -428,7 +427,7 @@ public typealias SpanZoneOffsetSeconds = Ri8
 /**
  * The number of seconds in a single minute.
  */
-public val SECONDS_PER_MINUTE: Constant = Constant(60)
+public val SECONDS_PER_MINUTE: Constant = Constant(60L)
 
 /**
  * The number of seconds in a single hour.
@@ -478,17 +477,17 @@ public val SPAN_CIVIL_SECONDS: I128 = nextMultipleOf(Ri64.LEN + Ri32.MAX + SECON
 /**
  * The number of months in a year.
  */
-public val MONTHS_PER_YEAR: Constant = Constant(12)
+public val MONTHS_PER_YEAR: Constant = Constant(12L)
 
 /**
  * The number of days in a week.
  */
-public val DAYS_PER_CIVIL_WEEK: Constant = Constant(7)
+public val DAYS_PER_CIVIL_WEEK: Constant = Constant(7L)
 
 /**
  * The number of minutes in an hour.
  */
-public val MINUTES_PER_HOUR: Constant = Constant(60)
+public val MINUTES_PER_HOUR: Constant = Constant(60L)
 
 /**
  * The number of minutes in a civil day.
@@ -507,7 +506,7 @@ public val SECONDS_PER_CIVIL_WEEK: Constant = Constant(DAYS_PER_CIVIL_WEEK.value
 /**
  * The number of milliseconds in a single second.
  */
-public val MILLIS_PER_SECOND: Constant = Constant(1000)
+public val MILLIS_PER_SECOND: Constant = Constant(1000L)
 
 /**
  * The number of microseconds in a civil day.
@@ -517,7 +516,7 @@ public val MILLIS_PER_CIVIL_DAY: Constant = Constant(SECONDS_PER_CIVIL_DAY.value
 /**
  * The number of microseconds in a single second.
  */
-public val MICROS_PER_SECOND: Constant = Constant(1000000)
+public val MICROS_PER_SECOND: Constant = Constant(1000000L)
 
 /**
  * The number of microseconds in a civil day.
@@ -527,12 +526,12 @@ public val MICROS_PER_CIVIL_DAY: Constant = Constant(SECONDS_PER_CIVIL_DAY.value
 /**
  * The number of microseconds in a single millisecond.
  */
-public val MICROS_PER_MILLI: Constant = Constant(1000)
+public val MICROS_PER_MILLI: Constant = Constant(1000L)
 
 /**
  * The number of nanoseconds in a single second.
  */
-public val NANOS_PER_SECOND: Constant = Constant(1000000000)
+public val NANOS_PER_SECOND: Constant = Constant(1000000000L)
 
 /**
  * The number of nanoseconds in a civil week.
@@ -565,18 +564,18 @@ public val NANOS_PER_MINUTE: Constant = Constant(SECONDS_PER_MINUTE.value() * NA
 /**
  * The number of nanoseconds in a single millisecond.
  */
-public val NANOS_PER_MILLI: Constant = Constant(1000000)
+public val NANOS_PER_MILLI: Constant = Constant(1000000L)
 
 /**
  * The number of nanoseconds in a single microsecond.
  */
-public val NANOS_PER_MICRO: Constant = Constant(1000)
+public val NANOS_PER_MICRO: Constant = Constant(1000L)
 
 public fun <T> sign(t1: T, t2: T): Sign =
     when (kmCompareValues(t1, t2).let { cmpSign -> when { cmpSign < 0 -> Ordering.Less; cmpSign > 0 -> Ordering.Greater; else -> Ordering.Equal } }) {
-        Less -> Ri8.N(-1)
-        Equal -> Ri8.N(0)
-        Greater -> Ri8.N(1)
+        Ordering.Less -> Ri8.N(-1)
+        Ordering.Equal -> Ri8.N(0)
+        Ordering.Greater -> Ri8.N(1)
     }
 
 /**
@@ -615,7 +614,7 @@ public fun <T> sign(t1: T, t2: T): Sign =
  * implemented with the ranged integer types.
  */
 public open class Constant(
-    public var value: Long,
+    internal var value: Long,
 ) : Neg<Constant> {
     public var field0: Long
         get() = value
@@ -676,7 +675,7 @@ public fun I128.Companion.from(c: Constant): I128 = I128.from(c.value())
  * Taken from:
  * https://github.com/rust-lang/rust/blob/eff958c59e8c07ba0515e164b825c9001b242294/library/core/src/num/intMacros.rs
  */
-public fun nextMultipleOf(lhs: I128, rhs: I128): I128 {
+internal fun nextMultipleOf(lhs: I128, rhs: I128): I128 {
     // This would otherwise fail when calculating `r` when self == T.Min.
     if (rhs == -I128(0x0L, 0x1uL)) {
         return lhs

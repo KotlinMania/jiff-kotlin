@@ -3,6 +3,7 @@ package io.github.kotlinmania.jiff.fmt.strtime
 import io.github.kotlinmania.jiff.civil.weekday.Weekday
 import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.util.t.Month
+import io.github.kotlinmania.rustlang.core.convert.AsRef
 import io.github.kotlinmania.rustlang.core.result.Result
 
 /**
@@ -24,13 +25,16 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * This example shows how to parse something resembling a RFC 2822 datetime:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  * import jiff.fmt.strtime
  * import jiff.tz
+ * import jiff.tz.offset
  *
- * val zdt = strtime.parse("%a, %d %b %Y %T %z", "Mon, 15 Jul 2024 16:24:59 -0400").getOrElse { return Result.failure(it) }.toZoned().getOrElse { return Result.failure(it) }
- * val tz = tz.offset(-4).toTimeZone()
- * check(zdt == date(2024, 7, 15).at(16, 24, 59, 0).toZoned(tz).getOrElse { return Result.failure(it) })
+ * val zdt = when (val tryResult = when (val tryResult = jiff.fmt.strtime.parse("%a, %d %b %Y %T %z", "Mon, 15 Jul 2024 16:24:59 -0400")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toZoned()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val tz = offset(-4).toTimeZone()
+ * check(zdt == when (val tryResult = date(2024, 7, 15).at(16, 24, 59, 0).toZoned(tz)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  *
  * Of course, one should prefer using the [`fmt.rfc2822`](rfc2822)
@@ -44,11 +48,13 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * # Example: parse RFC 3339 timestamp with fractional seconds
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  * import jiff.fmt.strtime
  *
- * val zdt = strtime.parse("%Y-%m-%dT%H:%M:%S%.f%:z", "2024-07-15T16:24:59.123456789-04:00").getOrElse { return Result.failure(it) }.toZoned().getOrElse { return Result.failure(it) }
- * check(zdt == date(2024, 7, 15).at(16, 24, 59, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+ * val zdt = when (val tryResult = when (val tryResult = jiff.fmt.strtime.parse("%Y-%m-%dT%H:%M:%S%.f%:z", "2024-07-15T16:24:59.123456789-04:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toZoned()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(zdt == when (val tryResult = date(2024, 7, 15).at(16, 24, 59, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  */
 public fun parse(format: AsRef<List<UByte>>, input: AsRef<List<UByte>>): Result<BrokenDownTime, Error> = BrokenDownTime.parse(format, input)
@@ -56,7 +62,7 @@ public fun parse(format: AsRef<List<UByte>>, input: AsRef<List<UByte>>): Result<
 /**
  * Returns the "full" weekday name.
  */
-public fun weekdayNameFull(wd: Weekday): String =
+internal fun weekdayNameFull(wd: Weekday): String =
     when (wd) {
         Weekday.Sunday -> "Sunday"
         Weekday.Monday -> "Monday"
@@ -70,7 +76,7 @@ public fun weekdayNameFull(wd: Weekday): String =
 /**
  * Returns an abbreviated weekday name.
  */
-public fun weekdayNameAbbrev(wd: Weekday): String =
+internal fun weekdayNameAbbrev(wd: Weekday): String =
     when (wd) {
         Weekday.Sunday -> "Sun"
         Weekday.Monday -> "Mon"
@@ -84,20 +90,20 @@ public fun weekdayNameAbbrev(wd: Weekday): String =
 /**
  * Returns the "full" month name.
  */
-public fun monthNameFull(month: Month): String =
+internal fun monthNameFull(month: Month): String =
     when (val matchVal = month.get()) {
-        1 -> "January"
-        2 -> "February"
-        3 -> "March"
-        4 -> "April"
-        5 -> "May"
-        6 -> "June"
-        7 -> "July"
-        8 -> "August"
-        9 -> "September"
-        10 -> "October"
-        11 -> "November"
-        12 -> "December"
+        1.toByte() -> "January"
+        2.toByte() -> "February"
+        3.toByte() -> "March"
+        4.toByte() -> "April"
+        5.toByte() -> "May"
+        6.toByte() -> "June"
+        7.toByte() -> "July"
+        8.toByte() -> "August"
+        9.toByte() -> "September"
+        10.toByte() -> "October"
+        11.toByte() -> "November"
+        12.toByte() -> "December"
         else -> {
             val unk = matchVal
             error("invalid month $unk")
@@ -107,97 +113,22 @@ public fun monthNameFull(month: Month): String =
 /**
  * Returns the abbreviated month name.
  */
-public fun monthNameAbbrev(month: Month): String =
+internal fun monthNameAbbrev(month: Month): String =
     when (val matchVal = month.get()) {
-        1 -> "Jan"
-        2 -> "Feb"
-        3 -> "Mar"
-        4 -> "Apr"
-        5 -> "May"
-        6 -> "Jun"
-        7 -> "Jul"
-        8 -> "Aug"
-        9 -> "Sep"
-        10 -> "Oct"
-        11 -> "Nov"
-        12 -> "Dec"
+        1.toByte() -> "Jan"
+        2.toByte() -> "Feb"
+        3.toByte() -> "Mar"
+        4.toByte() -> "Apr"
+        5.toByte() -> "May"
+        6.toByte() -> "Jun"
+        7.toByte() -> "Jul"
+        8.toByte() -> "Aug"
+        9.toByte() -> "Sep"
+        10.toByte() -> "Oct"
+        11.toByte() -> "Nov"
+        12.toByte() -> "Dec"
         else -> {
             val unk = matchVal
             error("invalid month $unk")
         }
     }
-
-public class InlineTests {
-    /**
-     * Format the given broken down time using the format string given.
-     *
-     * See the [module documentation](self) for details on what's supported.
-     *
-     * This routine is like [BrokenDownTime.format], but may be more
-     * convenient to call. Also, it returns a `String` instead of accepting a
-     * [`fmt.Write`](Write) trait implementation to write to.
-     *
-     * Note that `brokenDownTime` can be _anything_ that can be converted into
-     * it. This includes, for example, [Zoned], [Timestamp], [DateTime],
-     * [Date] and [Time].
-     *
-     * # Errors
-     *
-     * This returns an error when formatting failed. Formatting can fail either
-     * because of an invalid format string, or if formatting requires a field in
-     * `BrokenDownTime` to be set that isn't. For example, trying to format a
-     * [DateTime] with the `% z` specifier will fail because a `DateTime` has no
-     * time zone or offset information associated with it.
-     *
-     * # Example
-     *
-     * This example shows how to format a `Zoned` into something resembling a RFC
-     * 2822 datetime:
-     *
-     * ```kotlin
-     * import jiff.civil.date
-     * import jiff.fmt.strtime
-     *
-     * val zdt = date(2024, 7, 15).at(16, 24, 59, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val string = strtime.format("%a, %-d %b %Y %T %z", zdt).getOrElse { return Result.failure(it) }
-     * check(string == "Mon, 15 Jul 2024 16:24:59 -0400")
-     * ```
-     *
-     * Of course, one should prefer using the [`fmt.rfc2822`](rfc2822)
-     * module, which contains a dedicated RFC 2822 printer.
-     *
-     * [RFC 2822]: https://datatracker.ietf.org/doc/html/rfc2822
-     *
-     * # Example: `date`-like output
-     *
-     * While the output of the Unix `date` command is likely locale specific,
-     * this is what it looks like on my system:
-     *
-     * ```kotlin
-     * import jiff.civil.date
-     * import jiff.fmt.strtime
-     *
-     * val zdt = date(2024, 7, 15).at(16, 24, 59, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val string = strtime.format("%a %b %e %I:%M:%S %p %Z %Y", zdt).getOrElse { return Result.failure(it) }
-     * check(string == "Mon Jul 15 04:24:59 PM EDT 2024")
-     * ```
-     *
-     * # Example: RFC 3339 compatible output with fractional seconds
-     *
-     * ```kotlin
-     * import jiff.civil.date
-     * import jiff.fmt.strtime
-     *
-     * val zdt = date(2024, 7, 15).at(16, 24, 59, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val string = strtime.format("%Y-%m-%dT%H:%M:%S%.f%:z", zdt).getOrElse { return Result.failure(it) }
-     * check(string == "2024-07-15T16:24:59.123456789-04:00")
-     * ```
-     */
-    @kotlin.test.Test
-    public fun format(format: AsRef<List<UByte>>, brokenDownTime: Any): Result<String, Error> {
-        val brokenDownTime1: BrokenDownTime = brokenDownTime.into()
-        val buf = ""
-        when (val tryResult = brokenDownTime1.format(format, buf)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<String, Error>(tryResult.errValue()) }
-        return Result.Ok<String, Error>(buf)
-    }
-}

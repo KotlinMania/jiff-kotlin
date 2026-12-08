@@ -2,7 +2,7 @@ package io.github.kotlinmania.jiff.fmt
 
 import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.error.err
-import io.github.kotlinmania.jiff.util.escape.Bytes
+import io.github.kotlinmania.jiff.shared.util.escape.Bytes
 import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
 import io.github.kotlinmania.rustlang.core.result.Result
 
@@ -37,55 +37,13 @@ public open class Parsed<V>(
         if (this.input.isEmpty()) {
             return Result.Ok<V, Error>(this.value)
         }
-        return Result.Err<V, Error>(err("parsed value '{value}', but unparsed input {unparsed:?} remains (expected no unparsed input)", value = this.value, unparsed = Bytes(this.input)))
+        return err(err("parsed value '{value}', but unparsed input {unparsed:?} remains (expected no unparsed input)", value = this.value, unparsed = Bytes(this.input)))
     }
 
-    public open fun fmt(f: StringBuilder) {
-        DebugStruct(f, "Parsed").field("value", this.value).field("input", Bytes(this.input)).finish()
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { DebugStruct(f, "Parsed").field("value", this.value).field("input", Bytes(this.input)).finish(); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     public companion object
 }
-
-/**
- * An adapter for using `std.io.Write` implementations with `fmt.Write`.
- *
- * This is useful when one wants to format a datetime or span directly
- * to something with a `std.io.Write` trait implementation but not a
- * `fmt.Write` implementation.
- *
- * # Example
- *
- * ```kotlin
- * import jiff.civil.date
- * import jiff.fmt.temporal.DateTimePrinter
- * import std.fs.File
- * import std.io.BufWriter
- * import std.path.Path
- *
- * val zdt = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * val path = Path.new("/tmp/output")
- * var file = BufWriter.new(File.create(path).getOrElse { return Result.failure(it) })
- * DateTimePrinter.new().printZoned(zdt, StdIoWrite(file)).unwrap()
- * file.flush().getOrElse { return Result.failure(it) }
- * check(readToString(path).getOrElse { return Result.failure(it) } == "2024-06-15T07:00:00-04:00[America/NewYork]")
- * ```
- */
-public open class StdIoWrite<W>(
-    public var value: W,
-) {
-    public var field0: W
-        get() = value
-        set(v) {
-            value = v
-        }
-
-    public open fun clone(): StdIoWrite<W> = StdIoWrite(value)
-
-    public companion object
-}
-
-public fun <W : Write> StdIoWrite<W>.writeStr(string: String): Result<Unit, Error> = this.value.writeAll(string.encodeToByteArray().map { it.toUByte() }).mapErr(Error::adhoc)
 
 /**
  * An adapter for using `std.fmt.Write` implementations with `fmt.Write`.
@@ -104,6 +62,7 @@ public fun <W : Write> StdIoWrite<W>.writeStr(string: String): Result<Unit, Erro
  *
  * ```kotlin
  * import error.Error
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.DateTime
  * import jiff.fmt.temporal.DateTimePrinter
  *
@@ -114,9 +73,9 @@ public fun <W : Write> StdIoWrite<W>.writeStr(string: String): Result<Unit, Erro
  *             value = v
  *         }
  *
- *     public open fun fmt(f: StringBuilder) {
+ *     public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
  *         var P: DateTimePrinter = DateTimePrinter.new()
- *         P.printDatetime(this.value, StdFmtWrite(f)).mapErr({ Error })
+ *         return P.printDatetime(this.value, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
  *     }
  * }
  * val dt = MyDateTime(DateTime.constant(2024, 6, 15, 17, 30, 0, 0))
@@ -137,4 +96,14 @@ public open class StdFmtWrite<W>(
     public companion object
 }
 
-public fun <W : Appendable> StdFmtWrite<W>.writeStr(string: String): Result<Unit, Error> = this.value.writeStr(string).mapErr({ err("an error occurred when formatting an argument") })
+public fun <W : Appendable> StdFmtWrite<W>.writeStr(string: String): Result<Unit, Error> = this.value.append(string).mapErr({ err("an error occurred when formatting an argument") })
+
+public fun <W : Appendable> StdFmtWrite<W>.writeChar(char: Char): Result<Unit, Error> = this.asWrite().writeChar(char)
+
+public class StdFmtWriteWriteAdapter<W : Appendable>(
+    public val value: StdFmtWrite<W>,
+) : Write {
+    public override fun writeStr(string: String): Result<Unit, Error> = this.value.writeStr(string)
+}
+
+public fun <W : Appendable> StdFmtWrite<W>.asWrite(): Write = StdFmtWriteWriteAdapter<W>(this)

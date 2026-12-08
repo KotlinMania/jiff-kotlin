@@ -6,6 +6,8 @@ import io.github.kotlinmania.jiff.duration.Duration
 import io.github.kotlinmania.jiff.duration.SDuration
 import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
+import io.github.kotlinmania.jiff.shared.posix.toDatetime
 import io.github.kotlinmania.jiff.shared.util.arraystr.ArrayStr
 import io.github.kotlinmania.jiff.shared.util.itime.IOffset
 import io.github.kotlinmania.jiff.signedduration.SignedDuration
@@ -14,7 +16,6 @@ import io.github.kotlinmania.jiff.span.Span
 import io.github.kotlinmania.jiff.span.Unit
 import io.github.kotlinmania.jiff.timestamp.Timestamp
 import io.github.kotlinmania.jiff.tz.ambiguous.AmbiguousOffset
-import io.github.kotlinmania.jiff.tz.ambiguous.AmbiguousOffset.*
 import io.github.kotlinmania.jiff.tz.ambiguous.AmbiguousTimestamp
 import io.github.kotlinmania.jiff.tz.ambiguous.AmbiguousZoned
 import io.github.kotlinmania.jiff.tz.offset
@@ -33,6 +34,7 @@ import io.github.kotlinmania.jiff.util.t.SpanZoneOffsetMinutes
 import io.github.kotlinmania.jiff.util.t.SpanZoneOffsetSeconds
 import io.github.kotlinmania.jiff.util.t.UnixSeconds
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
+import io.github.kotlinmania.rustlang.core.io.write.Write
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.num.checkedSub
 import io.github.kotlinmania.rustlang.core.num.divCeil
@@ -146,23 +148,25 @@ public sealed class Dst {
  *
  * ```kotlin
  * import jiff.tz
+ * import jiff.tz.Offset
+ * import jiff.tz.offset
  *
- * val o = tz.offset(-5)
+ * val o = offset(-5)
  * check(o.toString() == "-05")
- * val o1 = tz.Offset.fromSeconds(-18000).unwrap()
+ * val o1 = Offset.fromSeconds(-18000).unwrap()
  * check(o1.toString() == "-05")
- * val o2 = tz.Offset.fromSeconds(-18060).unwrap()
+ * val o2 = Offset.fromSeconds(-18060).unwrap()
  * check(o2.toString() == "-05:01")
- * val o3 = tz.Offset.fromSeconds(-18062).unwrap()
+ * val o3 = Offset.fromSeconds(-18062).unwrap()
  * check(o3.toString() == "-05:01:02")
  * // The min value.
- * val o4 = tz.Offset.fromSeconds(-93599).unwrap()
+ * val o4 = Offset.fromSeconds(-93599).unwrap()
  * check(o4.toString() == "-25:59:59")
  * // The max value.
- * val o5 = tz.Offset.fromSeconds(93599).unwrap()
+ * val o5 = Offset.fromSeconds(93599).unwrap()
  * check(o5.toString() == "+25:59:59")
  * // No offset.
- * val o6 = tz.offset(0)
+ * val o6 = offset(0)
  * check(o6.toString() == "+00")
  * ```
  *
@@ -172,13 +176,16 @@ public sealed class Dst {
  * offset:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Zoned
  * import jiff.civil.date
  * import jiff.tz
+ * import jiff.tz.offset
  *
- * val offset = tz.offset(-4).toTimeZone()
- * val zdt = date(2024, 7, 8).at(15, 20, 0, 0).toZoned(offset).getOrElse { return Result.failure(it) }
+ * val offset = offset(-4).toTimeZone()
+ * val zdt = when (val tryResult = date(2024, 7, 8).at(15, 20, 0, 0).toZoned(offset)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt.toString() == "2024-07-08T15:20:00-04:00[-04:00]")
+ * return Result.Ok(Unit)
  * ```
  *
  * Notice that the zoned datetime still includes a time zone annotation. But
@@ -205,10 +212,11 @@ public open class Offset(
      *
      * ```kotlin
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * val o = tz.offset(-5)
+     * val o = offset(-5)
      * check(o.seconds() == -18000)
-     * val o1 = tz.offset(5)
+     * val o1 = offset(5)
      * check(o1.seconds() == 18000)
      * ```
      */
@@ -226,10 +234,11 @@ public open class Offset(
      *
      * ```kotlin
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * check(tz.offset(-5).negate() == tz.offset(5))
+     * check(offset(-5).negate() == offset(5))
      * // It's also available via the `-` operator:
-     * check(-tz.offset(-5) == tz.offset(5))
+     * check(-offset(-5) == offset(5))
      * ```
      */
     public open fun negate(): Offset = Offset(span = -this.span)
@@ -244,10 +253,11 @@ public open class Offset(
      *
      * ```kotlin
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * check(tz.offset(5).signum() == 1)
-     * check(tz.offset(0).signum() == 0)
-     * check(tz.offset(-5).signum() == -1)
+     * check(offset(5).signum() == 1)
+     * check(offset(0).signum() == 0)
+     * check(offset(-5).signum() == -1)
      * ```
      */
     public open fun signum(): Byte = io.github.kotlinmania.jiff.util.t.Sign.rfrom(this.span.signum()).get()
@@ -261,10 +271,11 @@ public open class Offset(
      *
      * ```kotlin
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * check(tz.offset(5).isPositive())
-     * check(!tz.offset(0).isPositive())
-     * check(!tz.offset(-5).isPositive())
+     * check(offset(5).isPositive())
+     * check(!offset(0).isPositive())
+     * check(!offset(-5).isPositive())
      * ```
      */
     public open fun isPositive(): Boolean = this.secondsRanged() > 0
@@ -276,10 +287,11 @@ public open class Offset(
      *
      * ```kotlin
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * check(!tz.offset(5).isNegative())
-     * check(!tz.offset(0).isNegative())
-     * check(tz.offset(-5).isNegative())
+     * check(!offset(5).isNegative())
+     * check(!offset(0).isNegative())
+     * check(offset(-5).isNegative())
      * ```
      */
     public open fun isNegative(): Boolean = this.secondsRanged() < 0
@@ -293,10 +305,11 @@ public open class Offset(
      *
      * ```kotlin
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * check(!tz.offset(5).isZero())
-     * check(tz.offset(0).isZero())
-     * check(!tz.offset(-5).isZero())
+     * check(!offset(5).isZero())
+     * check(offset(0).isZero())
+     * check(!offset(-5).isZero())
      * ```
      */
     public open fun isZero(): Boolean = this.secondsRanged() == 0
@@ -310,6 +323,7 @@ public open class Offset(
      * # Example
      *
      * ```kotlin
+     * import jiff.Timestamp
      * import jiff.tz.offset
      *
      * val tz = offset(-4).toTimeZone()
@@ -327,8 +341,9 @@ public open class Offset(
      * import jiff.Timestamp
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * check(tz.offset(-8).toDatetime(Timestamp.UNIX_EPOCH) == date(1969, 12, 31).at(16, 0, 0, 0))
+     * check(offset(-8).toDatetime(Timestamp.UNIX_EPOCH) == date(1969, 12, 31).at(16, 0, 0, 0))
      * ```
      */
     public open fun toDatetime(timestamp: Timestamp): DateTime {
@@ -360,11 +375,14 @@ public open class Offset(
      * `1969 - 12 - 31T16: 00: 00 - 08`.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * check(tz.offset(-8).toTimestamp(date(1969, 12, 31).at(16, 0, 0, 0)).getOrElse { return Result.failure(it) } == Timestamp.UNIX_EPOCH)
+     * check(when (val tryResult = offset(-8).toTimestamp(date(1969, 12, 31).at(16, 0, 0, 0))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Timestamp.UNIX_EPOCH)
+     * return Result.Ok(Unit)
      * ```
      *
      * This example shows some maximum boundary conditions where this routine
@@ -375,15 +393,17 @@ public open class Offset(
      * import jiff.ToSpan
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.Offset
+     * import jiff.tz.offset
      *
      * val dt = date(9999, 12, 31).at(23, 0, 0, 0)
-     * check(tz.offset(-8).toTimestamp(dt).isErr())
+     * check(offset(-8).toTimestamp(dt).isErr())
      * // If the offset is big enough, then converting it to a UTC
      * // timestamp will fit, even when using the maximum civil datetime.
      * val dt1 = date(9999, 12, 31).at(23, 59, 59, 999999999)
-     * check(tz.Offset.MAX.toTimestamp(dt1).unwrap() == Timestamp.MAX)
+     * check(Offset.MAX.toTimestamp(dt1).unwrap() == Timestamp.MAX)
      * // But adjust the offset down 1 second is enough to go out-of-bounds.
-     * check((tz.Offset.MAX - 1.seconds()).toTimestamp(dt1).isErr())
+     * check((Offset.MAX - 1.seconds()).toTimestamp(dt1).isErr())
      * ```
      *
      * Same as above, but for minimum values:
@@ -393,15 +413,17 @@ public open class Offset(
      * import jiff.ToSpan
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.Offset
+     * import jiff.tz.offset
      *
      * val dt = date(-9999, 1, 1).at(1, 0, 0, 0)
-     * check(tz.offset(8).toTimestamp(dt).isErr())
+     * check(offset(8).toTimestamp(dt).isErr())
      * // If the offset is small enough, then converting it to a UTC
      * // timestamp will fit, even when using the minimum civil datetime.
      * val dt1 = date(-9999, 1, 1).at(0, 0, 0, 0)
-     * check(tz.Offset.MIN.toTimestamp(dt1).unwrap() == Timestamp.MIN)
+     * check(Offset.MIN.toTimestamp(dt1).unwrap() == Timestamp.MIN)
      * // But adjust the offset up 1 second is enough to go out-of-bounds.
-     * check((tz.Offset.MIN + 1.seconds()).toTimestamp(dt1).isErr())
+     * check((Offset.MIN + 1.seconds()).toTimestamp(dt1).isErr())
      * ```
      */
     public open fun toTimestamp(dt: DateTime): Result<Timestamp, Error> {
@@ -438,9 +460,10 @@ public open class Offset(
      * ```kotlin
      * import jiff.ToSpan
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * val off = tz.offset(-5)
-     * check(off.checkedAdd(1.hours())!! == tz.offset(-4))
+     * val off = offset(-5)
+     * check(off.checkedAdd(1.hours())!! == offset(-4))
      * ```
      *
      * And note that while fractional seconds are ignored, units less than
@@ -450,13 +473,15 @@ public open class Offset(
      * ```kotlin
      * import jiff.ToSpan
      * import jiff.tz
+     * import jiff.tz.Offset
+     * import jiff.tz.offset
      *
-     * val off = tz.offset(5)
+     * val off = offset(5)
      * val span = 900.milliseconds().microseconds(50000).nanoseconds(50000000)
-     * check(off.checkedAdd(span)!! == tz.Offset.fromSeconds((5 * 60 * 60) + 1).unwrap())
+     * check(off.checkedAdd(span)!! == Offset.fromSeconds((5 * 60 * 60) + 1).unwrap())
      * // Any leftover fractional part is ignored.
      * val span1 = 901.milliseconds().microseconds(50001).nanoseconds(50000001)
-     * check(off.checkedAdd(span1)!! == tz.Offset.fromSeconds((5 * 60 * 60) + 1).unwrap())
+     * check(off.checkedAdd(span1)!! == Offset.fromSeconds((5 * 60 * 60) + 1).unwrap())
      * ```
      *
      * This example shows some cases where checked addition will fail.
@@ -482,18 +507,20 @@ public open class Offset(
      * `Offset`. Like with `Span`s, any fractional seconds are ignored.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.tz.offset
-     * import std.time.Duration
      *
      * val off = offset(-10)
      * val dur = SignedDuration.fromHours(11)
-     * check(off.checkedAdd(dur).getOrElse { return Result.failure(it) } == offset(1))
-     * check(off.checkedAdd(-dur).getOrElse { return Result.failure(it) } == offset(-21))
+     * check(when (val tryResult = off.checkedAdd(dur)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == offset(1))
+     * check(when (val tryResult = off.checkedAdd(-dur)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == offset(-21))
      * // Any leftover time is truncated. That is, only
      * // whole seconds from the duration are considered.
      * val dur1 = Duration.new(3 * 60 * 60, 999999999)
-     * check(off.checkedAdd(dur1).getOrElse { return Result.failure(it) } == offset(-7))
+     * check(when (val tryResult = off.checkedAdd(dur1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == offset(-7))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun checkedAdd(duration: OffsetArithmetic): Result<Offset, Error> {
@@ -506,12 +533,12 @@ public open class Offset(
             null -> {}
             else -> {
                 val err = matchVal
-                return Result.Err<Offset, Error>(err)
+                return err(err)
             }
         }
-        val spanSeconds = when (val tryResult = SpanZoneOffset.tryRfrom("span-seconds", span.toInvariantNanoseconds().divCeil(NANOS_PER_SECOND))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Offset, Error>(tryResult.errValue()) }
+        val spanSeconds = when (val tryResult = SpanZoneOffset.tryRfrom("span-seconds", span.toInvariantNanoseconds().divCeil(NANOS_PER_SECOND))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Offset, Error>(tryResult.errValue()) }
         val offsetSeconds = this.secondsRanged()
-        val seconds = when (val tryResult = offsetSeconds.tryCheckedAdd("offset-seconds", spanSeconds)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Offset, Error>(tryResult.errValue()) }
+        val seconds = when (val tryResult = offsetSeconds.tryCheckedAdd("offset-seconds", spanSeconds)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Offset, Error>(tryResult.errValue()) }
         return Result.Ok<Offset, Error>(Offset.fromSecondsRanged(seconds))
     }
 
@@ -519,12 +546,12 @@ public open class Offset(
         val duration1 =
             when (val tryResult = SpanZoneOffset.tryNew("duration-seconds", duration.asSecs()).withContext({
                 err("adding signed duration {duration:?} to offset {self} overflowed maximum offset seconds")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Offset, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Offset, Error>(tryResult.errValue()) }
         val offsetSeconds = this.secondsRanged()
         val seconds =
             when (val tryResult = offsetSeconds.tryCheckedAdd("offset-seconds", duration1).withContext({
                 err("adding signed duration {duration:?} to offset {self} overflowed")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Offset, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Offset, Error>(tryResult.errValue()) }
         return Result.Ok<Offset, Error>(Offset.fromSecondsRanged(seconds))
     }
 
@@ -539,15 +566,18 @@ public open class Offset(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.tz
-     * import std.time.Duration
+     * import jiff.tz.offset
      *
-     * val off = tz.offset(-4)
-     * check(off.checkedSub(1.hours()).getOrElse { return Result.failure(it) } == tz.offset(-5))
-     * check(off.checkedSub(SignedDuration.fromHours(1)).getOrElse { return Result.failure(it) } == tz.offset(-5))
-     * check(off.checkedSub(Duration.fromSecs(60 * 60)).getOrElse { return Result.failure(it) } == tz.offset(-5))
+     * val off = offset(-4)
+     * check(when (val tryResult = off.checkedSub(1.hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == offset(-5))
+     * check(when (val tryResult = off.checkedSub(SignedDuration.fromHours(1))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == offset(-5))
+     * check(when (val tryResult = off.checkedSub(Duration.fromSecs(60 * 60))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == offset(-5))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun checkedSub(duration: OffsetArithmetic): Result<Offset, Error> {
@@ -565,6 +595,7 @@ public open class Offset(
      * This example shows some cases where saturation will occur.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.tz.Offset
@@ -603,6 +634,7 @@ public open class Offset(
      * This example shows some cases where saturation will occur.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.tz.Offset
@@ -643,10 +675,12 @@ public open class Offset(
      * ```kotlin
      * import jiff.ToSpan
      * import jiff.tz
+     * import jiff.tz.Offset
+     * import jiff.tz.offset
      *
-     * check(tz.offset(-5).until(tz.Offset.UTC) == (5 * 60 * 60).seconds().fieldwise())
+     * check(offset(-5).until(Offset.UTC) == (5 * 60 * 60).seconds().fieldwise())
      * // Flipping the operands in this case results in a negative span.
-     * check(tz.Offset.UTC.until(tz.offset(-5)) == -(5 * 60 * 60).seconds().fieldwise())
+     * check(Offset.UTC.until(offset(-5)) == -(5 * 60 * 60).seconds().fieldwise())
      * ```
      */
     public open fun until(other: Offset): Span = Span.new().secondsRanged(other.secondsRanged() - this.secondsRanged())
@@ -667,10 +701,12 @@ public open class Offset(
      * ```kotlin
      * import jiff.ToSpan
      * import jiff.tz
+     * import jiff.tz.Offset
+     * import jiff.tz.offset
      *
-     * check(tz.Offset.UTC.since(tz.offset(-5)) == (5 * 60 * 60).seconds().fieldwise())
+     * check(Offset.UTC.since(offset(-5)) == (5 * 60 * 60).seconds().fieldwise())
      * // Flipping the operands in this case results in a negative span.
-     * check(tz.offset(-5).since(tz.Offset.UTC) == -(5 * 60 * 60).seconds().fieldwise())
+     * check(offset(-5).since(Offset.UTC) == -(5 * 60 * 60).seconds().fieldwise())
      * ```
      */
     public open fun since(other: Offset): Span = this.until(other).negate()
@@ -697,10 +733,12 @@ public open class Offset(
      * ```kotlin
      * import jiff.SignedDuration
      * import jiff.tz
+     * import jiff.tz.Offset
+     * import jiff.tz.offset
      *
-     * check(tz.offset(-5).durationUntil(tz.Offset.UTC) == SignedDuration.fromHours(5))
+     * check(offset(-5).durationUntil(Offset.UTC) == SignedDuration.fromHours(5))
      * // Flipping the operands in this case results in a negative span.
-     * check(tz.Offset.UTC.durationUntil(tz.offset(-5)) == SignedDuration.fromHours(-5))
+     * check(Offset.UTC.durationUntil(offset(-5)) == SignedDuration.fromHours(-5))
      * ```
      */
     public open fun durationUntil(other: Offset): SignedDuration = SignedDuration.offsetUntil(this, other)
@@ -714,9 +752,11 @@ public open class Offset(
      * ```kotlin
      * import jiff.SignedDuration
      * import jiff.tz
+     * import jiff.tz.Offset
+     * import jiff.tz.offset
      *
-     * check(tz.Offset.UTC.durationSince(tz.offset(-5)) == SignedDuration.fromHours(5))
-     * check(tz.offset(-5).durationSince(tz.Offset.UTC) == SignedDuration.fromHours(-5))
+     * check(Offset.UTC.durationSince(offset(-5)) == SignedDuration.fromHours(5))
+     * check(offset(-5).durationSince(Offset.UTC) == SignedDuration.fromHours(-5))
      * ```
      */
     public open fun durationSince(other: Offset): SignedDuration = SignedDuration.offsetUntil(other, this)
@@ -768,12 +808,14 @@ public open class Offset(
      * half-hour or even 15 minute boundary:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.tz.Offset
      *
      * val offset = Offset.fromSeconds(-(44 * 60 + 30)).unwrap()
-     * val rounded = offset.round(Pair(Unit.Minute, 15)).getOrElse { return Result.failure(it) }
+     * val rounded = when (val tryResult = offset.round(Pair(Unit.Minute, 15))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(rounded == Offset.fromSeconds(-45 * 60).unwrap())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: rounding can fail via overflow
@@ -815,25 +857,25 @@ public open class Offset(
     public open fun partSecondsRanged(): SpanZoneOffsetSeconds = this.span.remCeil(SECONDS_PER_MINUTE).rinto()
 
     public open fun toArrayStr(): ArrayStr {
-        val dst = ArrayStr.new("").unwrap()
+        val dst = ArrayStr.new("")!!
         // OK because the string representation of an offset
         // can never exceed 9 bytes. The longest possible, e.g.,
         // is `- 25: 59: 59`.
-        dst.append("${this}").unwrap()
+        dst.append("${this}")
         return dst
     }
 
-    public open fun fmt(f: StringBuilder) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
         val sign =
             if (this.secondsRanged() < 0) {
                 "-"
             } else {
                 ""
             }
-        f.append("$sign${this.partHoursRanged().abs()}:${this.partMinutesRanged().abs()}:${this.partSecondsRanged().abs()}")
+        return run { f.append("$sign${this.partHoursRanged().abs()}:${this.partMinutesRanged().abs()}:${this.partSecondsRanged().abs()}"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
     }
 
-    public open fun fmtDisplay(f: StringBuilder) {
+    public open fun fmtDisplay(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
         val sign =
             if (this.span < 0) {
                 "-"
@@ -843,14 +885,14 @@ public open class Offset(
         val hours = this.partHoursRanged().abs().get()
         val minutes = this.partMinutesRanged().abs().get()
         val seconds = this.partSecondsRanged().abs().get()
-        if (hours == 0 && minutes == 0 && seconds == 0) {
-            f.append("+00")
-        } else if (hours != 0 && minutes == 0 && seconds == 0) {
-            f.append("$sign$hours")
-        } else if (minutes != 0 && seconds == 0) {
-            f.append("$sign$hours:$minutes")
+        return if (hours == 0.toByte() && minutes == 0.toByte() && seconds == 0.toByte()) {
+            run { f.append("+00"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
+        } else if (hours != 0.toByte() && minutes == 0.toByte() && seconds == 0.toByte()) {
+            run { f.append("$sign$hours"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
+        } else if (minutes != 0.toByte() && seconds == 0.toByte()) {
+            run { f.append("$sign$hours:$minutes"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
         } else {
-            f.append("$sign$hours:$minutes:$seconds")
+            run { f.append("$sign$hours:$minutes:$seconds"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
         }
     }
 
@@ -866,7 +908,7 @@ public open class Offset(
      *
      * For checked arithmetic, see [Offset.checkedAdd].
      */
-    public open fun addAssign(rhs: Span) {
+    public override fun addAssign(rhs: Span) {
         var selfMut = this
         selfMut = selfMut.add(rhs)
     }
@@ -883,7 +925,7 @@ public open class Offset(
      *
      * For checked arithmetic, see [Offset.checkedSub].
      */
-    public open fun subAssign(rhs: Span) {
+    public override fun subAssign(rhs: Span) {
         var selfMut = this
         selfMut = selfMut.sub(rhs)
     }
@@ -909,7 +951,7 @@ public open class Offset(
      *
      * For checked arithmetic, see [Offset.checkedAdd].
      */
-    public open fun addAssign(rhs: SignedDuration) {
+    public override fun addAssign(rhs: SignedDuration) {
         var selfMut = this
         selfMut = selfMut.add(rhs)
     }
@@ -928,7 +970,7 @@ public open class Offset(
      *
      * For checked arithmetic, see [Offset.checkedSub].
      */
-    public open fun subAssign(rhs: SignedDuration) {
+    public override fun subAssign(rhs: SignedDuration) {
         var selfMut = this
         selfMut = selfMut.sub(rhs)
     }
@@ -946,7 +988,7 @@ public open class Offset(
      *
      * For checked arithmetic, see [Offset.checkedAdd].
      */
-    public open fun addAssign(rhs: UnsignedDuration) {
+    public override fun addAssign(rhs: UnsignedDuration) {
         var selfMut = this
         selfMut = selfMut.add(rhs)
     }
@@ -965,7 +1007,7 @@ public open class Offset(
      *
      * For checked arithmetic, see [Offset.checkedSub].
      */
-    public open fun subAssign(rhs: UnsignedDuration) {
+    public override fun subAssign(rhs: UnsignedDuration) {
         var selfMut = this
         selfMut = selfMut.sub(rhs)
     }
@@ -979,6 +1021,20 @@ public open class Offset(
      * This never panics.
      */
     public override fun neg(): Offset = this.negate()
+
+    public override operator fun plus(rhs: Span): Offset = this.add(rhs)
+
+    public override operator fun minus(rhs: Span): Offset = this.sub(rhs)
+
+    public override operator fun minus(rhs: Offset): Span = this.sub(rhs)
+
+    public override operator fun plus(rhs: SignedDuration): Offset = this.add(rhs)
+
+    public override operator fun minus(rhs: SignedDuration): Offset = this.sub(rhs)
+
+    public override operator fun plus(rhs: UnsignedDuration): Offset = this.add(rhs)
+
+    public override operator fun minus(rhs: UnsignedDuration): Offset = this.sub(rhs)
 
     public companion object {
         /**
@@ -1048,10 +1104,11 @@ public open class Offset(
          *
          * ```kotlin
          * import jiff.tz
+         * import jiff.tz.offset
          *
-         * val o = tz.offset(-5)
+         * val o = offset(-5)
          * check(o.seconds() == -18000)
-         * val o1 = tz.offset(5)
+         * val o1 = offset(5)
          * check(o1.seconds() == 18000)
          * ```
          */
@@ -1117,16 +1174,18 @@ public open class Offset(
          * # Example
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.tz.Offset
          *
-         * val o = Offset.fromHours(-5).getOrElse { return Result.failure(it) }
+         * val o = when (val tryResult = Offset.fromHours(-5)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(o.seconds() == -18000)
-         * val o1 = Offset.fromHours(5).getOrElse { return Result.failure(it) }
+         * val o1 = when (val tryResult = Offset.fromHours(5)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(o1.seconds() == 18000)
+         * return Result.Ok(Unit)
          * ```
          */
         public fun fromHours(hours: Byte): Result<Offset, Error> {
-            val hours1 = when (val tryResult = SpanZoneOffsetHours.tryNew("offset-hours", hours)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Offset, Error>(tryResult.errValue()) }
+            val hours1 = when (val tryResult = SpanZoneOffsetHours.tryNew("offset-hours", hours)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Offset, Error>(tryResult.errValue()) }
             return Result.Ok<Offset, Error>(Offset.fromHoursRanged(hours1))
         }
 
@@ -1147,16 +1206,18 @@ public open class Offset(
          * # Example
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.tz.Offset
          *
-         * val o = Offset.fromSeconds(-18000).getOrElse { return Result.failure(it) }
+         * val o = when (val tryResult = Offset.fromSeconds(-18000)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(o.seconds() == -18000)
-         * val o1 = Offset.fromSeconds(18000).getOrElse { return Result.failure(it) }
+         * val o1 = when (val tryResult = Offset.fromSeconds(18000)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(o1.seconds() == 18000)
+         * return Result.Ok(Unit)
          * ```
          */
         public fun fromSeconds(seconds: Int): Result<Offset, Error> {
-            val seconds1 = when (val tryResult = SpanZoneOffset.tryNew("offset-seconds", seconds)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Offset, Error>(tryResult.errValue()) }
+            val seconds1 = when (val tryResult = SpanZoneOffset.tryNew("offset-seconds", seconds)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Offset, Error>(tryResult.errValue()) }
             return Result.Ok<Offset, Error>(Offset.fromSecondsRanged(seconds1))
         }
 
@@ -1185,17 +1246,20 @@ public open class Offset(
          * # Example
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.SignedDuration
          * import jiff.tz
          * import jiff.tz.Offset
+         * import jiff.tz.offset
          *
          * val sdur = SignedDuration.fromSecs(-5 * 60 * 60)
-         * val offset = Offset.tryFrom(sdur).getOrElse { return Result.failure(it) }
-         * check(offset == tz.offset(-5))
+         * val offset = when (val tryResult = Offset.tryFrom(sdur)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * check(offset == offset(-5))
          * // Sub-seconds results in rounded.
          * val sdur1 = SignedDuration.new(-5 * 60 * 60, -500000000)
-         * val offset1 = Offset.tryFrom(sdur1).getOrElse { return Result.failure(it) }
-         * check(offset1 == tz.Offset.fromSeconds(-(5 * 60 * 60 + 1)).unwrap())
+         * val offset1 = when (val tryResult = Offset.tryFrom(sdur1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * check(offset1 == Offset.fromSeconds(-(5 * 60 * 60 + 1)).unwrap())
+         * return Result.Ok(Unit)
          * ```
          */
         public fun tryFrom(sdur: SignedDuration): Result<Offset, Error> {
@@ -1209,7 +1273,7 @@ public open class Offset(
             val seconds1 =
                 when (val tryResult = Int.tryFrom(seconds).mapErr({
                     err("`SignedDuration` of {sdur} overflows `Offset`")
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Offset, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Offset, Error>(tryResult.errValue()) }
             return Offset.fromSeconds(seconds1).mapErr({ err("`SignedDuration` of {sdur} overflows `Offset`") })
         }
     }
@@ -1234,15 +1298,17 @@ public open class Offset(
  * # Example
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.core.time.Duration
  * import jiff.SignedDuration
  * import jiff.ToSpan
  * import jiff.tz.offset
- * import std.time.Duration
  *
  * val off = offset(-10)
- * check(off.checkedAdd(11.hours()).getOrElse { return Result.failure(it) } == offset(1))
- * check(off.checkedAdd(SignedDuration.fromHours(11)).getOrElse { return Result.failure(it) } == offset(1))
- * check(off.checkedAdd(Duration.fromSecs(11 * 60 * 60)).getOrElse { return Result.failure(it) } == offset(1))
+ * check(when (val tryResult = off.checkedAdd(11.hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == offset(1))
+ * check(when (val tryResult = off.checkedAdd(SignedDuration.fromHours(11))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == offset(1))
+ * check(when (val tryResult = off.checkedAdd(Duration.fromSecs(11 * 60 * 60))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == offset(1))
+ * return Result.Ok(Unit)
  * ```
  */
 public open class OffsetArithmetic(
@@ -1251,7 +1317,7 @@ public open class OffsetArithmetic(
     public open fun clone(): OffsetArithmetic = OffsetArithmetic(duration)
 
     public open fun checkedAdd(offset: Offset): Result<Offset, Error> {
-        return when (val matchVal = when (val tryResult = this.duration.toSigned()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Offset, Error>(tryResult.errValue()) }) {
+        return when (val matchVal = when (val tryResult = this.duration.toSigned()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Offset, Error>(tryResult.errValue()) }) {
             is SDuration.Span -> {
                 val (span) = matchVal
                 offset.checkedAddSpan(span)
@@ -1264,7 +1330,7 @@ public open class OffsetArithmetic(
     }
 
     public open fun checkedNeg(): Result<OffsetArithmetic, Error> {
-        val duration = when (val tryResult = this.duration.checkedNeg()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<OffsetArithmetic, Error>(tryResult.errValue()) }
+        val duration = when (val tryResult = this.duration.checkedNeg()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<OffsetArithmetic, Error>(tryResult.errValue()) }
         return Result.Ok<OffsetArithmetic, Error>(OffsetArithmetic(duration = duration))
     }
 
@@ -1319,14 +1385,16 @@ public open class OffsetArithmetic(
  * This example shows how to always round up to the nearest half-hour:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.Unit
  * import jiff.tz.Offset
  * import jiff.tz.OffsetRound
  *
  * val offset = Offset.fromSeconds(4 * 60 * 60 + 17 * 60).unwrap()
- * val rounded = offset.round(OffsetRound.new().smallest(Unit.Minute).increment(30).mode(RoundMode.Expand)).getOrElse { return Result.failure(it) }
+ * val rounded = when (val tryResult = offset.round(OffsetRound.new().smallest(Unit.Minute).increment(30).mode(RoundMode.Expand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(rounded == Offset.fromSeconds(4 * 60 * 60 + 30 * 60).unwrap())
+ * return Result.Ok(Unit)
  * ```
  */
 public open class OffsetRound(
@@ -1353,11 +1421,13 @@ public open class OffsetRound(
      * A basic example that rounds to the nearest minute:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.tz.Offset
      *
      * val offset = Offset.fromSeconds(-(5 * 60 * 60 + 30)).unwrap()
-     * check(offset.round(Unit.Hour).getOrElse { return Result.failure(it) } == Offset.fromHours(-5).unwrap())
+     * check(when (val tryResult = offset.round(Unit.Hour)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Offset.fromHours(-5).unwrap())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun smallest(unit: Unit): OffsetRound = OffsetRound(this.value.smallest(unit))
@@ -1374,13 +1444,15 @@ public open class OffsetRound(
      * rounding mode to truncation:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Unit
      * import jiff.tz.Offset
      * import jiff.tz.OffsetRound
      *
      * val offset = Offset.fromSeconds(-(5 * 60 * 60 + 30 * 60)).unwrap()
-     * check(offset.round(OffsetRound.new().smallest(Unit.Hour).mode(RoundMode.Trunc)).getOrElse { return Result.failure(it) } == Offset.fromHours(-5).unwrap())
+     * check(when (val tryResult = offset.round(OffsetRound.new().smallest(Unit.Hour).mode(RoundMode.Trunc))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Offset.fromHours(-5).unwrap())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun mode(mode: RoundMode): OffsetRound = OffsetRound(this.value.mode(mode))
@@ -1409,11 +1481,13 @@ public open class OffsetRound(
      * This shows how to round an offset to the nearest 30 minute increment:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.tz.Offset
      *
      * val offset = Offset.fromSeconds(4 * 60 * 60 + 15 * 60).unwrap()
-     * check(offset.round(Pair(Unit.Minute, 30)).getOrElse { return Result.failure(it) } == Offset.fromSeconds(4 * 60 * 60 + 30 * 60).unwrap())
+     * check(when (val tryResult = offset.round(Pair(Unit.Minute, 30))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Offset.fromSeconds(4 * 60 * 60 + 30 * 60).unwrap())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun increment(increment: Long): OffsetRound = OffsetRound(this.value.increment(increment))
@@ -1424,9 +1498,9 @@ public open class OffsetRound(
     public open fun round(offset: Offset): Result<Offset, Error> {
         val smallest = this.value.getSmallest()
         if (!(Unit.Second <= smallest && smallest <= Unit.Hour)) {
-            return Result.Err<Offset, Error>(err("rounding `Offset` failed because a unit of {plural} was provided, but offset rounding can only use hours, minutes or seconds", plural = smallest.plural()))
+            return err(err("rounding `Offset` failed because a unit of {plural} was provided, but offset rounding can only use hours, minutes or seconds", plural = smallest.plural()))
         }
-        val roundedSdur = when (val tryResult = SignedDuration.from(offset).round(this.value)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Offset, Error>(tryResult.errValue()) }
+        val roundedSdur = when (val tryResult = SignedDuration.from(offset).round(this.value)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Offset, Error>(tryResult.errValue()) }
         return Offset.tryFrom(roundedSdur).mapErr({
             err("rounding offset `{offset}` resulted in a duration of {rounded_sdur:?}, which overflows `Offset`")
         })
@@ -1493,21 +1567,26 @@ public open class OffsetRound(
  * wrong.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  * import jiff.tz
+ * import jiff.tz.OffsetConflict
+ * import jiff.tz.db
+ * import jiff.tz.offset
  *
  * val dt = date(2024, 6, 14).at(17, 30, 0, 0)
- * val offset = tz.offset(-5)
+ * val offset = offset(-5)
  * // wrong! should be -4
- * val newyork = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+ * val newyork = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // The default conflict resolution, `Reject`, will error.
- * val result = tz.OffsetConflict.Reject.resolve(dt, offset, newyork.clone())
+ * val result = OffsetConflict.Reject.resolve(dt, offset, newyork.clone())
  * check(result.isErr())
  * // But we can change it to always prefer the time zone.
- * val zdt = tz.OffsetConflict.AlwaysTimeZone.resolve(dt, offset, newyork.clone()).getOrElse { return Result.failure(it) }.unambiguous().getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = when (val tryResult = OffsetConflict.AlwaysTimeZone.resolve(dt, offset, newyork.clone())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.unambiguous()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt.datetime() == date(2024, 6, 14).at(17, 30, 0, 0))
  * // The offset has been corrected automatically.
- * check(zdt.offset() == tz.offset(-4))
+ * check(zdt.offset() == offset(-4))
+ * return Result.Ok(Unit)
  * ```
  *
  * # Example: parsing
@@ -1517,18 +1596,22 @@ public open class OffsetRound(
  * always prefer the offset, even if it conflicts with the time zone.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  * import jiff.fmt.temporal.DateTimeParser
  * import jiff.tz
+ * import jiff.tz.OffsetConflict
+ * import jiff.tz.offset
  *
- * var PARSER: DateTimeParser = DateTimeParser.new().offsetConflict(tz.OffsetConflict.AlwaysOffset)
- * val zdt = PARSER.parseZoned("2024-06-14T17:30-05[America/NewYork]").getOrElse { return Result.failure(it) }
+ * var PARSER: DateTimeParser = DateTimeParser.new().offsetConflict(OffsetConflict.AlwaysOffset)
+ * val zdt = when (val tryResult = PARSER.parseZoned("2024-06-14T17:30-05[America/NewYork]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // The time *and* offset have been corrected. The offset given was invalid,
  * // so it cannot be kept, but the timestamp returned is equivalent to
  * // `2024 - 06 - 14T17: 30 - 05`. It is just adjusted automatically to be correct
  * // in the `America / NewYork` time zone.
  * check(zdt.datetime() == date(2024, 6, 14).at(18, 30, 0, 0))
- * check(zdt.offset() == tz.offset(-4))
+ * check(zdt.offset() == offset(-4))
+ * return Result.Ok(Unit)
  * ```
  */
 public sealed class OffsetConflict {
@@ -1627,21 +1710,25 @@ public sealed class OffsetConflict {
      * strategies are applied.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.OffsetConflict
+     * import jiff.tz.db
+     * import jiff.tz.offset
      *
      * val dt = date(2024, 6, 14).at(17, 30, 0, 0)
-     * val offset = tz.offset(-5)
+     * val offset = offset(-5)
      * // wrong! should be -4
-     * val newyork = tz.db().get("America/NewYork").getOrElse { return Result.failure(it) }
+     * val newyork = when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Here, we use the offset and ignore the time zone.
-     * val zdt = tz.OffsetConflict.AlwaysOffset.resolve(dt, offset, newyork.clone()).getOrElse { return Result.failure(it) }.unambiguous().getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = when (val tryResult = OffsetConflict.AlwaysOffset.resolve(dt, offset, newyork.clone())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.unambiguous()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // The datetime (and offset) have been corrected automatically
      * // and the resulting Zoned instant corresponds precisely to
      * // `2024 - 06 - 14T17: 30 - 05[UTC]`.
      * check(zdt.toString() == "2024-06-14T18:30:00-04:00[America/NewYork]")
      * // Here, we use the time zone and ignore the offset.
-     * val zdt1 = tz.OffsetConflict.AlwaysTimeZone.resolve(dt, offset, newyork.clone()).getOrElse { return Result.failure(it) }.unambiguous().getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = when (val tryResult = OffsetConflict.AlwaysTimeZone.resolve(dt, offset, newyork.clone())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.unambiguous()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // The offset has been corrected automatically and the resulting
      * // Zoned instant corresponds precisely to `2024 - 06 - 14T17: 30 - 04[UTC]`.
      * // Notice how the civil time remains the same, but the exact instant
@@ -1649,11 +1736,12 @@ public sealed class OffsetConflict {
      * check(zdt1.toString() == "2024-06-14T17:30:00-04:00[America/NewYork]")
      * // Here, we prefer the offset, but fall back to the time zone.
      * // In this example, it has the same behavior as `AlwaysTimeZone`.
-     * val zdt2 = tz.OffsetConflict.PreferOffset.resolve(dt, offset, newyork.clone()).getOrElse { return Result.failure(it) }.unambiguous().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = when (val tryResult = OffsetConflict.PreferOffset.resolve(dt, offset, newyork.clone())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.unambiguous()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.toString() == "2024-06-14T17:30:00-04:00[America/NewYork]")
      * // The default conflict resolution, `Reject`, will error.
-     * val result = tz.OffsetConflict.Reject.resolve(dt, offset, newyork.clone())
+     * val result = OffsetConflict.Reject.resolve(dt, offset, newyork.clone())
      * check(result.isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun resolve(dt: DateTime, offset: Offset, tz: TimeZone): Result<AmbiguousZoned, Error> = this.resolveWith(dt, offset, tz, { off1, off2 -> off1 == off2 })
@@ -1695,6 +1783,7 @@ public sealed class OffsetConflict {
      * nearest minute before comparison.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.civil.date
      * import jiff.tz.Offset
@@ -1703,13 +1792,13 @@ public sealed class OffsetConflict {
      *
      * val dt = date(1968, 2, 1).at(23, 15, 0, 0)
      * val offset = Offset.fromSeconds(-(44 * 60 + 30)).unwrap()
-     * val zdt = dt.inTz("Africa/Monrovia").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = dt.inTz("Africa/Monrovia")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.offset() == offset)
      * // Notice that the offset has been rounded!
      * check(zdt.toString() == "1968-02-01T23:15:00-00:45[Africa/Monrovia]")
      * // Now imagine parsing extracts the civil datetime, the offset and
      * // the time zone, and then naively does exact offset comparison:
-     * val tz = TimeZone.get("Africa/Monrovia").getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = TimeZone.get("Africa/Monrovia")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // This is the parsed offset, which won't precisely match the actual
      * // offset used by `Africa / Monrovia` at this time.
      * val offset1 = Offset.fromSeconds(-45 * 60).unwrap()
@@ -1718,7 +1807,7 @@ public sealed class OffsetConflict {
      * val isEqual = { parsed: Offset, candidate: Offset ->
      *     parsed == candidate || candidate.round(Unit.Minute).mapOr(parsed == candidate, { candidate1 -> parsed == candidate1 })
      * }
-     * val zdt1 = OffsetConflict.Reject.resolveWith(dt, offset1, tz.clone(), isEqual).getOrElse { return Result.failure(it) }.unambiguous().getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = when (val tryResult = OffsetConflict.Reject.resolveWith(dt, offset1, tz.clone(), isEqual)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.unambiguous()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Notice that the offset is the actual offset from the time zone:
      * check(zdt1.offset() == Offset.fromSeconds(-(44 * 60 + 30)).unwrap())
      * // But when we serialize, the offset gets rounded. If we didn't
@@ -1726,6 +1815,7 @@ public sealed class OffsetConflict {
      * // implementations since RFC 3339 and RFC 9557 don't support fractional
      * // minutes in the offset.
      * check(zdt1.toString() == "1968-02-01T23:15:00-00:45[Africa/Monrovia]")
+     * return Result.Ok(Unit)
      * ```
      *
      * And indeed, notice that parsing uses this same kind of offset equality
@@ -1733,10 +1823,11 @@ public sealed class OffsetConflict {
      * rounding:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      * import jiff.tz.Offset
      *
-     * val zdt: Zoned = "1968-02-01T23:15:00-00:45[Africa/Monrovia]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+     * val zdt: Zoned = when (val tryResult = "1968-02-01T23:15:00-00:45[Africa/Monrovia]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // As above, notice that even though we parsed `- 00: 45` as the
      * // offset, the actual offset of our zoned datetime is the correct
      * // one from the time zone.
@@ -1746,9 +1837,10 @@ public sealed class OffsetConflict {
      * check(zdt.toString() == "1968-02-01T23:15:00-00:45[Africa/Monrovia]")
      * // And we also support parsing the actual fractional minute offset
      * // as well:
-     * val zdt1: Zoned = "1968-02-01T23:15:00-00:44:30[Africa/Monrovia]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+     * val zdt1: Zoned = when (val tryResult = "1968-02-01T23:15:00-00:44:30[Africa/Monrovia]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.offset() == Offset.fromSeconds(-(44 * 60 + 30)).unwrap())
      * check(zdt1.toString() == "1968-02-01T23:15:00-00:45[Africa/Monrovia]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun resolveWith(dt: DateTime, offset: Offset, tz: TimeZone, isEqual: (Offset, Offset) -> Boolean): Result<AmbiguousZoned, Error> =
@@ -1793,9 +1885,7 @@ public sealed class OffsetConflict {
                     // to be invalid. Which is consistent with how they're treated as
                     // `OffsetConflict.Reject`. Thus, like any other invalid offset,
                     // we fallback to disambiguation (which is handled by the caller).
-                    matchVal is Fold && (isEqual(given, matchVal.before) || isEqual(given, matchVal.after)) -> {
-                        val before = (matchVal as Fold).before
-                        val after = (matchVal as Fold).after
+                    matchVal is AmbiguousOffset.Fold && (isEqual(given, matchVal.before) || isEqual(given, matchVal.after)) -> {
                         val kind = Unambiguous(offset = given)
                         AmbiguousTimestamp.new(dt, kind)
                     }
@@ -1823,12 +1913,12 @@ public sealed class OffsetConflict {
             return run {
                 val matchVal = amb.offset()
                 when {
-                    matchVal is Unambiguous && !isEqual(given, matchVal.offset) -> {
+                    matchVal is AmbiguousOffset.Unambiguous && !isEqual(given, matchVal.offset) -> {
                         val offset = matchVal.offset
-                        Result.Err<AmbiguousZoned, Error>(err("datetime {dt} could not resolve to a timestamp since 'reject' conflict resolution was chosen, and because datetime has offset {given}, but the time zone {tzname} for the given datetime unambiguously has offset {offset}", tzname = tz.diagnosticName()))
+                        err(err("datetime {dt} could not resolve to a timestamp since 'reject' conflict resolution was chosen, and because datetime has offset {given}, but the time zone {tzname} for the given datetime unambiguously has offset {offset}", tzname = tz.diagnosticName()))
                     }
-                    matchVal is Unambiguous -> Result.Ok<AmbiguousZoned, Error>(amb.intoAmbiguousZoned(tz))
-                    matchVal is Gap -> {
+                    matchVal is AmbiguousOffset.Unambiguous -> Result.Ok<AmbiguousZoned, Error>(amb.intoAmbiguousZoned(tz))
+                    matchVal is AmbiguousOffset.Gap -> {
                         val before = matchVal.before
                         val after = matchVal.after
                         // In `jiff 0.1`, we reported an error when we found a gap
@@ -1841,12 +1931,12 @@ public sealed class OffsetConflict {
                         // changed to treat all offsets in a gap as invalid).
                         //
                         // Ref: https://github.com/tc39/proposal-temporal/issues/2892
-                        Result.Err<AmbiguousZoned, Error>(err("datetime {dt} could not resolve to timestamp since 'reject' conflict resolution was chosen, and because datetime has offset {given}, but the time zone {tzname} for the given datetime falls in a gap (between offsets {before} and {after}), and all offsets for a gap are regarded as invalid", tzname = tz.diagnosticName()))
+                        err(err("datetime {dt} could not resolve to timestamp since 'reject' conflict resolution was chosen, and because datetime has offset {given}, but the time zone {tzname} for the given datetime falls in a gap (between offsets {before} and {after}), and all offsets for a gap are regarded as invalid", tzname = tz.diagnosticName()))
                     }
-                    matchVal is Fold && !isEqual(given, matchVal.before) && !isEqual(given, matchVal.after) -> {
+                    matchVal is AmbiguousOffset.Fold && !isEqual(given, matchVal.before) && !isEqual(given, matchVal.after) -> {
                         val before1 = matchVal.before
                         val after1 = matchVal.after
-                        Result.Err<AmbiguousZoned, Error>(err("datetime {dt} could not resolve to timestamp since 'reject' conflict resolution was chosen, and because datetime has offset {given}, but the time zone {tzname} for the given datetime falls in a fold between offsets {before} and {after}, neither of which match the offset", tzname = tz.diagnosticName()))
+                        err(err("datetime {dt} could not resolve to timestamp since 'reject' conflict resolution was chosen, and because datetime has offset {given}, but the time zone {tzname} for the given datetime falls in a fold between offsets {before} and {after}, neither of which match the offset", tzname = tz.diagnosticName()))
                     }
                     else -> {
                         val kind = Unambiguous(offset = given)

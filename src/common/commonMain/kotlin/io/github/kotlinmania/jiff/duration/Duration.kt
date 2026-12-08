@@ -3,6 +3,7 @@ package io.github.kotlinmania.jiff.duration
 
 import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.signedduration.SignedDuration
 import io.github.kotlinmania.jiff.span.Span
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
@@ -26,19 +27,19 @@ public sealed class Duration {
     public open fun toSigned(): Result<SDuration, Error> {
         return when (this) {
             is Duration.Span -> {
-                val (span) = this as Duration.Span
+                val (span) = this
                 Result.Ok<SDuration, Error>(SDuration.Span(span))
             }
             is Duration.Signed -> {
-                val (sdur) = this as Duration.Signed
+                val (sdur) = this
                 Result.Ok<SDuration, Error>(SDuration.Absolute(sdur))
             }
             is Duration.Unsigned -> {
-                val (udur) = this as Duration.Unsigned
+                val (udur) = this
                 val sdur1 =
                     when (val tryResult = SignedDuration.tryFrom(udur).withContext({
                         err("unsigned duration {udur:?} exceeds Jiff's limits")
-                    })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<SDuration, Error>(tryResult.errValue()) }
+                    })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<SDuration, Error>(tryResult.errValue()) }
                 Result.Ok<SDuration, Error>(SDuration.Absolute(sdur1))
             }
         }
@@ -69,11 +70,11 @@ public sealed class Duration {
     public open fun checkedNeg(): Result<Duration, Error> {
         return when (this) {
             is Duration.Span -> {
-                val (span) = this as Duration.Span
+                val (span) = this
                 Result.Ok<Duration, Error>(Duration.Span(span.negate()))
             }
             is Duration.Signed -> {
-                val (sdur) = this as Duration.Signed
+                val (sdur) = this
                 // We try to stick with signed durations, but in the case
                 // where negation fails, we can represent its negation using
                 // an unsigned duration.
@@ -89,7 +90,7 @@ public sealed class Duration {
                 }
             }
             is Duration.Unsigned -> {
-                val (udur1) = this as Duration.Unsigned
+                val (udur1) = this
                 // We can permit negating i64.Min.unsignedAbs() to
                 // i64.Min, but we need to handle it specially since
                 // i64.Min.unsignedAbs() exceeds i64.Max.
@@ -106,7 +107,7 @@ public sealed class Duration {
                         // the cases where `udur.asSecs()> | Long.MIN |`.
                         -when (val tryResult = SignedDuration.tryFrom(udur1).withContext({
                             err("failed to negate unsigned duration {udur:?}")
-                        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Duration, Error>(tryResult.errValue()) }
+                        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Duration, Error>(tryResult.errValue()) }
                     }
                 Result.Ok<Duration, Error>(Duration.Signed(sdur2))
             }
@@ -119,11 +120,11 @@ public sealed class Duration {
     public open fun isNegative(): Boolean =
         when (this) {
             is Duration.Span -> {
-                val (span) = this as Duration.Span
+                val (span) = this
                 span.isNegative()
             }
             is Duration.Signed -> {
-                val (sdur) = this as Duration.Signed
+                val (sdur) = this
                 sdur.isNegative()
             }
             is Duration.Unsigned -> false

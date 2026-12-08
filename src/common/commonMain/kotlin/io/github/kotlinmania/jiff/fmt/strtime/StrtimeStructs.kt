@@ -6,23 +6,27 @@ import io.github.kotlinmania.jiff.civil.isoweekdate.ISOWeekDate
 import io.github.kotlinmania.jiff.civil.time.Time
 import io.github.kotlinmania.jiff.civil.weekday.Weekday
 import io.github.kotlinmania.jiff.error.Error
+import io.github.kotlinmania.jiff.error.context
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.fmt.StdFmtWrite
 import io.github.kotlinmania.jiff.fmt.Write
 import io.github.kotlinmania.jiff.fmt.strtime.format.Formatter
+import io.github.kotlinmania.jiff.fmt.strtime.format.format
 import io.github.kotlinmania.jiff.fmt.strtime.parse.Parser
+import io.github.kotlinmania.jiff.shared.posix.toDatetime
 import io.github.kotlinmania.jiff.shared.util.arraystr.Abbreviation
+import io.github.kotlinmania.jiff.shared.util.arraystr.ArrayStr
+import io.github.kotlinmania.jiff.shared.util.escape.Bytes
 import io.github.kotlinmania.jiff.timestamp.Timestamp
-import io.github.kotlinmania.jiff.tz.db
 import io.github.kotlinmania.jiff.tz.db.TimeZoneDatabase
+import io.github.kotlinmania.jiff.tz.db.db
 import io.github.kotlinmania.jiff.tz.offset.Offset
 import io.github.kotlinmania.jiff.tz.offset.OffsetConflict
 import io.github.kotlinmania.jiff.tz.timezone.TimeZone
-import io.github.kotlinmania.jiff.util.escape.Bytes
 import io.github.kotlinmania.jiff.util.parse.i64
 import io.github.kotlinmania.jiff.util.parse.offseter
 import io.github.kotlinmania.jiff.util.parse.split
-import io.github.kotlinmania.jiff.util.t.C
 import io.github.kotlinmania.jiff.util.t.Day
 import io.github.kotlinmania.jiff.util.t.DayOfYear
 import io.github.kotlinmania.jiff.util.t.Hour
@@ -34,9 +38,10 @@ import io.github.kotlinmania.jiff.util.t.Second
 import io.github.kotlinmania.jiff.util.t.SubsecNanosecond
 import io.github.kotlinmania.jiff.util.t.WeekNum
 import io.github.kotlinmania.jiff.util.t.Year
+import io.github.kotlinmania.jiff.util.t.c
 import io.github.kotlinmania.jiff.zoned.Zoned
 import io.github.kotlinmania.rustlang.core.char.methods.isAsciiDigit
-import io.github.kotlinmania.rustlang.core.cmp.max
+import io.github.kotlinmania.rustlang.core.convert.AsRef
 import io.github.kotlinmania.rustlang.core.convert.num.from
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
 import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
@@ -95,34 +100,31 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * the individual fields from there.
  */
 public open class BrokenDownTime(
-    public var year: Year?,
-    public var month: Month?,
-    public var day: Day?,
-    public var dayOfYear: DayOfYear?,
-    public var isoWeekYear: ISOYear?,
-    public var isoWeek: ISOWeek?,
+    internal var year: Year?,
+    internal var month: Month?,
+    internal var day: Day?,
+    internal var dayOfYear: DayOfYear?,
+    internal var isoWeekYear: ISOYear?,
+    internal var isoWeek: ISOWeek?,
     public var weekSun: WeekNum?,
     public var weekMon: WeekNum?,
-    public var hour: Hour?,
-    public var minute: Minute?,
-    public var second: Second?,
+    internal var hour: Hour?,
+    internal var minute: Minute?,
+    internal var second: Second?,
     public var subsec: SubsecNanosecond?,
-    public var offset: Offset?,
+    internal var offset: Offset?,
     // Used to confirm that it is consistent
     // with the date given. It usually isn't
     // used to pick a date on its own, but can
     // be for week dates.
-    public var weekday: Weekday?,
+    internal var weekday: Weekday?,
     // Only generally useful with %I. But can still
     // be used with, say, %H. In that case, AM will
     // turn 13 o'clock to 1 o'clock.
-    public var meridiem: Meridiem?,
+    internal var meridiem: Meridiem?,
     // The time zone abbreviation. Used only when
     // formatting a `Zoned`.
     public var tzabbrev: Abbreviation?,
-    // The IANA time zone identifier. Used only when
-    // formatting a `Zoned`.
-    public var iana: String?,
 ) {
     /**
      * Format this broken down time using the format string given.
@@ -152,61 +154,23 @@ public open class BrokenDownTime(
      * ambiguous when parsing.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 7, 9).at(16, 24, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 7, 9).at(16, 24, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val tm = BrokenDownTime.from(zdt)
-     * var buf = ""
-     * tm.format("%a %b %e %I:%M:%S %p %Z %Y", buf).getOrElse { return Result.failure(it) }
+     * var buf = RustAllocString.new()
+     * when (val tryResult = tm.format("%a %b %e %I:%M:%S %p %Z %Y", buf)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(buf == "Tue Jul  9 04:24:00 PM EDT 2024")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun <W : Write<W>> format(format: AsRef<List<UByte>>, wtr: W): Result<Unit, Error> {
+    public open fun <W : Write> format(format: AsRef<List<UByte>>, wtr: W): Result<Unit, Error> {
         val fmt = format.asRef()
         val formatter = Formatter(fmt = fmt, tm = this, wtr = wtr)
-        when (val tryResult = formatter.format().context("strftime formatting failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = formatter.format().context("strftime formatting failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         return Result.Ok<Unit, Error>(Unit)
-    }
-
-    /**
-     * Format this broken down time using the format string given into a new
-     * `String`.
-     *
-     * See the [module documentation](self) for details on what's supported.
-     *
-     * This is like [BrokenDownTime.format], but always uses a `String` to
-     * format the time into. If you need to reuse allocations or write a
-     * formatted time into a different type, then you should use
-     * [BrokenDownTime.format] instead.
-     *
-     * # Errors
-     *
-     * This returns an error when formatting failed. Formatting can fail
-     * either because of an invalid format string, or if formatting requires
-     * a field in `BrokenDownTime` to be set that isn't. For example, trying
-     * to format a [DateTime] with the `% z` specifier will fail because a
-     * `DateTime` has no time zone or offset information associated with it.
-     *
-     * # Example
-     *
-     * This example shows a formatting option, `% Z`, that isn't available
-     * during parsing. Namely, `% Z` inserts a time zone abbreviation. This
-     * is generally only intended for display purposes, since it can be
-     * ambiguous when parsing.
-     *
-     * ```kotlin
-     * import jiff.civil.date
-     *
-     * val zdt = date(2024, 7, 9).at(16, 24, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val tm = BrokenDownTime.from(zdt)
-     * val string = tm.toString("%a %b %e %I:%M:%S %p %Z %Y").getOrElse { return Result.failure(it) }
-     * check(string == "Tue Jul  9 04:24:00 PM EDT 2024")
-     * ```
-     */
-    public open fun toString(format: AsRef<List<UByte>>): Result<String, Error> {
-        val buf = ""
-        when (val tryResult = this.format(format, buf)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<String, Error>(tryResult.errValue()) }
-        return Result.Ok<String, Error>(buf)
     }
 
     /**
@@ -247,10 +211,12 @@ public open class BrokenDownTime(
      * This example shows how to parse a zoned datetime:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.strtime
      *
-     * val zdt = strtime.parse("%F %H:%M %:z %:Q", "2024-07-14 21:14 -04:00 US/Eastern").getOrElse { return Result.failure(it) }.toZoned().getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = when (val tryResult = jiff.fmt.strtime.parse("%F %H:%M %:z %:Q", "2024-07-14 21:14 -04:00 US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toZoned()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.toString() == "2024-07-14T21:14:00-04:00[US/Eastern]")
+     * return Result.Ok(Unit)
      * ```
      *
      * This shows that an error is returned when the offset is inconsistent
@@ -258,10 +224,12 @@ public open class BrokenDownTime(
      * time in July 2024:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.strtime
      *
-     * val result = strtime.parse("%F %H:%M %:z %:Q", "2024-07-14 21:14 -05:00 US/Eastern").getOrElse { return Result.failure(it) }.toZoned()
+     * val result = when (val tryResult = jiff.fmt.strtime.parse("%F %H:%M %:z %:Q", "2024-07-14 21:14 -05:00 US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toZoned()
      * check(result.unwrapErr().toString() == "datetime 2024-07-14T21:14:00 could not resolve to a timestamp since `reject` conflict resolution was chosen, and because datetime has offset -05, but the time zone US/Eastern for the given datetime unambiguously has offset -04")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toZoned(): Result<Zoned, Error> = this.toZonedWith(db())
@@ -305,38 +273,40 @@ public open class BrokenDownTime(
      * This example shows how to parse a zoned datetime:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.strtime
      * import jiff.tz.db
      *
-     * val zdt = strtime.parse("%F %H:%M %:z %:Q", "2024-07-14 21:14 -04:00 US/Eastern").getOrElse { return Result.failure(it) }.toZonedWith(db()).getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = when (val tryResult = jiff.fmt.strtime.parse("%F %H:%M %:z %:Q", "2024-07-14 21:14 -04:00 US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toZonedWith(db())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.toString() == "2024-07-14T21:14:00-04:00[US/Eastern]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toZonedWith(db: TimeZoneDatabase): Result<Zoned, Error> {
-        val dt = when (val tryResult = this.toDatetime().context("datetime required to parse zoned datetime")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val dt = when (val tryResult = this.toDatetime().context("datetime required to parse zoned datetime")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return run {
             val matchVal = Pair(this.offset, this.ianaTimeZone())
             when {
-                matchVal.first == null && matchVal.second == null -> Result.Err<Zoned, Error>(err("either offset (from %z) or IANA time zone identifier (from %Q) is required for parsing zoned datetime"))
+                matchVal.first == null && matchVal.second == null -> err(err("either offset (from %z) or IANA time zone identifier (from %Q) is required for parsing zoned datetime"))
                 matchVal.first != null && matchVal.second == null -> {
-                    val offset = matchVal.first
+                    val offset = matchVal.first!!
                     val ts =
                         when (val tryResult = offset.toTimestamp(dt).withContext({
                             err("parsed datetime {dt} and offset {offset}, but combining them into a zoned datetime is outside Jiff's supported timestamp range")
-                        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+                        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
                     Result.Ok<Zoned, Error>(ts.toZoned(TimeZone.fixed(offset)))
                 }
                 matchVal.first == null && matchVal.second != null -> {
-                    val iana = matchVal.second
-                    val tz = when (val tryResult = db.get(iana)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
-                    val zdt = when (val tryResult = tz.toZoned(dt)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+                    val iana = matchVal.second!!
+                    val tz = when (val tryResult = db.get(iana)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+                    val zdt = when (val tryResult = tz.toZoned(dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
                     Result.Ok<Zoned, Error>(zdt)
                 }
                 else -> {
-                    val offset1 = matchVal.first
-                    val iana1 = matchVal.second
-                    val tz1 = when (val tryResult = db.get(iana1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
-                    val azdt = when (val tryResult = OffsetConflict.Reject.resolve(dt, offset1, tz1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+                    val offset1 = matchVal.first!!
+                    val iana1 = matchVal.second!!
+                    val tz1 = when (val tryResult = db.get(iana1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+                    val azdt = when (val tryResult = OffsetConflict.Reject.resolve(dt, offset1, tz1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
                     // Guaranteed that if OffsetConflict.Reject doesn't reject,
                     // then we get back an unambiguous zoned datetime.
                     val zdt1 = azdt.unambiguous().unwrap()
@@ -359,22 +329,24 @@ public open class BrokenDownTime(
      * This example shows how to parse a timestamp from a broken down time:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.strtime
      *
-     * val ts = strtime.parse("%F %H:%M %:z", "2024-07-14 21:14 -04:00").getOrElse { return Result.failure(it) }.toTimestamp().getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = when (val tryResult = jiff.fmt.strtime.parse("%F %H:%M %:z", "2024-07-14 21:14 -04:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toTimestamp()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts.toString() == "2024-07-15T01:14:00Z")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toTimestamp(): Result<Timestamp, Error> {
-        val dt = when (val tryResult = this.toDatetime().context("datetime required to parse timestamp")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
-        val offset = when (val tryResult = this.toOffset().context("offset required to parse timestamp")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+        val dt = when (val tryResult = this.toDatetime().context("datetime required to parse timestamp")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+        val offset = when (val tryResult = this.toOffset().context("offset required to parse timestamp")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
         return offset.toTimestamp(dt).withContext({
             err("parsed datetime {dt} and offset {offset}, but combining them into a timestamp is outside Jiff's supported timestamp range")
         })
     }
 
     public open fun toOffset(): Result<Offset, Error> {
-        val offset = this.offset ?: return Result.Err<Offset, Error>(err("parsing format did not include time zone offset directive"))
+        val offset = this.offset ?: return err(err("parsing format did not include time zone offset directive"))
         return Result.Ok<Offset, Error>(offset)
     }
 
@@ -397,15 +369,17 @@ public open class BrokenDownTime(
      * time:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.strtime
      *
-     * val dt = strtime.parse("%F %H:%M", "2024-07-14 21:14").getOrElse { return Result.failure(it) }.toDatetime().getOrElse { return Result.failure(it) }
+     * val dt = when (val tryResult = when (val tryResult = jiff.fmt.strtime.parse("%F %H:%M", "2024-07-14 21:14")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toDatetime()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(dt.toString() == "2024-07-14T21:14:00")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toDatetime(): Result<DateTime, Error> {
-        val date = when (val tryResult = this.toDate().context("date required to parse datetime")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
-        val time = when (val tryResult = this.toTime().context("time required to parse datetime")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+        val date = when (val tryResult = this.toDate().context("date required to parse datetime")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+        val time = when (val tryResult = this.toTime().context("time required to parse datetime")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
         return Result.Ok<DateTime, Error>(DateTime.fromParts(date, time))
     }
 
@@ -431,10 +405,12 @@ public open class BrokenDownTime(
      * This example shows how to parse a civil date from a broken down time:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.strtime
      *
-     * val date = strtime.parse("%m/%d/%y", "7/14/24").getOrElse { return Result.failure(it) }.toDate().getOrElse { return Result.failure(it) }
+     * val date = when (val tryResult = when (val tryResult = jiff.fmt.strtime.parse("%m/%d/%y", "7/14/24")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(date.toString() == "2024-07-14")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toDate(): Result<Date, Error> {
@@ -442,35 +418,35 @@ public open class BrokenDownTime(
             // The Gregorian year and ISO week year may be parsed separately.
             // That is, they are two different fields. So if the Gregorian year
             // is absent, we might still have an ISO 8601 week date.
-            when (val matchVal = when (val tryResult = this.toDateFromIso()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date, Error>(tryResult.errValue()) }) {
+            when (val matchVal = when (val tryResult = this.toDateFromIso()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date, Error>(tryResult.errValue()) }) {
                 null -> {}
                 else -> {
                     val date = matchVal
                     return Result.Ok<Date, Error>(date)
                 }
             }
-            return Result.Err<Date, Error>(err("missing year, date cannot be created"))
+            return err(err("missing year, date cannot be created"))
         }
-        var date1 = when (val tryResult = this.toDateFromGregorian(year)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date, Error>(tryResult.errValue()) }
+        var date1 = when (val tryResult = this.toDateFromGregorian(year)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date, Error>(tryResult.errValue()) }
         if (date1 == null) {
-            date1 = when (val tryResult = this.toDateFromIso()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date, Error>(tryResult.errValue()) }
-        }
-        if (date1 == null) {
-            date1 = when (val tryResult = this.toDateFromDayOfYear(year)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date, Error>(tryResult.errValue()) }
+            date1 = when (val tryResult = this.toDateFromIso()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date, Error>(tryResult.errValue()) }
         }
         if (date1 == null) {
-            date1 = when (val tryResult = this.toDateFromWeekSun(year)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date, Error>(tryResult.errValue()) }
+            date1 = when (val tryResult = this.toDateFromDayOfYear(year)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date, Error>(tryResult.errValue()) }
         }
         if (date1 == null) {
-            date1 = when (val tryResult = this.toDateFromWeekMon(year)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date, Error>(tryResult.errValue()) }
+            date1 = when (val tryResult = this.toDateFromWeekSun(year)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date, Error>(tryResult.errValue()) }
         }
-        val date2 = date1 ?: return Result.Err<Date, Error>(err("a month/day, day-of-year or week date must be present to create a date, but none were found"))
+        if (date1 == null) {
+            date1 = when (val tryResult = this.toDateFromWeekMon(year)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date, Error>(tryResult.errValue()) }
+        }
+        val date2 = date1 ?: return err(err("a month/day, day-of-year or week date must be present to create a date, but none were found"))
         when (val matchVal1 = this.weekday) {
             null -> {}
             else -> {
                 val weekday = matchVal1
                 if (weekday != date2.weekday()) {
-                    return Result.Err<Date, Error>(err("parsed weekday {weekday} does not match weekday {got} from parsed date {date}", weekday = weekdayNameFull(weekday), got = weekdayNameFull(date2.weekday())))
+                    return err(err("parsed weekday {weekday} does not match weekday {got} from parsed date {date}", weekday = weekdayNameFull(weekday), got = weekdayNameFull(date2.weekday())))
                 }
             }
         }
@@ -478,67 +454,72 @@ public open class BrokenDownTime(
     }
 
     public open fun toDateFromGregorian(year: Year): Result<Date?, Error> {
-        val (month, day) = Pair(this.month, this.day) ?: return Result.Ok<Date?, Error>(null)
-        return Result.Ok<Date?, Error>(when (val tryResult = Date.newRanged(year, month, day).context("invalid date")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date?, Error>(tryResult.errValue()) })
+        val month = this.month ?: return Result.Ok<Date?, Error>(null)
+        val day = this.day ?: return Result.Ok<Date?, Error>(null)
+        return Result.Ok<Date?, Error>(when (val tryResult = Date.newRanged(year, month, day).context("invalid date")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date?, Error>(tryResult.errValue()) })
     }
 
     public open fun toDateFromDayOfYear(year: Year): Result<Date?, Error> {
         val doy = this.dayOfYear ?: return Result.Ok<Date?, Error>(null)
         return Result.Ok<Date?, Error>(run {
-            val first = Date.newRanged(year, C(1), C(1)).unwrap()
-            when (val tryResult = first.with().dayOfYear(doy.get()).build().context("invalid date")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date?, Error>(tryResult.errValue()) }
+            val first = Date.newRanged(year, c(1L), c(1L)).unwrap()
+            when (val tryResult = first.with().dayOfYear(doy.get()).build().context("invalid date")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date?, Error>(tryResult.errValue()) }
         })
     }
 
     public open fun toDateFromIso(): Result<Date?, Error> {
-        val (y, w, d) = Triple(this.isoWeekYear, this.isoWeek, this.weekday) ?: return Result.Ok<Date?, Error>(null)
-        val wd = when (val tryResult = ISOWeekDate.newRanged(y, w, d).context("invalid ISO 8601 week date")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date?, Error>(tryResult.errValue()) }
+        val y = this.isoWeekYear ?: return Result.Ok<Date?, Error>(null)
+        val w = this.isoWeek ?: return Result.Ok<Date?, Error>(null)
+        val d = this.weekday ?: return Result.Ok<Date?, Error>(null)
+        val wd = when (val tryResult = ISOWeekDate.newRanged(y, w, d).context("invalid ISO 8601 week date")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date?, Error>(tryResult.errValue()) }
         return Result.Ok<Date?, Error>(wd.date())
     }
 
     public open fun toDateFromWeekSun(year: Year): Result<Date?, Error> {
-        val (week, weekday) = Pair(this.weekSun, this.weekday) ?: return Result.Ok<Date?, Error>(null)
+        val week = this.weekSun ?: return Result.Ok<Date?, Error>(null)
+        val weekday = this.weekday ?: return Result.Ok<Date?, Error>(null)
         val week1 = Short.from(week)
-        val wday = Short.from(weekday.toSundayZeroOffset())
-        val firstOfYear = when (val tryResult = Date.newRanged(year, C(1), C(1)).context("invalid date")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date?, Error>(tryResult.errValue()) }
-        val firstSunday = when (val tryResult = firstOfYear.nthWeekdayOfMonth(1, Weekday.Sunday).map({ d -> d.dayOfYear() }).context("invalid date")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date?, Error>(tryResult.errValue()) }
+        val wday = weekday.toSundayZeroOffset().toShort()
+        val firstOfYear = when (val tryResult = Date.newRanged(year, c(1L), c(1L)).context("invalid date")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date?, Error>(tryResult.errValue()) }
+        val firstSunday = when (val tryResult = firstOfYear.nthWeekdayOfMonth(1, Weekday.Sunday).map({ d -> d.dayOfYear() }).context("invalid date")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date?, Error>(tryResult.errValue()) }
         val doy2 =
-            if (week1 == 0) {
-                val daysBeforeFirstSunday = 7 - wday
-                val doy = when (val tryResult = (firstSunday.checkedSub(daysBeforeFirstSunday)?.let { Result.Ok<Date?, Error>(it) } ?: Result.Err<Date?, Error>(err("weekday `{weekday:?}` is not valid for Sunday based week number `{week}` in year `{year}`")))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date?, Error>(tryResult.errValue()) }
+            if (week1 == 0.toShort()) {
+                val daysBeforeFirstSunday = 7.toShort() - wday
+                val doy = when (val tryResult = (firstSunday.checkedSub(daysBeforeFirstSunday)?.let { Result.Ok<Date?, Error>(it) } ?: Result.Err<Date?, Error>(err("weekday `{weekday:?}` is not valid for Sunday based week number `{week}` in year `{year}`")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date?, Error>(tryResult.errValue()) }
                 if (doy == 0) {
-                    return Result.Err<Date?, Error>(err("weekday `{weekday:?}` is not valid for Sunday based week number `{week}` in year `{year}`"))
+                    return err(err("weekday `{weekday:?}` is not valid for Sunday based week number `{week}` in year `{year}`"))
                 }
                 doy
             } else {
-                val daysSinceFirstSunday = (week1 - 1) * 7 + wday
+                val daysSinceFirstSunday = ((week1 - 1.toShort()) * 7.toShort() + wday).toShort()
                 val doy1 = firstSunday + daysSinceFirstSunday
                 doy1
             }
-        val date = when (val tryResult = firstOfYear.with().dayOfYear(doy2).build().context("invalid date")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date?, Error>(tryResult.errValue()) }
+        val date = when (val tryResult = firstOfYear.with().dayOfYear(doy2).build().context("invalid date")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date?, Error>(tryResult.errValue()) }
         return Result.Ok<Date?, Error>(date)
     }
 
     public open fun toDateFromWeekMon(year: Year): Result<Date?, Error> {
-        val (week, weekday) = Pair(this.weekMon, this.weekday) ?: return Result.Ok<Date?, Error>(null)
+        val week = this.weekMon ?: return Result.Ok<Date?, Error>(null)
+        val weekday = this.weekday ?: return Result.Ok<Date?, Error>(null)
         val week1 = Short.from(week)
-        val wday = Short.from(weekday.toMondayZeroOffset())
-        val firstOfYear = when (val tryResult = Date.newRanged(year, C(1), C(1)).context("invalid date")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date?, Error>(tryResult.errValue()) }
-        val firstMonday = when (val tryResult = firstOfYear.nthWeekdayOfMonth(1, Weekday.Monday).map({ d -> d.dayOfYear() }).context("invalid date")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date?, Error>(tryResult.errValue()) }
+        val wday = weekday.toMondayZeroOffset().toShort()
+        val firstOfYear = when (val tryResult = Date.newRanged(year, c(1L), c(1L)).context("invalid date")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date?, Error>(tryResult.errValue()) }
+        val firstMonday = when (val tryResult = firstOfYear.nthWeekdayOfMonth(1, Weekday.Monday).map({ d -> d.dayOfYear() }).context("invalid date")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date?, Error>(tryResult.errValue()) }
         val doy2 =
-            if (week1 == 0) {
-                val daysBeforeFirstMonday = 7 - wday
-                val doy = when (val tryResult = (firstMonday.checkedSub(daysBeforeFirstMonday)?.let { Result.Ok<Date?, Error>(it) } ?: Result.Err<Date?, Error>(err("weekday `{weekday:?}` is not valid for Monday based week number `{week}` in year `{year}`")))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date?, Error>(tryResult.errValue()) }
+            if (week1 == 0.toShort()) {
+                val daysBeforeFirstMonday = 7.toShort() - wday
+                val doy = when (val tryResult = (firstMonday.checkedSub(daysBeforeFirstMonday)?.let { Result.Ok<Date?, Error>(it) } ?: Result.Err<Date?, Error>(err("weekday `{weekday:?}` is not valid for Monday based week number `{week}` in year `{year}`")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date?, Error>(tryResult.errValue()) }
                 if (doy == 0) {
-                    return Result.Err<Date?, Error>(err("weekday `{weekday:?}` is not valid for Monday based week number `{week}` in year `{year}`"))
+                    return err(err("weekday `{weekday:?}` is not valid for Monday based week number `{week}` in year `{year}`"))
                 }
                 doy
             } else {
-                val daysSinceFirstMonday = (week1 - 1) * 7 + wday
+                val daysSinceFirstMonday = ((week1 - 1.toShort()) * 7.toShort() + wday).toShort()
                 val doy1 = firstMonday + daysSinceFirstMonday
                 doy1
             }
-        val date = when (val tryResult = firstOfYear.with().dayOfYear(doy2).build().context("invalid date")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date?, Error>(tryResult.errValue()) }
+        val date = when (val tryResult = firstOfYear.with().dayOfYear(doy2).build().context("invalid date")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date?, Error>(tryResult.errValue()) }
         return Result.Ok<Date?, Error>(date)
     }
 
@@ -562,10 +543,12 @@ public open class BrokenDownTime(
      * time:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.strtime
      *
-     * val time = strtime.parse("%H:%M:%S", "21:14:59").getOrElse { return Result.failure(it) }.toTime().getOrElse { return Result.failure(it) }
+     * val time = when (val tryResult = when (val tryResult = jiff.fmt.strtime.parse("%H:%M:%S", "21:14:59")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toTime()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(time.toString() == "21:14:59")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: time defaults to midnight
@@ -574,10 +557,12 @@ public open class BrokenDownTime(
      * with an empty format string and still extract a `Time`:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.strtime
      *
-     * val time = strtime.parse("", "").getOrElse { return Result.failure(it) }.toTime().getOrElse { return Result.failure(it) }
+     * val time = when (val tryResult = when (val tryResult = jiff.fmt.strtime.parse("", "")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toTime()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(time.toString() == "00:00:00")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: invalid time
@@ -586,9 +571,11 @@ public open class BrokenDownTime(
      * are parsed without higher units, then this results in an error:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.strtime
      *
-     * check(strtime.parse("%M:%S", "15:36").getOrElse { return Result.failure(it) }.toTime().isErr())
+     * check(when (val tryResult = jiff.fmt.strtime.parse("%M:%S", "15:36")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toTime().isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: invalid date
@@ -598,6 +585,7 @@ public open class BrokenDownTime(
      * an error occurring:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.strtime
      *
      * // 31 is a legal day value, but not for June.
@@ -606,40 +594,41 @@ public open class BrokenDownTime(
      * // Everything except for `BrokenDownTime.time`
      * // creates a date, so asking for only a `time`
      * // will circumvent date validation!
-     * val tm = strtime.parse("%Y-%m-%d %H:%M:%S", "2024-06-31 21:14:59").getOrElse { return Result.failure(it) }
-     * val time = tm.toTime().getOrElse { return Result.failure(it) }
+     * val tm = when (val tryResult = jiff.fmt.strtime.parse("%Y-%m-%d %H:%M:%S", "2024-06-31 21:14:59")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val time = when (val tryResult = tm.toTime()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(time.toString() == "21:14:59")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toTime(): Result<Time, Error> {
         val hour = this.hourRanged() ?: run {
             if (this.minute != null) {
-                return Result.Err<Time, Error>(err("parsing format did not include hour directive, but did include minute directive (cannot have smaller time units with bigger time units missing)"))
+                return err(err("parsing format did not include hour directive, but did include minute directive (cannot have smaller time units with bigger time units missing)"))
             }
             if (this.second != null) {
-                return Result.Err<Time, Error>(err("parsing format did not include hour directive, but did include second directive (cannot have smaller time units with bigger time units missing)"))
+                return err(err("parsing format did not include hour directive, but did include second directive (cannot have smaller time units with bigger time units missing)"))
             }
             if (this.subsec != null) {
-                return Result.Err<Time, Error>(err("parsing format did not include hour directive, but did include fractional second directive (cannot have smaller time units with bigger time units missing)"))
+                return err(err("parsing format did not include hour directive, but did include fractional second directive (cannot have smaller time units with bigger time units missing)"))
             }
             return Result.Ok<Time, Error>(Time.midnight())
         }
         val minute = this.minute ?: run {
             if (this.second != null) {
-                return Result.Err<Time, Error>(err("parsing format did not include minute directive, but did include second directive (cannot have smaller time units with bigger time units missing)"))
+                return err(err("parsing format did not include minute directive, but did include second directive (cannot have smaller time units with bigger time units missing)"))
             }
             if (this.subsec != null) {
-                return Result.Err<Time, Error>(err("parsing format did not include minute directive, but did include fractional second directive (cannot have smaller time units with bigger time units missing)"))
+                return err(err("parsing format did not include minute directive, but did include fractional second directive (cannot have smaller time units with bigger time units missing)"))
             }
-            return Result.Ok<Time, Error>(Time.newRanged(hour, C(0), C(0), C(0)))
+            return Result.Ok<Time, Error>(Time.newRanged(hour, c(0L), c(0L), c(0L)))
         }
         val second = this.second ?: run {
             if (this.subsec != null) {
-                return Result.Err<Time, Error>(err("parsing format did not include second directive, but did include fractional second directive (cannot have smaller time units with bigger time units missing)"))
+                return err(err("parsing format did not include second directive, but did include fractional second directive (cannot have smaller time units with bigger time units missing)"))
             }
-            return Result.Ok<Time, Error>(Time.newRanged(hour, minute, C(0), C(0)))
+            return Result.Ok<Time, Error>(Time.newRanged(hour, minute, c(0L), c(0L)))
         }
-        val subsec = this.subsec ?: return Result.Ok<Time, Error>(Time.newRanged(hour, minute, second, C(0)))
+        val subsec = this.subsec ?: return Result.Ok<Time, Error>(Time.newRanged(hour, minute, second, c(0L)))
         return Result.Ok<Time, Error>(Time.newRanged(hour, minute, second, subsec))
     }
 
@@ -654,22 +643,28 @@ public open class BrokenDownTime(
      * This shows how to parse just a year:
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%Y", "2024").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%Y", "2024")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.year() == 2024.toShort())
+     * return Result.Ok(Unit)
      * ```
      *
      * And 2-digit years are supported too:
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%y", "24").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%y", "24")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.year() == 2024.toShort())
-     * val tm1 = BrokenDownTime.parse("%y", "00").getOrElse { return Result.failure(it) }
+     * val tm1 = when (val tryResult = BrokenDownTime.parse("%y", "00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm1.year() == 2000.toShort())
-     * val tm2 = BrokenDownTime.parse("%y", "69").getOrElse { return Result.failure(it) }
+     * val tm2 = when (val tryResult = BrokenDownTime.parse("%y", "69")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm2.year() == 1969.toShort())
      * // 2-digit years have limited range. They must
      * // be in the range 0-99.
      * check(BrokenDownTime.parse("%y", "2024").isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun year(): Short? = this.year?.let({ x -> x.get() })
@@ -682,12 +677,15 @@ public open class BrokenDownTime(
      * This shows a few different ways of parsing just a month:
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%m", "12").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%m", "12")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.month() == 12.toByte())
-     * val tm1 = BrokenDownTime.parse("%B", "December").getOrElse { return Result.failure(it) }
+     * val tm1 = when (val tryResult = BrokenDownTime.parse("%B", "December")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm1.month() == 12.toByte())
-     * val tm2 = BrokenDownTime.parse("%b", "Dec").getOrElse { return Result.failure(it) }
+     * val tm2 = when (val tryResult = BrokenDownTime.parse("%b", "Dec")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm2.month() == 12.toByte())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun month(): Byte? = this.month?.let({ x -> x.get() })
@@ -700,25 +698,28 @@ public open class BrokenDownTime(
      * This shows how to parse the day of the month:
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%d", "5").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%d", "5")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.day() == 5.toByte())
-     * val tm1 = BrokenDownTime.parse("%d", "05").getOrElse { return Result.failure(it) }
+     * val tm1 = when (val tryResult = BrokenDownTime.parse("%d", "05")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm1.day() == 5.toByte())
-     * val tm2 = BrokenDownTime.parse("%03d", "005").getOrElse { return Result.failure(it) }
+     * val tm2 = when (val tryResult = BrokenDownTime.parse("%03d", "005")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm2.day() == 5.toByte())
      * // Parsing a day only works for all possible legal
      * // values, even if, e.g., 31 isn't valid for all
      * // possible year/month combinations.
-     * val tm3 = BrokenDownTime.parse("%d", "31").getOrElse { return Result.failure(it) }
+     * val tm3 = when (val tryResult = BrokenDownTime.parse("%d", "31")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm3.day() == 31.toByte())
      * // This is true even if you're parsing a full date:
-     * val tm4 = BrokenDownTime.parse("%Y-%m-%d", "2024-04-31").getOrElse { return Result.failure(it) }
+     * val tm4 = when (val tryResult = BrokenDownTime.parse("%Y-%m-%d", "2024-04-31")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm4.day() == 31.toByte())
      * // An error only occurs when you try to extract a date:
      * check(tm4.toDate().isErr())
      * // But parsing a value that is always illegal will
      * // result in an error:
      * check(BrokenDownTime.parse("%d", "32").isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun day(): Byte? = this.day?.let({ x -> x.get() })
@@ -731,17 +732,19 @@ public open class BrokenDownTime(
      * This shows how to parse the day of the year:
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%j", "5").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%j", "5")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.dayOfYear() == 5.toShort())
-     * check(tm.toString("%j").getOrElse { return Result.failure(it) } == "005")
-     * check(tm.toString("%-j").getOrElse { return Result.failure(it) } == "5")
+     * check(when (val tryResult = tm.toString("%j")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "005")
+     * check(when (val tryResult = tm.toString("%-j")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "5")
      * // Parsing the day of the year works for all possible legal
      * // values, even if, e.g., 366 isn't valid for all possible
      * // year/month combinations.
-     * val tm1 = BrokenDownTime.parse("%j", "366").getOrElse { return Result.failure(it) }
+     * val tm1 = when (val tryResult = BrokenDownTime.parse("%j", "366")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm1.dayOfYear() == 366.toShort())
      * // This is true even if you're parsing a year:
-     * val tm2 = BrokenDownTime.parse("%Y/%j", "2023/366").getOrElse { return Result.failure(it) }
+     * val tm2 = when (val tryResult = BrokenDownTime.parse("%Y/%j", "2023/366")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm2.dayOfYear() == 366.toShort())
      * // An error only occurs when you try to extract a date:
      * check(tm2.toDate().unwrapErr().toString() == "invalid date: day-of-year=366 is out of range for year=2023, must be in range 1..=365")
@@ -749,6 +752,7 @@ public open class BrokenDownTime(
      * // result in an error:
      * check(BrokenDownTime.parse("%j", "0").isErr())
      * check(BrokenDownTime.parse("%j", "367").isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: extract a [Date]
@@ -757,10 +761,12 @@ public open class BrokenDownTime(
      * the extraction of a date:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val tm = BrokenDownTime.parse("%Y-%j", "2024-60").getOrElse { return Result.failure(it) }
-     * check(tm.toDate().getOrElse { return Result.failure(it) } == date(2024, 2, 29))
+     * val tm = when (val tryResult = BrokenDownTime.parse("%Y-%j", "2024-60")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 2, 29))
+     * return Result.Ok(Unit)
      * ```
      *
      * When all of `% m`, `% d` and `% j` are used, then `% m` and `% d` take
@@ -768,11 +774,13 @@ public open class BrokenDownTime(
      * However, `% j` is still parsed and accessible:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val tm = BrokenDownTime.parse("%Y-%m-%d (day of year: %j)", "2024-02-29 (day of year: 1)").getOrElse { return Result.failure(it) }
-     * check(tm.toDate().getOrElse { return Result.failure(it) } == date(2024, 2, 29))
+     * val tm = when (val tryResult = BrokenDownTime.parse("%Y-%m-%d (day of year: %j)", "2024-02-29 (day of year: 1)")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 2, 29))
      * check(tm.dayOfYear() == 1.toShort())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun dayOfYear(): Short? = this.dayOfYear?.let({ x -> x.get() })
@@ -788,22 +796,28 @@ public open class BrokenDownTime(
      * This shows how to parse just an ISO 8601 week-based year:
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%G", "2024").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%G", "2024")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.isoWeekYear() == 2024.toShort())
+     * return Result.Ok(Unit)
      * ```
      *
      * And 2-digit years are supported too:
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%g", "24").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%g", "24")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.isoWeekYear() == 2024.toShort())
-     * val tm1 = BrokenDownTime.parse("%g", "00").getOrElse { return Result.failure(it) }
+     * val tm1 = when (val tryResult = BrokenDownTime.parse("%g", "00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm1.isoWeekYear() == 2000.toShort())
-     * val tm2 = BrokenDownTime.parse("%g", "69").getOrElse { return Result.failure(it) }
+     * val tm2 = when (val tryResult = BrokenDownTime.parse("%g", "69")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm2.isoWeekYear() == 1969.toShort())
      * // 2-digit years have limited range. They must
      * // be in the range 0-99.
      * check(BrokenDownTime.parse("%g", "2024").isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun isoWeekYear(): Short? = this.isoWeekYear?.let({ x -> x.get() })
@@ -820,13 +834,15 @@ public open class BrokenDownTime(
      *
      * ```kotlin
      * import civil.Weekday
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val tm = BrokenDownTime.parse("%G-W%V-%w", "2020-W01-1").getOrElse { return Result.failure(it) }
+     * val tm = when (val tryResult = BrokenDownTime.parse("%G-W%V-%w", "2020-W01-1")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.isoWeekYear() == 2020.toShort())
      * check(tm.isoWeek() == 1.toByte())
      * check(tm.weekday() == Weekday.Monday)
-     * check(tm.toDate().getOrElse { return Result.failure(it) } == date(2019, 12, 30))
+     * check(when (val tryResult = tm.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2019, 12, 30))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun isoWeek(): Byte? = this.isoWeek?.let({ x -> x.get() })
@@ -842,13 +858,15 @@ public open class BrokenDownTime(
      *
      * ```kotlin
      * import civil.Weekday
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val tm = BrokenDownTime.parse("%Y-%U-%w", "2025-01-0").getOrElse { return Result.failure(it) }
+     * val tm = when (val tryResult = BrokenDownTime.parse("%Y-%U-%w", "2025-01-0")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.year() == 2025.toShort())
      * check(tm.sundayBasedWeek() == 1.toByte())
      * check(tm.weekday() == Weekday.Sunday)
-     * check(tm.toDate().getOrElse { return Result.failure(it) } == date(2025, 1, 5))
+     * check(when (val tryResult = tm.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2025, 1, 5))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun sundayBasedWeek(): Byte? = this.weekSun?.let({ x -> x.get() })
@@ -864,13 +882,15 @@ public open class BrokenDownTime(
      *
      * ```kotlin
      * import civil.Weekday
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val tm = BrokenDownTime.parse("%Y-%U-%w", "2025-01-1").getOrElse { return Result.failure(it) }
+     * val tm = when (val tryResult = BrokenDownTime.parse("%Y-%U-%w", "2025-01-1")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.year() == 2025.toShort())
      * check(tm.sundayBasedWeek() == 1.toByte())
      * check(tm.weekday() == Weekday.Monday)
-     * check(tm.toDate().getOrElse { return Result.failure(it) } == date(2025, 1, 6))
+     * check(when (val tryResult = tm.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2025, 1, 6))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun mondayBasedWeek(): Byte? = this.weekMon?.let({ x -> x.get() })
@@ -887,30 +907,33 @@ public open class BrokenDownTime(
      * This shows a how to parse an hour:
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%H", "13").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%H", "13")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.hour() == 13.toByte())
      * // When parsing a 12-hour clock without a
      * // meridiem, the hour value is as parsed.
-     * val tm1 = BrokenDownTime.parse("%I", "1").getOrElse { return Result.failure(it) }
+     * val tm1 = when (val tryResult = BrokenDownTime.parse("%I", "1")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm1.hour() == 1.toByte())
      * // If a meridiem is parsed, then it is used
      * // to calculate the correct hour value.
-     * val tm2 = BrokenDownTime.parse("%I%P", "1pm").getOrElse { return Result.failure(it) }
+     * val tm2 = when (val tryResult = BrokenDownTime.parse("%I%P", "1pm")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm2.hour() == 13.toByte())
      * // This works even if the hour and meridiem are
      * // inconsistent with each other:
-     * val tm3 = BrokenDownTime.parse("%H%P", "13am").getOrElse { return Result.failure(it) }
+     * val tm3 = when (val tryResult = BrokenDownTime.parse("%H%P", "13am")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm3.hour() == 1.toByte())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun hour(): Byte? = this.hourRanged()?.let({ x -> x.get() })
 
     public open fun hourRanged(): Hour? {
         val hour = (this.hour ?: return null)
-        return when (val matchVal = this.meridiem()) {
+        return when (this.meridiem()) {
             null -> hour
-            Meridiem.AM -> hour % C(12)
-            Meridiem.PM -> (hour % C(12)) + C(12)
+            Meridiem.AM -> hour % c(12L)
+            Meridiem.PM -> (hour % c(12L)) + c(12L)
         }
     }
 
@@ -922,8 +945,11 @@ public open class BrokenDownTime(
      * This shows how to parse the minute:
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%M", "5").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%M", "5")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.minute() == 5.toByte())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun minute(): Byte? = this.minute?.let({ x -> x.get() })
@@ -936,8 +962,11 @@ public open class BrokenDownTime(
      * This shows how to parse the second:
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%S", "5").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%S", "5")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.second() == 5.toByte())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun second(): Byte? = this.second?.let({ x -> x.get() })
@@ -950,19 +979,25 @@ public open class BrokenDownTime(
      * This shows how to parse fractional seconds:
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%f", "123456").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%f", "123456")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.subsecNanosecond() == 123456000)
+     * return Result.Ok(Unit)
      * ```
      *
      * Note that when using `%.f`, the fractional component is optional!
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%S%.f", "1").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%S%.f", "1")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.second() == 1.toByte())
      * check(tm.subsecNanosecond() == null)
-     * val tm1 = BrokenDownTime.parse("%S%.f", "1.789").getOrElse { return Result.failure(it) }
+     * val tm1 = when (val tryResult = BrokenDownTime.parse("%S%.f", "1.789")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm1.second() == 1.toByte())
      * check(tm1.subsecNanosecond() == 789000000)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun subsecNanosecond(): Int? = this.subsec?.let({ x -> x.get() })
@@ -975,15 +1010,17 @@ public open class BrokenDownTime(
      * This shows how to parse the offset:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import tz.Offset
      *
-     * val tm = BrokenDownTime.parse("%z", "-0430").getOrElse { return Result.failure(it) }
+     * val tm = when (val tryResult = BrokenDownTime.parse("%z", "-0430")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.offset() == Offset.fromSeconds(-4 * 60 * 60 - 30 * 60).unwrap())
-     * val tm1 = BrokenDownTime.parse("%z", "-043059").getOrElse { return Result.failure(it) }
+     * val tm1 = when (val tryResult = BrokenDownTime.parse("%z", "-043059")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm1.offset() == Offset.fromSeconds(-4 * 60 * 60 - 30 * 60 - 59).unwrap())
      * // Or, if you want colons:
-     * val tm2 = BrokenDownTime.parse("%:z", "-04:30").getOrElse { return Result.failure(it) }
+     * val tm2 = when (val tryResult = BrokenDownTime.parse("%:z", "-04:30")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm2.offset() == Offset.fromSeconds(-4 * 60 * 60 - 30 * 60).unwrap())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun offset(): Offset? = this.offset
@@ -999,20 +1036,22 @@ public open class BrokenDownTime(
      * This shows how to parse an IANA time zone identifier:
      *
      * ```kotlin
-     * import jiff.tz
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import jiff.tz.offset
      *
-     * val tm = BrokenDownTime.parse("%Q", "US/Eastern").getOrElse { return Result.failure(it) }
+     * val tm = when (val tryResult = BrokenDownTime.parse("%Q", "US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.ianaTimeZone() == "US/Eastern")
      * check(tm.offset() == null)
      * // Note that %Q (and %:Q) also support parsing an offset
      * // as a fallback. If that occurs, an IANA time zone
      * // identifier is not available.
-     * val tm1 = BrokenDownTime.parse("%Q", "-0400").getOrElse { return Result.failure(it) }
+     * val tm1 = when (val tryResult = BrokenDownTime.parse("%Q", "-0400")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm1.ianaTimeZone() == null)
-     * check(tm1.offset() == tz.offset(-4))
+     * check(tm1.offset() == offset(-4))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun ianaTimeZone(): String? = this.iana
+    public open fun ianaTimeZone(): String? = null
 
     /**
      * Returns the parsed weekday, if available.
@@ -1023,16 +1062,18 @@ public open class BrokenDownTime(
      *
      * ```kotlin
      * import civil.Weekday
+     * import io.github.kotlinmania.rustlang.core.result.Result
      *
-     * val tm = BrokenDownTime.parse("%A", "Saturday").getOrElse { return Result.failure(it) }
+     * val tm = when (val tryResult = BrokenDownTime.parse("%A", "Saturday")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.weekday() == Weekday.Saturday)
-     * val tm1 = BrokenDownTime.parse("%a", "Sat").getOrElse { return Result.failure(it) }
+     * val tm1 = when (val tryResult = BrokenDownTime.parse("%a", "Sat")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm1.weekday() == Weekday.Saturday)
      * // A weekday is only available if it is explicitly parsed!
-     * val tm2 = BrokenDownTime.parse("%F", "2024-07-27").getOrElse { return Result.failure(it) }
+     * val tm2 = when (val tryResult = BrokenDownTime.parse("%F", "2024-07-27")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm2.weekday() == null)
      * // If you need a weekday derived from a parsed date, then:
-     * check(tm2.toDate().getOrElse { return Result.failure(it) }.weekday() == Weekday.Saturday)
+     * check(when (val tryResult = tm2.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.weekday() == Weekday.Saturday)
+     * return Result.Ok(Unit)
      * ```
      *
      * Note that this will return the parsed weekday even if
@@ -1040,16 +1081,18 @@ public open class BrokenDownTime(
      *
      * ```kotlin
      * import civil.Weekday
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * var tm = BrokenDownTime.parse("%a, %F", "Wed, 2024-07-27").getOrElse { return Result.failure(it) }
+     * var tm = when (val tryResult = BrokenDownTime.parse("%a, %F", "Wed, 2024-07-27")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // 2024-07-27 is a Saturday, but Wednesday was parsed:
      * check(tm.weekday() == Weekday.Wednesday)
      * // An error only occurs when extracting a date:
      * check(tm.toDate().isErr())
      * // To skip the weekday, error checking, zero it out first:
      * tm.setWeekday(null)
-     * check(tm.toDate().getOrElse { return Result.failure(it) } == date(2024, 7, 27))
+     * check(when (val tryResult = tm.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 7, 27))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun weekday(): Weekday? = this.weekday
@@ -1067,10 +1110,13 @@ public open class BrokenDownTime(
      * This shows a how to parse the meridiem:
      *
      * ```kotlin
-     * val tm = BrokenDownTime.parse("%p", "AM").getOrElse { return Result.failure(it) }
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
+     * val tm = when (val tryResult = BrokenDownTime.parse("%p", "AM")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm.meridiem() == Meridiem.AM)
-     * val tm1 = BrokenDownTime.parse("%P", "pm").getOrElse { return Result.failure(it) }
+     * val tm1 = when (val tryResult = BrokenDownTime.parse("%P", "pm")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(tm1.meridiem() == Meridiem.PM)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun meridiem(): Meridiem? = this.meridiem
@@ -1085,11 +1131,14 @@ public open class BrokenDownTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var tm = BrokenDownTime.default()
      * // out of range
      * check(tm.setYear(10000).isErr())
-     * tm.setYear(2024).getOrElse { return Result.failure(it) }
-     * check(tm.toString("%Y").getOrElse { return Result.failure(it) } == "2024")
+     * when (val tryResult = tm.setYear(2024)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toString("%Y")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "2024")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setYear(year: Short?): Result<Unit, Error> {
@@ -1097,7 +1146,7 @@ public open class BrokenDownTime(
             null -> null
             else -> {
                 val year1 = year
-                when (val tryResult = Year.tryNew("year", year1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = Year.tryNew("year", year1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
         return Result.Ok<Unit, Error>(Unit)
@@ -1113,11 +1162,14 @@ public open class BrokenDownTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var tm = BrokenDownTime.default()
      * // out of range
      * check(tm.setMonth(0).isErr())
-     * tm.setMonth(12).getOrElse { return Result.failure(it) }
-     * check(tm.toString("%B").getOrElse { return Result.failure(it) } == "December")
+     * when (val tryResult = tm.setMonth(12)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toString("%B")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "December")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setMonth(month: Byte?): Result<Unit, Error> {
@@ -1125,7 +1177,7 @@ public open class BrokenDownTime(
             null -> null
             else -> {
                 val month1 = month
-                when (val tryResult = Month.tryNew("month", month1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = Month.tryNew("month", month1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
         return Result.Ok<Unit, Error>(Unit)
@@ -1145,18 +1197,21 @@ public open class BrokenDownTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var tm = BrokenDownTime.default()
      * // out of range
      * check(tm.setDay(32).isErr())
-     * tm.setDay(31).getOrElse { return Result.failure(it) }
-     * check(tm.toString("%d").getOrElse { return Result.failure(it) } == "31")
+     * when (val tryResult = tm.setDay(31)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toString("%d")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "31")
      * // Works even if the resulting date is invalid.
      * var tm1 = BrokenDownTime.default()
-     * tm1.setYear(2024).getOrElse { return Result.failure(it) }
-     * tm1.setMonth(4).getOrElse { return Result.failure(it) }
-     * tm1.setDay(31).getOrElse { return Result.failure(it) }
+     * when (val tryResult = tm1.setYear(2024)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * when (val tryResult = tm1.setMonth(4)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * when (val tryResult = tm1.setDay(31)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // April has 30 days, not 31
-     * check(tm1.toString("%F").getOrElse { return Result.failure(it) } == "2024-04-31")
+     * check(when (val tryResult = tm1.toString("%F")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "2024-04-31")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setDay(day: Byte?): Result<Unit, Error> {
@@ -1164,7 +1219,7 @@ public open class BrokenDownTime(
             null -> null
             else -> {
                 val day1 = day
-                when (val tryResult = Day.tryNew("day", day1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = Day.tryNew("day", day1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
         return Result.Ok<Unit, Error>(Unit)
@@ -1184,17 +1239,20 @@ public open class BrokenDownTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var tm = BrokenDownTime.default()
      * // out of range
      * check(tm.setDayOfYear(367).isErr())
-     * tm.setDayOfYear(31).getOrElse { return Result.failure(it) }
-     * check(tm.toString("%j").getOrElse { return Result.failure(it) } == "031")
+     * when (val tryResult = tm.setDayOfYear(31)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toString("%j")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "031")
      * // Works even if the resulting date is invalid.
      * var tm1 = BrokenDownTime.default()
-     * tm1.setYear(2023).getOrElse { return Result.failure(it) }
-     * tm1.setDayOfYear(366).getOrElse { return Result.failure(it) }
+     * when (val tryResult = tm1.setYear(2023)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * when (val tryResult = tm1.setDayOfYear(366)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // 2023 wasn't a leap year
-     * check(tm1.toString("%Y/%j").getOrElse { return Result.failure(it) } == "2023/366")
+     * check(when (val tryResult = tm1.toString("%Y/%j")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "2023/366")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setDayOfYear(day: Short?): Result<Unit, Error> {
@@ -1202,7 +1260,7 @@ public open class BrokenDownTime(
             null -> null
             else -> {
                 val day1 = day
-                when (val tryResult = DayOfYear.tryNew("day-of-year", day1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = DayOfYear.tryNew("day-of-year", day1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
         return Result.Ok<Unit, Error>(Unit)
@@ -1218,11 +1276,14 @@ public open class BrokenDownTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var tm = BrokenDownTime.default()
      * // out of range
      * check(tm.setIsoWeekYear(10000).isErr())
-     * tm.setIsoWeekYear(2024).getOrElse { return Result.failure(it) }
-     * check(tm.toString("%G").getOrElse { return Result.failure(it) } == "2024")
+     * when (val tryResult = tm.setIsoWeekYear(2024)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toString("%G")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "2024")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setIsoWeekYear(year: Short?): Result<Unit, Error> {
@@ -1230,7 +1291,7 @@ public open class BrokenDownTime(
             null -> null
             else -> {
                 val year1 = year
-                when (val tryResult = ISOYear.tryNew("year", year1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = ISOYear.tryNew("year", year1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
         return Result.Ok<Unit, Error>(Unit)
@@ -1250,17 +1311,19 @@ public open class BrokenDownTime(
      *
      * ```kotlin
      * import civil.Weekday
+     * import io.github.kotlinmania.rustlang.core.result.Result
      *
      * var tm = BrokenDownTime.default()
      * // out of range
      * check(tm.setIsoWeek(0).isErr())
      * // out of range
      * check(tm.setIsoWeek(54).isErr())
-     * tm.setIsoWeekYear(2020).getOrElse { return Result.failure(it) }
-     * tm.setIsoWeek(1).getOrElse { return Result.failure(it) }
+     * when (val tryResult = tm.setIsoWeekYear(2020)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * when (val tryResult = tm.setIsoWeek(1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * tm.setWeekday(Weekday.Monday)
-     * check(tm.toString("%G-W%V-%w").getOrElse { return Result.failure(it) } == "2020-W01-1")
-     * check(tm.toString("%F").getOrElse { return Result.failure(it) } == "2019-12-30")
+     * check(when (val tryResult = tm.toString("%G-W%V-%w")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "2020-W01-1")
+     * check(when (val tryResult = tm.toString("%F")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "2019-12-30")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setIsoWeek(weekNumber: Byte?): Result<Unit, Error> {
@@ -1268,7 +1331,7 @@ public open class BrokenDownTime(
             null -> null
             else -> {
                 val wk = weekNumber
-                when (val tryResult = ISOWeek.tryNew("week-number", wk)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = ISOWeek.tryNew("week-number", wk)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
         return Result.Ok<Unit, Error>(Unit)
@@ -1284,11 +1347,14 @@ public open class BrokenDownTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var tm = BrokenDownTime.default()
      * // out of range
      * check(tm.setSundayBasedWeek(56).isErr())
-     * tm.setSundayBasedWeek(9).getOrElse { return Result.failure(it) }
-     * check(tm.toString("%U").getOrElse { return Result.failure(it) } == "09")
+     * when (val tryResult = tm.setSundayBasedWeek(9)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toString("%U")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "09")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setSundayBasedWeek(weekNumber: Byte?): Result<Unit, Error> {
@@ -1296,7 +1362,7 @@ public open class BrokenDownTime(
             null -> null
             else -> {
                 val wk = weekNumber
-                when (val tryResult = WeekNum.tryNew("week-number", wk)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = WeekNum.tryNew("week-number", wk)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
         return Result.Ok<Unit, Error>(Unit)
@@ -1312,11 +1378,14 @@ public open class BrokenDownTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var tm = BrokenDownTime.default()
      * // out of range
      * check(tm.setMondayBasedWeek(56).isErr())
-     * tm.setMondayBasedWeek(9).getOrElse { return Result.failure(it) }
-     * check(tm.toString("%W").getOrElse { return Result.failure(it) } == "09")
+     * when (val tryResult = tm.setMondayBasedWeek(9)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toString("%W")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "09")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setMondayBasedWeek(weekNumber: Byte?): Result<Unit, Error> {
@@ -1324,7 +1393,7 @@ public open class BrokenDownTime(
             null -> null
             else -> {
                 val wk = weekNumber
-                when (val tryResult = WeekNum.tryNew("week-number", wk)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = WeekNum.tryNew("week-number", wk)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
         return Result.Ok<Unit, Error>(Unit)
@@ -1340,12 +1409,15 @@ public open class BrokenDownTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var tm = BrokenDownTime.default()
      * // out of range
      * check(tm.setHour(24).isErr())
-     * tm.setHour(0).getOrElse { return Result.failure(it) }
-     * check(tm.toString("%H").getOrElse { return Result.failure(it) } == "00")
-     * check(tm.toString("%-H").getOrElse { return Result.failure(it) } == "0")
+     * when (val tryResult = tm.setHour(0)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toString("%H")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "00")
+     * check(when (val tryResult = tm.toString("%-H")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "0")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setHour(hour: Byte?): Result<Unit, Error> {
@@ -1353,7 +1425,7 @@ public open class BrokenDownTime(
             null -> null
             else -> {
                 val hour1 = hour
-                when (val tryResult = Hour.tryNew("hour", hour1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = Hour.tryNew("hour", hour1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
         return Result.Ok<Unit, Error>(Unit)
@@ -1369,13 +1441,16 @@ public open class BrokenDownTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var tm = BrokenDownTime.default()
      * // out of range
      * check(tm.setMinute(60).isErr())
-     * tm.setMinute(59).getOrElse { return Result.failure(it) }
-     * check(tm.toString("%M").getOrElse { return Result.failure(it) } == "59")
-     * check(tm.toString("%03M").getOrElse { return Result.failure(it) } == "059")
-     * check(tm.toString("%_3M").getOrElse { return Result.failure(it) } == " 59")
+     * when (val tryResult = tm.setMinute(59)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toString("%M")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "59")
+     * check(when (val tryResult = tm.toString("%03M")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "059")
+     * check(when (val tryResult = tm.toString("%_3M")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == " 59")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setMinute(minute: Byte?): Result<Unit, Error> {
@@ -1383,7 +1458,7 @@ public open class BrokenDownTime(
             null -> null
             else -> {
                 val minute1 = minute
-                when (val tryResult = Minute.tryNew("minute", minute1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = Minute.tryNew("minute", minute1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
         return Result.Ok<Unit, Error>(Unit)
@@ -1403,11 +1478,14 @@ public open class BrokenDownTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var tm = BrokenDownTime.default()
      * // out of range
      * check(tm.setSecond(60).isErr())
-     * tm.setSecond(59).getOrElse { return Result.failure(it) }
-     * check(tm.toString("%S").getOrElse { return Result.failure(it) } == "59")
+     * when (val tryResult = tm.setSecond(59)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toString("%S")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "59")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setSecond(second: Byte?): Result<Unit, Error> {
@@ -1415,7 +1493,7 @@ public open class BrokenDownTime(
             null -> null
             else -> {
                 val second1 = second
-                when (val tryResult = Second.tryNew("second", second1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = Second.tryNew("second", second1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
         return Result.Ok<Unit, Error>(Unit)
@@ -1432,12 +1510,15 @@ public open class BrokenDownTime(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var tm = BrokenDownTime.default()
      * // out of range
      * check(tm.setSubsecNanosecond(1000000000).isErr())
-     * tm.setSubsecNanosecond(123000000).getOrElse { return Result.failure(it) }
-     * check(tm.toString("%f").getOrElse { return Result.failure(it) } == "123")
-     * check(tm.toString("%.6f").getOrElse { return Result.failure(it) } == ".123000")
+     * when (val tryResult = tm.setSubsecNanosecond(123000000)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = tm.toString("%f")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "123")
+     * check(when (val tryResult = tm.toString("%.6f")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == ".123000")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setSubsecNanosecond(subsecNanosecond: Int?): Result<Unit, Error> {
@@ -1445,7 +1526,7 @@ public open class BrokenDownTime(
             null -> null
             else -> {
                 val subsecNanosecond1 = subsecNanosecond
-                when (val tryResult = SubsecNanosecond.tryNew("subsecond-nanosecond", subsecNanosecond1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = SubsecNanosecond.tryNew("subsecond-nanosecond", subsecNanosecond1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
         return Result.Ok<Unit, Error>(Unit)
@@ -1471,15 +1552,17 @@ public open class BrokenDownTime(
      * like so:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import tz.Offset
      *
-     * var tm = BrokenDownTime.parse("%Y-%m-%d at %H:%M:%S", "1970-01-01 at 01:00:00").getOrElse { return Result.failure(it) }
+     * var tm = when (val tryResult = BrokenDownTime.parse("%Y-%m-%d at %H:%M:%S", "1970-01-01 at 01:00:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * tm.setOffset(Offset.UTC)
      * // Normally this would fail since the parse
      * // itself doesn't include an offset. It only
      * // works here because we explicitly set the
      * // offset after parsing.
-     * check(tm.toTimestamp().getOrElse { return Result.failure(it) }.toString() == "1970-01-01T01:00:00Z")
+     * check(when (val tryResult = tm.toTimestamp()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "1970-01-01T01:00:00Z")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: setting the offset is not "smart"
@@ -1489,67 +1572,19 @@ public open class BrokenDownTime(
      * non-sensical:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
-     * import jiff.tz
+     * import jiff.tz.offset
      *
-     * val zdt = date(2024, 8, 28).at(14, 56, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 8, 28).at(14, 56, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * var tm = BrokenDownTime.from(zdt)
-     * tm.setOffset(tz.offset(12))
-     * check(tm.toString("%Y-%m-%d at %H:%M:%S in %Q %:z").getOrElse { return Result.failure(it) } == "2024-08-28 at 14:56:00 in US/Eastern +12:00")
+     * tm.setOffset(offset(12))
+     * check(when (val tryResult = tm.toString("%Y-%m-%d at %H:%M:%S in %Q %:z")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "2024-08-28 at 14:56:00 in US/Eastern +12:00")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun setOffset(offset: Offset?) {
         this.offset = offset
-    }
-
-    /**
-     * Set the IANA time zone identifier on this broken down time.
-     *
-     * This can be useful for setting the time zone after parsing if the time
-     * zone is known from the context or from some out-of-band information.
-     *
-     * Note that one can set any string value, regardless of whether it's
-     * consistent with the offset on this broken down time (if it's set).
-     * Similarly, setting the IANA time zone identifier does not actually
-     * change any other value in this broken down time.
-     *
-     * # Example: setting the IANA time zone identifier after parsing
-     *
-     * One use case for this routine is when parsing a datetime _without_ a
-     * time zone, but where one wants to set a time zone based on the context.
-     *
-     * ```kotlin
-     * var tm = BrokenDownTime.parse("%Y-%m-%d at %H:%M:%S", "1970-01-01 at 01:00:00").getOrElse { return Result.failure(it) }
-     * tm.setIanaTimeZone("US/Eastern")
-     * // Normally this would fail since the parse
-     * // itself doesn't include an offset or a time
-     * // zone. It only works here because we
-     * // explicitly set the time zone after parsing.
-     * check(tm.toZoned().getOrElse { return Result.failure(it) }.toString() == "1970-01-01T01:00:00-05:00[US/Eastern]")
-     * ```
-     *
-     * # Example: setting the IANA time zone identifier is not "smart"
-     *
-     * This example shows how setting the IANA time zone identifier on an
-     * existing broken down time does not impact any other field, even if the
-     * result printed is non-sensical:
-     *
-     * ```kotlin
-     * import jiff.civil.date
-     *
-     * val zdt = date(2024, 8, 28).at(14, 56, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
-     * var tm = BrokenDownTime.from(zdt)
-     * tm.setIanaTimeZone("Australia/Tasmania")
-     * check(tm.toString("%Y-%m-%d at %H:%M:%S in %Q %:z").getOrElse { return Result.failure(it) } == "2024-08-28 at 14:56:00 in Australia/Tasmania -04:00")
-     * // In fact, it's not even required that the string
-     * // given be a valid IANA time zone identifier!
-     * var tm1 = BrokenDownTime.from(zdt)
-     * tm1.setIanaTimeZone("Clearly/Invalid")
-     * check(tm1.toString("%Y-%m-%d at %H:%M:%S in %Q %:z").getOrElse { return Result.failure(it) } == "2024-08-28 at 14:56:00 in Clearly/Invalid -04:00")
-     * ```
-     */
-    public open fun setIanaTimeZone(id: String?) {
-        this.iana = id
     }
 
     /**
@@ -1559,12 +1594,14 @@ public open class BrokenDownTime(
      *
      * ```kotlin
      * import civil.Weekday
+     * import io.github.kotlinmania.rustlang.core.result.Result
      *
      * var tm = BrokenDownTime.default()
      * tm.setWeekday(Weekday.Saturday)
-     * check(tm.toString("%A").getOrElse { return Result.failure(it) } == "Saturday")
-     * check(tm.toString("%a").getOrElse { return Result.failure(it) } == "Sat")
-     * check(tm.toString("%^a").getOrElse { return Result.failure(it) } == "SAT")
+     * check(when (val tryResult = tm.toString("%A")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "Saturday")
+     * check(when (val tryResult = tm.toString("%a")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "Sat")
+     * check(when (val tryResult = tm.toString("%^a")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "SAT")
+     * return Result.Ok(Unit)
      * ```
      *
      * Note that one use case for this routine is to enable parsing of
@@ -1572,14 +1609,16 @@ public open class BrokenDownTime(
      * the parsed date.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * var tm = BrokenDownTime.parse("%a, %F", "Wed, 2024-07-27").getOrElse { return Result.failure(it) }
+     * var tm = when (val tryResult = BrokenDownTime.parse("%a, %F", "Wed, 2024-07-27")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // 2024-07-27 was a Saturday, so asking for a date fails:
      * check(tm.toDate().isErr())
      * // But we can remove the weekday from our broken down time:
      * tm.setWeekday(null)
-     * check(tm.toDate().getOrElse { return Result.failure(it) } == date(2024, 7, 27))
+     * check(when (val tryResult = tm.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == date(2024, 7, 27))
+     * return Result.Ok(Unit)
      * ```
      *
      * The advantage of this approach is that it still ensures the parsed
@@ -1593,6 +1632,8 @@ public open class BrokenDownTime(
     }
 
     public companion object {
+        public fun default(): BrokenDownTime = BrokenDownTime(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null)
+
         /**
          * Parse the given `input` according to the given `format` string.
          *
@@ -1610,11 +1651,13 @@ public open class BrokenDownTime(
          * # Example
          *
          * ```kotlin
-         * import jiff.civil
+         * import io.github.kotlinmania.rustlang.core.result.Result
+         * import jiff.civil.date
          *
-         * val tm = BrokenDownTime.parse("%m/%d/%y", "7/14/24").getOrElse { return Result.failure(it) }
-         * val date = tm.toDate().getOrElse { return Result.failure(it) }
-         * check(date == civil.date(2024, 7, 14))
+         * val tm = when (val tryResult = BrokenDownTime.parse("%m/%d/%y", "7/14/24")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * val date = when (val tryResult = tm.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * check(date == date(2024, 7, 14))
+         * return Result.Ok(Unit)
          * ```
          */
         public fun parse(format: AsRef<List<UByte>>, input: AsRef<List<UByte>>): Result<BrokenDownTime, Error> = BrokenDownTime.parseMono(format.asRef(), input.asRef())
@@ -1622,9 +1665,9 @@ public open class BrokenDownTime(
         public fun parseMono(fmt: List<UByte>, inp: List<UByte>): Result<BrokenDownTime, Error> {
             val pieces = BrokenDownTime.default()
             val p = Parser(fmt = fmt, inp = inp, tm = pieces)
-            when (val tryResult = p.parse().context("strptime parsing failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<BrokenDownTime, Error>(tryResult.errValue()) }
+            when (val tryResult = p.parse().context("strptime parsing failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<BrokenDownTime, Error>(tryResult.errValue()) }
             if (!p.inp.isEmpty()) {
-                return Result.Err<BrokenDownTime, Error>(err("strptime expects to consume the entire input, but {remaining:?} remains unparsed", remaining = Bytes(p.inp)))
+                return err(err("strptime expects to consume the entire input, but {remaining:?} remains unparsed", remaining = Bytes(p.inp)))
             }
             return Result.Ok<BrokenDownTime, Error>(pieces)
         }
@@ -1649,28 +1692,32 @@ public open class BrokenDownTime(
          * # Example
          *
          * ```kotlin
-         * import jiff.civil
+         * import io.github.kotlinmania.rustlang.core.result.Result
+         * import jiff.civil.date
          *
          * // %y only parses two-digit years, so the 99 following
          * // 24 is unparsed!
          * val input = "7/14/2499"
-         * val (tm, offset) = BrokenDownTime.parsePrefix("%m/%d/%y", input).getOrElse { return Result.failure(it) }
-         * val date = tm.toDate().getOrElse { return Result.failure(it) }
-         * check(date == civil.date(2024, 7, 14))
+         * val (tm, offset) = when (val tryResult = BrokenDownTime.parsePrefix("%m/%d/%y", input)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * val date = when (val tryResult = tm.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * check(date == date(2024, 7, 14))
          * check(offset == 7)
-         * check(input[offset until input.size] == "99")
+         * check(input.substring(offset) == "99")
+         * return Result.Ok(Unit)
          * ```
          *
          * If the entire input is parsed, then the offset is the length of the
          * input:
          *
          * ```kotlin
-         * import jiff.civil
+         * import io.github.kotlinmania.rustlang.core.result.Result
+         * import jiff.civil.date
          *
-         * val (tm, offset) = BrokenDownTime.parsePrefix("%m/%d/%y", "7/14/24").getOrElse { return Result.failure(it) }
-         * val date = tm.toDate().getOrElse { return Result.failure(it) }
-         * check(date == civil.date(2024, 7, 14))
+         * val (tm, offset) = when (val tryResult = BrokenDownTime.parsePrefix("%m/%d/%y", "7/14/24")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * val date = when (val tryResult = tm.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * check(date == date(2024, 7, 14))
          * check(offset == 7)
+         * return Result.Ok(Unit)
          * ```
          *
          * # Example: how to parse a only parse of a timestamp
@@ -1679,14 +1726,16 @@ public open class BrokenDownTime(
          * can parse it as a prefix:
          *
          * ```kotlin
-         * import jiff.civil
+         * import io.github.kotlinmania.rustlang.core.result.Result
+         * import jiff.civil.date
          *
          * val input = "2024-01-20T17:55Z"
-         * val (tm, offset) = BrokenDownTime.parsePrefix("%Y-%m-%d", input).getOrElse { return Result.failure(it) }
-         * val date = tm.toDate().getOrElse { return Result.failure(it) }
-         * check(date == civil.date(2024, 1, 20))
+         * val (tm, offset) = when (val tryResult = BrokenDownTime.parsePrefix("%Y-%m-%d", input)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * val date = when (val tryResult = tm.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * check(date == date(2024, 1, 20))
          * check(offset == 10)
-         * check(input[offset until input.size] == "T17:55Z")
+         * check(input.substring(offset) == "T17:55Z")
+         * return Result.Ok(Unit)
          * ```
          *
          * Note though that Jiff's default parsing functions are already quite
@@ -1695,11 +1744,14 @@ public open class BrokenDownTime(
          *
          * ```kotlin
          * import civil.Date
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.civil
+         * import jiff.civil.date
          *
          * val input = "2024-01-20T17:55-05"
-         * val date: civil.Date = input.parse(civil.Date.parse).getOrElse { return Result.failure(it) }
-         * check(date == civil.date(2024, 1, 20))
+         * val date: jiff.civil.Date = when (val tryResult = input.parse(jiff.civil.Date.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * check(date == date(2024, 1, 20))
+         * return Result.Ok(Unit)
          * ```
          *
          * Although in this case, you don't get the length of the prefix parsed.
@@ -1710,34 +1762,31 @@ public open class BrokenDownTime(
             val mkoffset = offseter(inp)
             val pieces = BrokenDownTime.default()
             val p = Parser(fmt = fmt, inp = inp, tm = pieces)
-            when (val tryResult = p.parse().context("strptime parsing failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<BrokenDownTime, Int>, Error>(tryResult.errValue()) }
+            when (val tryResult = p.parse().context("strptime parsing failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<BrokenDownTime, Int>, Error>(tryResult.errValue()) }
             val remainder = mkoffset(p.inp)
             return Result.Ok<Pair<BrokenDownTime, Int>, Error>(Pair(pieces, remainder))
         }
 
         public fun from(zdt: Zoned): BrokenDownTime {
             val offsetInfo = zdt.timeZone().toOffsetInfo(zdt.timestamp())
-            val iana = run {
-                zdt.timeZone().ianaName().map({ s -> s.toString() })
-            }
-            return BrokenDownTime.from(zdt.datetime()).copy(offset = zdt.offset(), tzabbrev = Abbreviation.new(offsetInfo.abbreviation()), iana = iana)
+            return BrokenDownTime.from(zdt.datetime()).let { structBase0 -> BrokenDownTime(year = structBase0.year, month = structBase0.month, day = structBase0.day, dayOfYear = structBase0.dayOfYear, isoWeekYear = structBase0.isoWeekYear, isoWeek = structBase0.isoWeek, weekSun = structBase0.weekSun, weekMon = structBase0.weekMon, hour = structBase0.hour, minute = structBase0.minute, second = structBase0.second, subsec = structBase0.subsec, offset = zdt.offset(), weekday = structBase0.weekday, meridiem = structBase0.meridiem, tzabbrev = ArrayStr.new(offsetInfo.abbreviation())) }
         }
 
         public fun from(ts: Timestamp): BrokenDownTime {
             val dt = Offset.UTC.toDatetime(ts)
-            return BrokenDownTime.from(dt).copy(offset = Offset.UTC)
+            return BrokenDownTime.from(dt).let { structBase1 -> BrokenDownTime(year = structBase1.year, month = structBase1.month, day = structBase1.day, dayOfYear = structBase1.dayOfYear, isoWeekYear = structBase1.isoWeekYear, isoWeek = structBase1.isoWeek, weekSun = structBase1.weekSun, weekMon = structBase1.weekMon, hour = structBase1.hour, minute = structBase1.minute, second = structBase1.second, subsec = structBase1.subsec, offset = Offset.UTC, weekday = structBase1.weekday, meridiem = structBase1.meridiem, tzabbrev = structBase1.tzabbrev) }
         }
 
         public fun from(dt: DateTime): BrokenDownTime {
             val (d, t) = Pair(dt.date(), dt.time())
-            return BrokenDownTime.default().copy(year = d.yearRanged(), month = d.monthRanged(), day = d.dayRanged(), hour = t.hourRanged(), minute = t.minuteRanged(), second = t.secondRanged(), subsec = t.subsecNanosecondRanged(), meridiem = Meridiem.from(t))
+            return BrokenDownTime.default().let { structBase2 -> BrokenDownTime(year = d.yearRanged(), month = d.monthRanged(), day = d.dayRanged(), dayOfYear = structBase2.dayOfYear, isoWeekYear = structBase2.isoWeekYear, isoWeek = structBase2.isoWeek, weekSun = structBase2.weekSun, weekMon = structBase2.weekMon, hour = t.hourRanged(), minute = t.minuteRanged(), second = t.secondRanged(), subsec = t.subsecNanosecondRanged(), offset = structBase2.offset, weekday = structBase2.weekday, meridiem = Meridiem.from(t), tzabbrev = structBase2.tzabbrev) }
         }
 
-        public fun from(d: Date): BrokenDownTime = BrokenDownTime.default().copy(year = d.yearRanged(), month = d.monthRanged(), day = d.dayRanged())
+        public fun from(d: Date): BrokenDownTime = BrokenDownTime.default().let { structBase3 -> BrokenDownTime(year = d.yearRanged(), month = d.monthRanged(), day = d.dayRanged(), dayOfYear = structBase3.dayOfYear, isoWeekYear = structBase3.isoWeekYear, isoWeek = structBase3.isoWeek, weekSun = structBase3.weekSun, weekMon = structBase3.weekMon, hour = structBase3.hour, minute = structBase3.minute, second = structBase3.second, subsec = structBase3.subsec, offset = structBase3.offset, weekday = structBase3.weekday, meridiem = structBase3.meridiem, tzabbrev = structBase3.tzabbrev) }
 
-        public fun from(wd: ISOWeekDate): BrokenDownTime = BrokenDownTime.default().copy(isoWeekYear = wd.yearRanged(), isoWeek = wd.weekRanged(), weekday = wd.weekday())
+        public fun from(wd: ISOWeekDate): BrokenDownTime = BrokenDownTime.default().let { structBase4 -> BrokenDownTime(year = structBase4.year, month = structBase4.month, day = structBase4.day, dayOfYear = structBase4.dayOfYear, isoWeekYear = wd.yearRanged(), isoWeek = wd.weekRanged(), weekSun = structBase4.weekSun, weekMon = structBase4.weekMon, hour = structBase4.hour, minute = structBase4.minute, second = structBase4.second, subsec = structBase4.subsec, offset = structBase4.offset, weekday = wd.weekday(), meridiem = structBase4.meridiem, tzabbrev = structBase4.tzabbrev) }
 
-        public fun from(t: Time): BrokenDownTime = BrokenDownTime.default().copy(hour = t.hourRanged(), minute = t.minuteRanged(), second = t.secondRanged(), subsec = t.subsecNanosecondRanged(), meridiem = Meridiem.from(t))
+        public fun from(t: Time): BrokenDownTime = BrokenDownTime.default().let { structBase5 -> BrokenDownTime(year = structBase5.year, month = structBase5.month, day = structBase5.day, dayOfYear = structBase5.dayOfYear, isoWeekYear = structBase5.isoWeekYear, isoWeek = structBase5.isoWeek, weekSun = structBase5.weekSun, weekMon = structBase5.weekMon, hour = t.hourRanged(), minute = t.minuteRanged(), second = t.secondRanged(), subsec = t.subsecNanosecondRanged(), offset = structBase5.offset, weekday = structBase5.weekday, meridiem = Meridiem.from(t), tzabbrev = structBase5.tzabbrev) }
     }
 }
 
@@ -1781,34 +1830,35 @@ public open class BrokenDownTime(
  * [Zoned.strftime]:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  *
- * val zdt = date(2024, 7, 15).at(16, 24, 59, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = date(2024, 7, 15).at(16, 24, 59, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val string = zdt.strftime("%a, %-d %b %Y %T %z").toString()
  * check(string == "Mon, 15 Jul 2024 16:24:59 -0400")
+ * return Result.Ok(Unit)
  * ```
  *
  * Or use it directly when writing to something:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  *
- * val zdt = date(2024, 7, 15).at(16, 24, 59, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * val string = "the date is: " + (zdt.strftime("%-m/%-d/%-Y")).toString()
+ * val zdt = when (val tryResult = date(2024, 7, 15).at(16, 24, 59, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val string = RustAllocString.from("the date is: " + (zdt.strftime("%-m/%-d/%-Y")))
  * check(string == "the date is: 7/15/2024")
+ * return Result.Ok(Unit)
  * ```
  */
 public open class Display(
-    public var fmt: List<UByte>,
+    internal var fmt: List<UByte>,
     public var tm: BrokenDownTime,
 ) {
-    public open fun fmt(f: StringBuilder) {
-        this.tm.format(this.fmt, StdFmtWrite(f)).mapErr({ Error })
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = this.tm.format(this.fmt, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
 
-    public open fun fmtDebug(f: StringBuilder) {
-        DebugStruct(f, "Display").field("fmt", Bytes(this.fmt)).field("tm", this.tm).finish()
-    }
+    public open fun fmtDebug(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { DebugStruct(f, "Display").field("fmt", Bytes(this.fmt)).field("tm", this.tm).finish(); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     public companion object
 }
@@ -1844,7 +1894,7 @@ public open class Extension(
                 }
             val fmt1 = ((fmt).subList(1, (fmt).size))
             if (fmt1.isEmpty()) {
-                return Result.Err<Pair<Flag?, List<UByte>>, Error>(err("expected to find specifier directive after flag {byte:?}, but found end of format string", byte = io.github.kotlinmania.jiff.util.escape.Byte(byte)))
+                return err(err("expected to find specifier directive after flag {byte:?}, but found end of format string", byte = io.github.kotlinmania.jiff.shared.util.escape.Byte(byte)))
             }
             return Result.Ok<Pair<Flag?, List<UByte>>, Error>(Pair(flag, fmt1))
         }
@@ -1868,14 +1918,14 @@ public open class Extension(
             if (digits == 0) {
                 return Result.Ok<Pair<UByte?, List<UByte>>, Error>(Pair(null, fmt))
             }
-            val (digits1, fmt1) = split(fmt, digits).unwrap()
-            val width = when (val tryResult = i64(digits1).context("failed to parse conversion specifier width")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<UByte?, List<UByte>>, Error>(tryResult.errValue()) }
+            val (digits1, fmt1) = split(fmt, digits)!!
+            val width = when (val tryResult = i64(digits1).context("failed to parse conversion specifier width")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<UByte?, List<UByte>>, Error>(tryResult.errValue()) }
             val width1 =
                 when (val tryResult = UByte.tryFrom(width).mapErr({
                     err("{width} is too big, max is {max}", max = UByte.MAX_VALUE)
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<UByte?, List<UByte>>, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<UByte?, List<UByte>>, Error>(tryResult.errValue()) }
             if (fmt1.isEmpty()) {
-                return Result.Err<Pair<UByte?, List<UByte>>, Error>(err("expected to find specifier directive after width {width}, but found end of format string"))
+                return err(err("expected to find specifier directive after width {width}, but found end of format string"))
             }
             return Result.Ok<Pair<UByte?, List<UByte>>, Error>(Pair(width1, fmt1))
         }

@@ -10,8 +10,8 @@ import io.github.kotlinmania.jiff.signedduration.SignedDuration
 import io.github.kotlinmania.jiff.span.Span
 import io.github.kotlinmania.jiff.timestamp.Timestamp
 import io.github.kotlinmania.jiff.tz.ambiguous.Disambiguation
-import io.github.kotlinmania.jiff.tz.db
 import io.github.kotlinmania.jiff.tz.db.TimeZoneDatabase
+import io.github.kotlinmania.jiff.tz.db.db
 import io.github.kotlinmania.jiff.tz.offset.Offset
 import io.github.kotlinmania.jiff.tz.offset.OffsetConflict
 import io.github.kotlinmania.jiff.tz.timezone.TimeZone
@@ -38,34 +38,38 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * (That is, `[UByte]` and not a `String`.)
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
- * import jiff.tz
+ * import jiff.tz.db
  *
  * // A parser can be created in a const context.
  * var PARSER: DateTimeParser = DateTimeParser.new()
- * val zdt = PARSER.parseZoned("2024-06-15T07-04[America/NewYork]".encodeToByteArray()).getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = PARSER.parseZoned("2024-06-15T07-04[America/NewYork]".encodeToByteArray())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt.datetime() == date(2024, 6, 15).at(7, 0, 0, 0))
- * check(zdt.timeZone() == tz.db().get("America/NewYork").getOrElse { return Result.failure(it) })
+ * check(zdt.timeZone() == when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  *
  * Note that an ASCII space instead of the `T` separator is automatically
  * supported too:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
- * import jiff.tz
+ * import jiff.tz.db
  *
  * // A parser can be created in a const context.
  * var PARSER: DateTimeParser = DateTimeParser.new()
- * val zdt = PARSER.parseZoned("2024-06-15 07-04[America/NewYork]".encodeToByteArray()).getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = PARSER.parseZoned("2024-06-15 07-04[America/NewYork]".encodeToByteArray())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt.datetime() == date(2024, 6, 15).at(7, 0, 0, 0))
- * check(zdt.timeZone() == tz.db().get("America/NewYork").getOrElse { return Result.failure(it) })
+ * check(zdt.timeZone() == when (val tryResult = db().get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  */
 public open class DateTimeParser(
     public var p: io.github.kotlinmania.jiff.fmt.temporal.parser.DateTimeParser,
-    public var offsetConflict: OffsetConflict,
-    public var disambiguation: Disambiguation,
+    internal var offsetConflict: OffsetConflict,
+    internal var disambiguation: Disambiguation,
 ) {
     /**
      * Set the conflict resolution strategy for when an offset in a datetime
@@ -83,19 +87,22 @@ public open class DateTimeParser(
      * # Example: respecting offsets even when they're invalid
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.offset
      * import tz.OffsetConflict
      *
-     * var PARSER: DateTimeParser = DateTimeParser.new().offsetConflict(tz.OffsetConflict.AlwaysOffset)
-     * val zdt = PARSER.parseZoned("2024-06-09T07:00-05[America/NewYork]").getOrElse { return Result.failure(it) }
+     * var PARSER: DateTimeParser = DateTimeParser.new().offsetConflict(jiff.tz.OffsetConflict.AlwaysOffset)
+     * val zdt = when (val tryResult = PARSER.parseZoned("2024-06-09T07:00-05[America/NewYork]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Notice that the time *and* offset have been corrected. The offset
      * // given was invalid for `America / NewYork` at the given time, so
      * // it cannot be kept, but the instant returned is equivalent to
      * // `2024 - 06 - 09T07: 00 - 05`. It is just adjusted automatically to be
      * // correct in the `America / NewYork` time zone.
      * check(zdt.datetime() == date(2024, 6, 9).at(8, 0, 0, 0))
-     * check(zdt.offset() == tz.offset(-4))
+     * check(zdt.offset() == offset(-4))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: all offsets are invalid for gaps in civil time by default
@@ -120,25 +127,29 @@ public open class DateTimeParser(
      * instant in time by respecting the offset:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.tz
      * import tz.OffsetConflict
      *
-     * var PARSER: DateTimeParser = DateTimeParser.new().offsetConflict(tz.OffsetConflict.AlwaysOffset)
-     * val zdt = PARSER.parseZoned("2006-04-02T02:30-05[America/Indiana/Vevay]").getOrElse { return Result.failure(it) }
+     * var PARSER: DateTimeParser = DateTimeParser.new().offsetConflict(jiff.tz.OffsetConflict.AlwaysOffset)
+     * val zdt = when (val tryResult = PARSER.parseZoned("2006-04-02T02:30-05[America/Indiana/Vevay]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.toString() == "2006-04-02T03:30:00-04:00[America/Indiana/Vevay]")
+     * return Result.Ok(Unit)
      * ```
      *
      * or you can force your own disambiguation rules, e.g., by taking the
      * earlier time:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.tz
      * import tz.Disambiguation
      * import tz.OffsetConflict
      *
-     * var PARSER: DateTimeParser = DateTimeParser.new().disambiguation(tz.Disambiguation.Earlier).offsetConflict(tz.OffsetConflict.AlwaysTimeZone)
-     * val zdt = PARSER.parseZoned("2006-04-02T02:30-05[America/Indiana/Vevay]").getOrElse { return Result.failure(it) }
+     * var PARSER: DateTimeParser = DateTimeParser.new().disambiguation(jiff.tz.Disambiguation.Earlier).offsetConflict(jiff.tz.OffsetConflict.AlwaysTimeZone)
+     * val zdt = when (val tryResult = PARSER.parseZoned("2006-04-02T02:30-05[America/Indiana/Vevay]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.toString() == "2006-04-02T01:30:00-05:00[America/Indiana/Vevay]")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: a `Z` never results in an offset conflict
@@ -150,10 +161,13 @@ public open class DateTimeParser(
      * is set here. For example:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * // NOTE: The default is reject.
      * var PARSER: DateTimeParser = DateTimeParser.new()
-     * val zdt = PARSER.parseZoned("2025-06-20T17:30Z[America/NewYork]").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = PARSER.parseZoned("2025-06-20T17:30Z[America/NewYork]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.toString() == "2025-06-20T13:30:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      *
      * Conversely, if the `+ 00: 00` offset was used, then an error would
@@ -168,7 +182,7 @@ public open class DateTimeParser(
      *
      * [RFC 9557]: https://datatracker.ietf.org/doc/rfc9557/
      */
-    public open fun offsetConflict(strategy: OffsetConflict): DateTimeParser = this.copy(offsetConflict = strategy)
+    public open fun offsetConflict(strategy: OffsetConflict): DateTimeParser = this.let { structBase0 -> DateTimeParser(p = structBase0.p, offsetConflict = strategy, disambiguation = structBase0.disambiguation) }
 
     /**
      * Set the disambiguation strategy for when a datetime falls into a time
@@ -201,14 +215,17 @@ public open class DateTimeParser(
      * earlier time.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.offset
      * import tz.Disambiguation
      *
-     * var PARSER: DateTimeParser = DateTimeParser.new().disambiguation(tz.Disambiguation.Earlier)
-     * val zdt = PARSER.parseZoned("2024-03-10T02:05[America/NewYork]").getOrElse { return Result.failure(it) }
+     * var PARSER: DateTimeParser = DateTimeParser.new().disambiguation(jiff.tz.Disambiguation.Earlier)
+     * val zdt = when (val tryResult = PARSER.parseZoned("2024-03-10T02:05[America/NewYork]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.datetime() == date(2024, 3, 10).at(1, 5, 0, 0))
-     * check(zdt.offset() == tz.offset(-5))
+     * check(zdt.offset() == offset(-5))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: time zone offset change
@@ -219,26 +236,29 @@ public open class DateTimeParser(
      * civil time.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.offset
      * import tz.Disambiguation
      *
-     * var PARSER: DateTimeParser = DateTimeParser.new().disambiguation(tz.Disambiguation.Later)
+     * var PARSER: DateTimeParser = DateTimeParser.new().disambiguation(jiff.tz.Disambiguation.Later)
      * // 02:05 didn't exist on clocks on 1947-06-08.
-     * val zdt = PARSER.parseZoned("1947-06-08T02:05[Pacific/Honolulu]").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = PARSER.parseZoned("1947-06-08T02:05[Pacific/Honolulu]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Our parser is configured to select the later time, so we jump to
      * // 02:35. But if we used `Disambiguation.Earlier`, then we'd get
      * // 01:35.
      * check(zdt.datetime() == date(1947, 6, 8).at(2, 35, 0, 0))
-     * check(zdt.offset() == tz.offset(-10))
+     * check(zdt.offset() == offset(-10))
      * // If we subtract 10 minutes from 02:35, notice that we (correctly)
      * // jump to 01:55 *and* our offset is corrected to -10:30.
-     * val zdt1 = zdt.checkedSub(10.minutes()).getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = zdt.checkedSub(10.minutes())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.datetime() == date(1947, 6, 8).at(1, 55, 0, 0))
-     * check(zdt1.offset() == tz.offset(-10).saturatingSub(30.minutes()))
+     * check(zdt1.offset() == offset(-10).saturatingSub(30.minutes()))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun disambiguation(strategy: Disambiguation): DateTimeParser = this.copy(disambiguation = strategy)
+    public open fun disambiguation(strategy: Disambiguation): DateTimeParser = this.let { structBase1 -> DateTimeParser(p = structBase1.p, offsetConflict = structBase1.offsetConflict, disambiguation = strategy) }
 
     /**
      * Parse a datetime string with a time zone annotation into a [Zoned]
@@ -273,28 +293,33 @@ public open class DateTimeParser(
      * zone annotation:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
-     * import jiff.tz
+     * import jiff.tz.offset
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
-     * val zdt = PARSER.parseZoned("2024-06-08T07:00-04[-04]").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = PARSER.parseZoned("2024-06-08T07:00-04[-04]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.datetime() == date(2024, 6, 8).at(7, 0, 0, 0))
-     * check(zdt.offset() == tz.offset(-4))
+     * check(zdt.offset() == offset(-4))
+     * return Result.Ok(Unit)
      * ```
      *
      * Otherwise, if you need to be able to parse something like
      * `2024 - 06 - 08T07: 00 - 04` as-is, you should parse it into an [Timestamp]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.offset
      * import tz.TimeZone
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
-     * val timestamp = PARSER.parseTimestamp("2024-06-08T07:00-04").getOrElse { return Result.failure(it) }
-     * val zdt = timestamp.toZoned(tz.TimeZone.UTC)
+     * val timestamp = when (val tryResult = PARSER.parseTimestamp("2024-06-08T07:00-04")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt = timestamp.toZoned(jiff.tz.TimeZone.UTC)
      * check(zdt.datetime() == date(2024, 6, 8).at(11, 0, 0, 0))
-     * check(zdt.offset() == tz.offset(0))
+     * check(zdt.offset() == offset(0))
+     * return Result.Ok(Unit)
      * ```
      *
      * If you _really_ need to parse something like `2024 - 06 - 08T07: 00 - 04`
@@ -338,41 +363,44 @@ public open class DateTimeParser(
      * re-interpreting datetimes to a different timestamp.
      *
      * ```kotlin
-     * import jiff.tz
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import jiff.tz.db
+     * import jiff.tz.offset
      * import tz.TimeZoneDatabase
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
      * // Open a version of tzdb from before Brazil announced its abolition
      * // of daylight saving time.
-     * val tzdb2018 = TimeZoneDatabase.fromDir("path/to/tzdb-2018b").getOrElse { return Result.failure(it) }
+     * val tzdb2018 = when (val tryResult = TimeZoneDatabase.fromDir("path/to/tzdb-2018b")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Open the system tzdb.
-     * val tzdb = tz.db()
+     * val tzdb = db()
      * // Parse the same datetime string with the same parser, but using two
      * // different versions of tzdb.
      * val dt = "2020-01-15T12:00[America/SaoPaulo]"
-     * val zdt2018 = PARSER.parseZonedWith(tzdb2018, dt).getOrElse { return Result.failure(it) }
-     * val zdt = PARSER.parseZonedWith(tzdb, dt).getOrElse { return Result.failure(it) }
+     * val zdt2018 = when (val tryResult = PARSER.parseZonedWith(tzdb2018, dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt = when (val tryResult = PARSER.parseZonedWith(tzdb, dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Before DST was abolished, 2020-01-15 was in DST, which corresponded
      * // to UTC offset -02. Since DST rules applied to datetimes in the
      * // future, the 2018 version of tzdb would lead one to interpret
      * // 2020-01-15 as being in DST.
-     * check(zdt2018.offset() == tz.offset(-2))
+     * check(zdt2018.offset() == offset(-2))
      * // But DST was abolished in 2019, which means that 2020-01-15 was no
      * // no longer in DST. So after a tzdb update, the same datetime as above
      * // now has a different offset.
-     * check(zdt.offset() == tz.offset(-3))
+     * check(zdt.offset() == offset(-3))
      * // So if you try to parse a datetime serialized from an older copy of
      * // tzdb, you'll get an error under the default configuration because
      * // of `OffsetConflict.Reject`. This would succeed if you parsed it
      * // using tzdb2018!
      * check(PARSER.parseZonedWith(tzdb, zdt2018.toString()).isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun parseZonedWith(db: TimeZoneDatabase, input: List<UByte>): Result<Zoned, Error> {
         val input1 = input
-        val parsed = when (val tryResult = this.p.parseTemporalDatetime(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
-        val dt = when (val tryResult = parsed.intoFull()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
-        val zoned = when (val tryResult = dt.toZoned(db, this.offsetConflict, this.disambiguation)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val parsed = when (val tryResult = this.p.parseTemporalDatetime(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val dt = when (val tryResult = parsed.intoFull()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val zoned = when (val tryResult = dt.toZoned(db, this.offsetConflict, this.disambiguation)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return Result.Ok<Zoned, Error>(zoned)
     }
 
@@ -392,9 +420,12 @@ public open class DateTimeParser(
      * This shows a basic example of parsing an `Timestamp`.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var PARSER: DateTimeParser = DateTimeParser.new()
-     * val timestamp = PARSER.parseTimestamp("2024-03-10T02:05-04").getOrElse { return Result.failure(it) }
+     * val timestamp = when (val tryResult = PARSER.parseTimestamp("2024-03-10T02:05-04")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(timestamp.toString() == "2024-03-10T06:05:00Z")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: parsing a timestamp from a datetime with a time zone
@@ -403,16 +434,19 @@ public open class DateTimeParser(
      * The time zone is ignored and the offset is always used.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var PARSER: DateTimeParser = DateTimeParser.new()
-     * val timestamp = PARSER.parseTimestamp("2024-03-10T02:05-04[America/NewYork]").getOrElse { return Result.failure(it) }
+     * val timestamp = when (val tryResult = PARSER.parseTimestamp("2024-03-10T02:05-04[America/NewYork]")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(timestamp.toString() == "2024-03-10T06:05:00Z")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun parseTimestamp(input: List<UByte>): Result<Timestamp, Error> {
         val input1 = input
-        val parsed = when (val tryResult = this.p.parseTemporalDatetime(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
-        val dt = when (val tryResult = parsed.intoFull()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
-        val timestamp = when (val tryResult = dt.toTimestamp()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+        val parsed = when (val tryResult = this.p.parseTemporalDatetime(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+        val dt = when (val tryResult = parsed.intoFull()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+        val timestamp = when (val tryResult = dt.toTimestamp()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
         return Result.Ok<Timestamp, Error>(timestamp)
     }
 
@@ -435,11 +469,13 @@ public open class DateTimeParser(
      * This shows a basic example of parsing a `civil.DateTime`.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
-     * val datetime = PARSER.parseDatetime("2024-03-10T02:05").getOrElse { return Result.failure(it) }
+     * val datetime = when (val tryResult = PARSER.parseDatetime("2024-03-10T02:05")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(datetime == date(2024, 3, 10).at(2, 5, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: parsing fails if a `Z` (Zulu) offset is encountered
@@ -448,22 +484,24 @@ public open class DateTimeParser(
      * a civil time is usually a bug, it is forbidden:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
      * check(PARSER.parseDatetime("2024-03-10T02:05Z").isErr())
      * // Note though that -00 and +00 offsets parse successfully.
-     * val datetime = PARSER.parseDatetime("2024-03-10T02:05+00").getOrElse { return Result.failure(it) }
+     * val datetime = when (val tryResult = PARSER.parseDatetime("2024-03-10T02:05+00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(datetime == date(2024, 3, 10).at(2, 5, 0, 0))
-     * val datetime1 = PARSER.parseDatetime("2024-03-10T02:05-00").getOrElse { return Result.failure(it) }
+     * val datetime1 = when (val tryResult = PARSER.parseDatetime("2024-03-10T02:05-00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(datetime1 == date(2024, 3, 10).at(2, 5, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun parseDatetime(input: List<UByte>): Result<DateTime, Error> {
         val input1 = input
-        val parsed = when (val tryResult = this.p.parseTemporalDatetime(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
-        val dt = when (val tryResult = parsed.intoFull()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
-        val datetime = when (val tryResult = dt.toDatetime()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+        val parsed = when (val tryResult = this.p.parseTemporalDatetime(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+        val dt = when (val tryResult = parsed.intoFull()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
+        val datetime = when (val tryResult = dt.toDatetime()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<DateTime, Error>(tryResult.errValue()) }
         return Result.Ok<DateTime, Error>(datetime)
     }
 
@@ -486,11 +524,13 @@ public open class DateTimeParser(
      * This shows a basic example of parsing a `civil.Date`.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
-     * val d = PARSER.parseDate("2024-03-10").getOrElse { return Result.failure(it) }
+     * val d = when (val tryResult = PARSER.parseDate("2024-03-10")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(d == date(2024, 3, 10))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: parsing fails if a `Z` (Zulu) offset is encountered
@@ -499,22 +539,24 @@ public open class DateTimeParser(
      * a civil date or time is usually a bug, it is forbidden:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
      * check(PARSER.parseDate("2024-03-10T00:00:00Z").isErr())
      * // Note though that -00 and +00 offsets parse successfully.
-     * val d = PARSER.parseDate("2024-03-10T00:00:00+00").getOrElse { return Result.failure(it) }
+     * val d = when (val tryResult = PARSER.parseDate("2024-03-10T00:00:00+00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(d == date(2024, 3, 10))
-     * val d1 = PARSER.parseDate("2024-03-10T00:00:00-00").getOrElse { return Result.failure(it) }
+     * val d1 = when (val tryResult = PARSER.parseDate("2024-03-10T00:00:00-00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(d1 == date(2024, 3, 10))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun parseDate(input: List<UByte>): Result<Date, Error> {
         val input1 = input
-        val parsed = when (val tryResult = this.p.parseTemporalDatetime(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date, Error>(tryResult.errValue()) }
-        val dt = when (val tryResult = parsed.intoFull()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date, Error>(tryResult.errValue()) }
-        val date = when (val tryResult = dt.toDate()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Date, Error>(tryResult.errValue()) }
+        val parsed = when (val tryResult = this.p.parseTemporalDatetime(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date, Error>(tryResult.errValue()) }
+        val dt = when (val tryResult = parsed.intoFull()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date, Error>(tryResult.errValue()) }
+        val date = when (val tryResult = dt.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Date, Error>(tryResult.errValue()) }
         return Result.Ok<Date, Error>(date)
     }
 
@@ -537,11 +579,13 @@ public open class DateTimeParser(
      * This shows a basic example of parsing a `civil.Time`.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
-     * val t = PARSER.parseTime("02:05").getOrElse { return Result.failure(it) }
+     * val t = when (val tryResult = PARSER.parseTime("02:05")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(t == time(2, 5, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: parsing fails if a `Z` (Zulu) offset is encountered
@@ -550,21 +594,23 @@ public open class DateTimeParser(
      * a civil time is usually a bug, it is forbidden:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
      * check(PARSER.parseTime("02:05Z").isErr())
      * // Note though that -00 and +00 offsets parse successfully.
-     * val t = PARSER.parseTime("02:05+00").getOrElse { return Result.failure(it) }
+     * val t = when (val tryResult = PARSER.parseTime("02:05+00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(t == time(2, 5, 0, 0))
-     * val t1 = PARSER.parseTime("02:05-00").getOrElse { return Result.failure(it) }
+     * val t1 = when (val tryResult = PARSER.parseTime("02:05-00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(t1 == time(2, 5, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun parseTime(input: List<UByte>): Result<Time, Error> {
         val input1 = input
-        val parsed = when (val tryResult = this.p.parseTemporalTime(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
-        val parsedTime = when (val tryResult = parsed.intoFull()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Time, Error>(tryResult.errValue()) }
+        val parsed = when (val tryResult = this.p.parseTemporalTime(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
+        val parsedTime = when (val tryResult = parsed.intoFull()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Time, Error>(tryResult.errValue()) }
         val time = parsedTime.toTime()
         return Result.Ok<Time, Error>(time)
     }
@@ -584,21 +630,24 @@ public open class DateTimeParser(
      * This shows a few examples of parsing different kinds of time zones:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.tz
+     * import jiff.tz.offset
      * import tz.Offset
      * import tz.TimeZone
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
-     * check(PARSER.parseTimeZone("-05:00").getOrElse { return Result.failure(it) } == TimeZone.fixed(tz.offset(-5)))
-     * check(PARSER.parseTimeZone("+05:00:01").getOrElse { return Result.failure(it) } == TimeZone.fixed(tz.Offset.fromSeconds(5 * 60 * 60 + 1).unwrap()))
-     * check(PARSER.parseTimeZone("America/NewYork").getOrElse { return Result.failure(it) } == TimeZone.get("America/NewYork").getOrElse { return Result.failure(it) })
-     * check(PARSER.parseTimeZone("Israel").getOrElse { return Result.failure(it) } == TimeZone.get("Israel").getOrElse { return Result.failure(it) })
-     * check(PARSER.parseTimeZone("EST5EDT,M3.2.0,M11.1.0").getOrElse { return Result.failure(it) } == TimeZone.posix("EST5EDT,M3.2.0,M11.1.0").getOrElse { return Result.failure(it) })
+     * check(when (val tryResult = PARSER.parseTimeZone("-05:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == TimeZone.fixed(offset(-5)))
+     * check(when (val tryResult = PARSER.parseTimeZone("+05:00:01")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == TimeZone.fixed(jiff.tz.Offset.fromSeconds(5 * 60 * 60 + 1).unwrap()))
+     * check(when (val tryResult = PARSER.parseTimeZone("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = TimeZone.get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * check(when (val tryResult = PARSER.parseTimeZone("Israel")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = TimeZone.get("Israel")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * check(when (val tryResult = PARSER.parseTimeZone("EST5EDT,M3.2.0,M11.1.0")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = TimeZone.posix("EST5EDT,M3.2.0,M11.1.0")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // Some error cases!
      * check(PARSER.parseTimeZone("Z").isErr())
      * check(PARSER.parseTimeZone("05:00").isErr())
      * check(PARSER.parseTimeZone("+05:00:01.5").isErr())
      * check(PARSER.parseTimeZone("Does/Not/Exist").isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun parseTimeZone(input: List<UByte>): Result<TimeZone, Error> = this.parseTimeZoneWith(db(), input)
@@ -621,12 +670,14 @@ public open class DateTimeParser(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.tz.db
      * import tz.TimeZone
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
      * val db = db()
-     * check(PARSER.parseTimeZoneWith(db, "America/NewYork").getOrElse { return Result.failure(it) } == TimeZone.get("America/NewYork").getOrElse { return Result.failure(it) })
+     * check(when (val tryResult = PARSER.parseTimeZoneWith(db, "America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = TimeZone.get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * See also the example for [DateTimeParser.parseZonedWith] for a
@@ -635,7 +686,7 @@ public open class DateTimeParser(
      */
     public open fun parseTimeZoneWith(db: TimeZoneDatabase, input: List<UByte>): Result<TimeZone, Error> {
         val input1 = input
-        val parsed = when (val tryResult = when (val tryResult = this.p.parseTimeZone(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<TimeZone, Error>(tryResult.errValue()) }.intoFull()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<TimeZone, Error>(tryResult.errValue()) }
+        val parsed = when (val tryResult = when (val tryResult = this.p.parseTimeZone(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<TimeZone, Error>(tryResult.errValue()) }.intoFull()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<TimeZone, Error>(tryResult.errValue()) }
         return parsed.intoTimeZone(db)
     }
 
@@ -670,7 +721,9 @@ public open class DateTimeParser(
      * This shows how to parse a fixed offset timestamp into a `Zoned`.
      *
      * ```kotlin
-     * import civil
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import jiff.civil.Time
      * import tz.TimeZone
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
@@ -679,14 +732,14 @@ public open class DateTimeParser(
      * check(PARSER.parseZoned(timestamp).unwrapErr().toString() == "failed to find time zone in square brackets in \"2025-01-02T15:13-05\", which is required for parsing a zoned instant")
      * // But you can work-around this with `Pieces`, which gives you direct
      * // access to the components parsed from the string.
-     * val pieces = PARSER.parsePieces(timestamp).getOrElse { return Result.failure(it) }
-     * val time = pieces.time().unwrapOrElse(civil.Time.midnight)
+     * val pieces = when (val tryResult = PARSER.parsePieces(timestamp)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val time = pieces.time().unwrapOrElse(Time.midnight)
      * val dt = pieces.date().toDatetime(time)
-     * val tz1 = when (val matchVal = pieces.toTimeZone().getOrElse { return Result.failure(it) }) {
+     * val tz1 = when (val matchVal = when (val tryResult = pieces.toTimeZone()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }) {
      *     null -> {
      *         val offset = pieces.toNumericOffset() ?: run {
-     *             val msg = "timestamp `$timestamp` has no time zone or offset, and thus cannot be parsed into an instant"
-     *             return Result.failure(msg.into())
+     *             val msg = RustAllocString.from("timestamp `$timestamp` has no time zone or offset, and thus cannot be parsed into an instant")
+     *             return Result.Err(msg.into())
      *         }
      *         TimeZone.fixed(offset)
      *     }
@@ -699,8 +752,9 @@ public open class DateTimeParser(
      * // this uses automatic "compatible" disambiguation in the case of
      * // discontinuities. Of course, this is all moot if `TimeZone` is
      * // fixed. The above code handles the case where it isn't!
-     * val zdt = tz1.toZoned(dt).getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = tz1.toZoned(dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.toString() == "2025-01-02T15:13:00-05:00[-05:00]")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: work around errors when a `Z` (Zulu) offset is encountered
@@ -718,15 +772,18 @@ public open class DateTimeParser(
      * date even if the higher level APIs forbid it:
      *
      * ```kotlin
-     * import civil
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import jiff.civil.date
+     * import jiff.civil.time
      * import tz.Offset
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
-     * val pieces = PARSER.parsePieces("2024-03-10T00:00:00Z").getOrElse { return Result.failure(it) }
-     * check(pieces.date() == civil.date(2024, 3, 10))
-     * check(pieces.time() == civil.time(0, 0, 0, 0))
+     * val pieces = when (val tryResult = PARSER.parsePieces("2024-03-10T00:00:00Z")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(pieces.date() == date(2024, 3, 10))
+     * check(pieces.time() == time(0, 0, 0, 0))
      * check(pieces.toNumericOffset() == Offset.UTC)
-     * check(pieces.toTimeZone().getOrElse { return Result.failure(it) } == null)
+     * check(when (val tryResult = pieces.toTimeZone()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == null)
+     * return Result.Ok(Unit)
      * ```
      *
      * This is usually not the right thing to do. It isn't even suggested in
@@ -735,8 +792,8 @@ public open class DateTimeParser(
      */
     public open fun parsePieces(input: List<UByte>): Result<Pieces, Error> {
         val input1 = input
-        val parsed = when (val tryResult = when (val tryResult = this.p.parseTemporalDatetime(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pieces, Error>(tryResult.errValue()) }.intoFull()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pieces, Error>(tryResult.errValue()) }
-        val pieces = when (val tryResult = parsed.toPieces()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pieces, Error>(tryResult.errValue()) }
+        val parsed = when (val tryResult = when (val tryResult = this.p.parseTemporalDatetime(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pieces, Error>(tryResult.errValue()) }.intoFull()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pieces, Error>(tryResult.errValue()) }
+        val pieces = when (val tryResult = parsed.toPieces()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pieces, Error>(tryResult.errValue()) }
         return Result.Ok<Pieces, Error>(pieces)
     }
 
@@ -773,15 +830,18 @@ public open class DateTimeParser(
  * the date and time instead of the more standard `T` separator.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  *
  * // A printer can be created in a const context.
  * val PRINTER: DateTimePrinter = DateTimePrinter.new().separator(32u.toUByte())
- * val zdt = date(2024, 6, 15).at(7, 0, 0, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * var buf = ""
+ * val zdt = when (val tryResult = date(2024, 6, 15).at(7, 0, 0, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * var buf = RustAllocString.new()
  * // Printing to a `String` can never fail.
  * PRINTER.printZoned(zdt, buf).unwrap()
  * check(buf == "2024-06-15 07:00:00.123456789-04:00[America/NewYork]")
+ * return Result.Ok(Unit)
  * ```
  *
  * # Example: using adapters with `std.io.Write` and `std.fmt.Write`
@@ -794,18 +854,21 @@ public open class DateTimeParser(
  * `std.fmt.Write`.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.io.buffered.bufwriter.BufWriter
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.std.fs.File
+ * import io.github.kotlinmania.rustlang.std.fs.readToString
+ * import io.github.kotlinmania.rustlang.std.path.Path
  * import jiff.civil.date
  * import jiff.fmt.StdIoWrite
- * import std.fs.File
- * import std.io.BufWriter
- * import std.path.Path
  *
- * val zdt = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val path = Path.new("/tmp/output")
- * var file = BufWriter.new(File.create(path).getOrElse { return Result.failure(it) })
+ * var file = BufWriter.new(when (val tryResult = File.create(path)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
  * DateTimePrinter.new().printZoned(zdt, StdIoWrite(file)).unwrap()
- * file.flush().getOrElse { return Result.failure(it) }
- * check(readToString(path).getOrElse { return Result.failure(it) } == "2024-06-15T07:00:00-04:00[America/NewYork]")
+ * when (val tryResult = file.flush()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = readToString(path)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "2024-06-15T07:00:00-04:00[America/NewYork]")
+ * return Result.Ok(Unit)
  * ```
  */
 public open class DateTimePrinter(
@@ -822,14 +885,17 @@ public open class DateTimePrinter(
      * datetime separator.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val PRINTER: DateTimePrinter = DateTimePrinter.new().lowercase(true)
-     * val zdt = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * var buf = ""
+     * val zdt = when (val tryResult = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * PRINTER.printZoned(zdt, buf).unwrap()
      * check(buf == "2024-06-15t07:00:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun lowercase(yes: Boolean): DateTimePrinter {
@@ -849,16 +915,19 @@ public open class DateTimePrinter(
      * datetime separator.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * // We use a weird non-standard character here, but typically one would
      * // use this method with an ASCII space.
      * val PRINTER: DateTimePrinter = DateTimePrinter.new().separator(126u.toUByte())
-     * val zdt = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * var buf = ""
+     * val zdt = when (val tryResult = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * PRINTER.printZoned(zdt, buf).unwrap()
      * check(buf == "2024-06-15~07:00:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun separator(asciiChar: UByte): DateTimePrinter {
@@ -880,14 +949,17 @@ public open class DateTimePrinter(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val PRINTER: DateTimePrinter = DateTimePrinter.new().precision(3)
-     * val zdt = date(2024, 6, 15).at(7, 0, 0, 123456789).inTz("US/Eastern").getOrElse { return Result.failure(it) }
-     * var buf = ""
+     * val zdt = when (val tryResult = date(2024, 6, 15).at(7, 0, 0, 123456789).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * PRINTER.printZoned(zdt, buf).unwrap()
      * check(buf == "2024-06-15T07:00:00.123-04:00[US/Eastern]")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: available via formatting machinery
@@ -897,262 +969,23 @@ public open class DateTimePrinter(
      * it corresponds to the [std.fmt.Formatter.precision] setting.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 6, 15).at(7, 0, 0, 123000000).inTz("US/Eastern").getOrElse { return Result.failure(it) }
-     * check("$zdt" == "2024-06-15T07:00:00.123000-04:00[US/Eastern]")
+     * val zdt = when (val tryResult = date(2024, 6, 15).at(7, 0, 0, 123000000).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$zdt") == "2024-06-15T07:00:00.123000-04:00[US/Eastern]")
      * // Precision values greater than 9 are clamped to 9.
-     * check("$zdt" == "2024-06-15T07:00:00.123000000-04:00[US/Eastern]")
+     * check(RustAllocString.from("$zdt") == "2024-06-15T07:00:00.123000000-04:00[US/Eastern]")
      * // A precision of 0 implies the entire fractional
      * // component is always truncated.
-     * check("$zdt" == "2024-06-15T07:00:00-04:00[US/Eastern]")
+     * check(RustAllocString.from("$zdt") == "2024-06-15T07:00:00-04:00[US/Eastern]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun precision(precision: UByte?): DateTimePrinter {
         this.p = this.p.precision(precision)
         return this
-    }
-
-    /**
-     * Format a `Zoned` datetime into a string.
-     *
-     * This is a convenience routine for [DateTimePrinter.printZoned] with
-     * a `String`.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import jiff.civil.date
-     *
-     * val PRINTER: DateTimePrinter = DateTimePrinter.new()
-     * val zdt = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(PRINTER.zonedToString(zdt) == "2024-06-15T07:00:00-04:00[America/NewYork]")
-     * ```
-     */
-    public open fun zonedToString(zdt: Zoned): String {
-        val buf = ""
-        // OK because writing to `String` never fails.
-        this.printZoned(zdt, buf).unwrap()
-        return buf
-    }
-
-    /**
-     * Format a `Timestamp` datetime into a string.
-     *
-     * This will always return an RFC 3339 compatible string with a `Z` or
-     * Zulu offset. Zulu is chosen in accordance with RFC 9557's update to
-     * RFC 3339 that establishes the `- 00: 00` offset as equivalent to Zulu:
-     *
-     * > If the time in UTC is known, but the offset to local time is
-     * > unknown, this can be represented with an offset of "Z".  (The
-     * > original version of this specification provided -00:00 for this
-     * > purpose, which is not allowed by ISO8601:2000 and therefore is
-     * > less interoperable; Section 3.3 of RFC5322 describes a related
-     * > convention for email, which does not have this problem).  This
-     * > differs semantically from an offset of +00:00, which implies that
-     * > UTC is the preferred reference point for the specified time.
-     *
-     * In other words, both Zulu time and `- 00: 00` mean "the time in UTC is
-     * known, but the offset to local time is unknown."
-     *
-     * If you need to format an RFC 3339 timestamp with a specific offset,
-     * use [DateTimePrinter.timestampWithOffsetToString].
-     *
-     * This is a convenience routine for [DateTimePrinter.printTimestamp]
-     * with a `String`.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import Timestamp
-     *
-     * val timestamp = Timestamp.new(0, 1).expect("one nanosecond after Unix epoch is always valid")
-     * check(DateTimePrinter.new().timestampToString(timestamp) == "1970-01-01T00:00:00.000000001Z")
-     * ```
-     */
-    public open fun timestampToString(timestamp: Timestamp): String {
-        val buf = ""
-        // OK because writing to `String` never fails.
-        this.printTimestamp(timestamp, buf).unwrap()
-        return buf
-    }
-
-    /**
-     * Format a `Timestamp` datetime into a string with the given offset.
-     *
-     * This will always return an RFC 3339 compatible string with an offset.
-     *
-     * This will never use either `Z` (for Zulu time) or `- 00: 00` as an
-     * offset. This is because Zulu time (and `- 00: 00`) mean "the time in UTC
-     * is known, but the offset to local time is unknown." Since this routine
-     * accepts an explicit offset, the offset is known. For example,
-     * `Offset.UTC` will be formatted as `+ 00: 00`.
-     *
-     * To format an RFC 3339 string in Zulu time, use
-     * [DateTimePrinter.timestampToString].
-     *
-     * This is a convenience routine for
-     * [DateTimePrinter.printTimestampWithOffset] with a `String`.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import Timestamp
-     * import jiff.tz
-     *
-     * val PRINTER: DateTimePrinter = DateTimePrinter.new()
-     * val timestamp = Timestamp.new(0, 1).expect("one nanosecond after Unix epoch is always valid")
-     * check(PRINTER.timestampWithOffsetToString(timestamp, tz.offset(-5)) == "1969-12-31T19:00:00.000000001-05:00")
-     * ```
-     *
-     * # Example: `Offset.UTC` formats as `+ 00: 00`
-     *
-     * ```kotlin
-     * import Timestamp
-     * import tz.Offset
-     *
-     * val PRINTER: DateTimePrinter = DateTimePrinter.new()
-     * val timestamp = Timestamp.new(0, 1).expect("one nanosecond after Unix epoch is always valid")
-     * check(PRINTER.timestampWithOffsetToString(timestamp, Offset.UTC) == "1970-01-01T00:00:00.000000001+00:00")
-     * ```
-     */
-    public open fun timestampWithOffsetToString(timestamp: Timestamp, offset: Offset): String {
-        val buf = ""
-        // OK because writing to `String` never fails.
-        this.printTimestampWithOffset(timestamp, offset, buf).unwrap()
-        return buf
-    }
-
-    /**
-     * Format a `civil.DateTime` into a string.
-     *
-     * This is a convenience routine for [DateTimePrinter.printDatetime]
-     * with a `String`.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import jiff.civil.date
-     *
-     * val PRINTER: DateTimePrinter = DateTimePrinter.new()
-     * val dt = date(2024, 6, 15).at(7, 0, 0, 0)
-     * check(PRINTER.datetimeToString(dt) == "2024-06-15T07:00:00")
-     * ```
-     */
-    public open fun datetimeToString(dt: DateTime): String {
-        val buf = ""
-        // OK because writing to `String` never fails.
-        this.printDatetime(dt, buf).unwrap()
-        return buf
-    }
-
-    /**
-     * Format a `civil.Date` into a string.
-     *
-     * This is a convenience routine for [DateTimePrinter.printDate]
-     * with a `String`.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import jiff.civil.date
-     *
-     * val PRINTER: DateTimePrinter = DateTimePrinter.new()
-     * val d = date(2024, 6, 15)
-     * check(PRINTER.dateToString(d) == "2024-06-15")
-     * ```
-     */
-    public open fun dateToString(date: Date): String {
-        val buf = ""
-        // OK because writing to `String` never fails.
-        this.printDate(date, buf).unwrap()
-        return buf
-    }
-
-    /**
-     * Format a `civil.Time` into a string.
-     *
-     * This is a convenience routine for [DateTimePrinter.printTime]
-     * with a `String`.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import jiff.civil.time
-     *
-     * val PRINTER: DateTimePrinter = DateTimePrinter.new()
-     * val t = time(7, 0, 0, 0)
-     * check(PRINTER.timeToString(t) == "07:00:00")
-     * ```
-     */
-    public open fun timeToString(time: Time): String {
-        val buf = ""
-        // OK because writing to `String` never fails.
-        this.printTime(time, buf).unwrap()
-        return buf
-    }
-
-    /**
-     * Format a `TimeZone` into a string.
-     *
-     * This is a convenience routine for [DateTimePrinter.printTimeZone].
-     *
-     * # Errors
-     *
-     * In some rare cases, serialization may fail when there is no succinct
-     * representation of a time zone. One specific case in which this
-     * occurs is when `TimeZone` is a user's system time zone derived from
-     * `/ etc / localtime`, but where an IANA time zone identifier could not
-     * be found. This can occur, for example, when `/ etc / localtime` is not
-     * symlinked to an entry in `/ usr / share / zoneinfo`.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import jiff.tz
-     * import tz.TimeZone
-     *
-     * val PRINTER: DateTimePrinter = DateTimePrinter.new()
-     * // IANA time zone
-     * val tz = TimeZone.get("US/Eastern").getOrElse { return Result.failure(it) }
-     * check(PRINTER.timeZoneToString(tz).getOrElse { return Result.failure(it) } == "US/Eastern")
-     * ```
-     */
-    public open fun timeZoneToString(tz: TimeZone): Result<String, Error> {
-        val buf = ""
-        // Writing to a `String` itself will never fail, but this could fail
-        // as described above in the docs.
-        when (val tryResult = this.printTimeZone(tz, buf)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<String, Error>(tryResult.errValue()) }
-        return Result.Ok<String, Error>(buf)
-    }
-
-    /**
-     * Format `Pieces` of a Temporal datetime.
-     *
-     * This is a convenience routine for [DateTimePrinter.printPieces]
-     * with a `String`.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import Timestamp
-     * import jiff.fmt.temporal.Pieces
-     * import jiff.tz.offset
-     *
-     * val PRINTER: DateTimePrinter = DateTimePrinter.new()
-     * val pieces = Pieces.from(Timestamp.UNIX_EPOCH)
-     * check(PRINTER.piecesToString(pieces) == "1970-01-01T00:00:00Z")
-     * val pieces1 = Pieces.from(Pair(Timestamp.UNIX_EPOCH, offset(0)))
-     * check(PRINTER.piecesToString(pieces1) == "1970-01-01T00:00:00+00:00")
-     * val pieces2 = Pieces.from(Pair(Timestamp.UNIX_EPOCH, offset(-5)))
-     * check(PRINTER.piecesToString(pieces2) == "1969-12-31T19:00:00-05:00")
-     * ```
-     */
-    public open fun piecesToString(pieces: Pieces): String {
-        val buf = ""
-        // OK because writing to `String` never fails.
-        this.printPieces(pieces, buf).unwrap()
-        return buf
     }
 
     /**
@@ -1162,23 +995,26 @@ public open class DateTimePrinter(
      *
      * This only returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails). In such
+     * and `Vec<UByte>`, never fail (unless memory allocation fails). In such
      * cases, it would be appropriate to call `unwrap()` on the result.
      *
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
      * val PRINTER: DateTimePrinter = DateTimePrinter.new()
-     * val zdt = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * var buf = ""
+     * val zdt = when (val tryResult = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * PRINTER.printZoned(zdt, buf).unwrap()
      * check(buf == "2024-06-15T07:00:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun <W : Write<W>> printZoned(zdt: Zoned, wtr: W): Result<Unit, Error> = this.p.printZoned(zdt, wtr)
+    public open fun <W : Write> printZoned(zdt: Zoned, wtr: W): Result<Unit, Error> = this.p.printZoned(zdt, wtr)
 
     /**
      * Print a `Timestamp` datetime to the given writer.
@@ -1206,22 +1042,23 @@ public open class DateTimePrinter(
      *
      * This only returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails). In such
+     * and `Vec<UByte>`, never fail (unless memory allocation fails). In such
      * cases, it would be appropriate to call `unwrap()` on the result.
      *
      * # Example
      *
      * ```kotlin
      * import Timestamp
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      *
      * val timestamp = Timestamp.new(0, 1).expect("one nanosecond after Unix epoch is always valid")
-     * var buf = ""
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * DateTimePrinter.new().printTimestamp(timestamp, buf).unwrap()
      * check(buf == "1970-01-01T00:00:00.000000001Z")
      * ```
      */
-    public open fun <W : Write<W>> printTimestamp(timestamp: Timestamp, wtr: W): Result<Unit, Error> = this.p.printTimestamp(timestamp, null, wtr)
+    public open fun <W : Write> printTimestamp(timestamp: Timestamp, wtr: W): Result<Unit, Error> = this.p.printTimestamp(timestamp, null, wtr)
 
     /**
      * Print a `Timestamp` datetime to the given writer with the given offset.
@@ -1241,19 +1078,20 @@ public open class DateTimePrinter(
      *
      * This only returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails). In such
+     * and `Vec<UByte>`, never fail (unless memory allocation fails). In such
      * cases, it would be appropriate to call `unwrap()` on the result.
      *
      * # Example
      *
      * ```kotlin
      * import Timestamp
-     * import jiff.tz
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import jiff.tz.offset
      *
      * val timestamp = Timestamp.new(0, 1).expect("one nanosecond after Unix epoch is always valid")
-     * var buf = ""
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
-     * DateTimePrinter.new().printTimestampWithOffset(timestamp, tz.offset(-5), buf).unwrap()
+     * DateTimePrinter.new().printTimestampWithOffset(timestamp, offset(-5), buf).unwrap()
      * check(buf == "1969-12-31T19:00:00.000000001-05:00")
      * ```
      *
@@ -1261,16 +1099,17 @@ public open class DateTimePrinter(
      *
      * ```kotlin
      * import Timestamp
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      * import tz.Offset
      *
      * val timestamp = Timestamp.new(0, 1).expect("one nanosecond after Unix epoch is always valid")
-     * var buf = ""
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * DateTimePrinter.new().printTimestampWithOffset(timestamp, Offset.UTC, buf).unwrap()
      * check(buf == "1970-01-01T00:00:00.000000001+00:00")
      * ```
      */
-    public open fun <W : Write<W>> printTimestampWithOffset(timestamp: Timestamp, offset: Offset, wtr: W): Result<Unit, Error> = this.p.printTimestamp(timestamp, offset, wtr)
+    public open fun <W : Write> printTimestampWithOffset(timestamp: Timestamp, offset: Offset, wtr: W): Result<Unit, Error> = this.p.printTimestamp(timestamp, offset, wtr)
 
     /**
      * Print a `civil.DateTime` to the given writer.
@@ -1279,23 +1118,24 @@ public open class DateTimePrinter(
      *
      * This only returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails). In such
+     * and `Vec<UByte>`, never fail (unless memory allocation fails). In such
      * cases, it would be appropriate to call `unwrap()` on the result.
      *
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      * import jiff.civil.date
      *
      * val PRINTER: DateTimePrinter = DateTimePrinter.new()
      * val d = date(2024, 6, 15).at(7, 0, 0, 0)
-     * var buf = ""
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * PRINTER.printDatetime(d, buf).unwrap()
      * check(buf == "2024-06-15T07:00:00")
      * ```
      */
-    public open fun <W : Write<W>> printDatetime(dt: DateTime, wtr: W): Result<Unit, Error> = this.p.printDatetime(dt, wtr)
+    public open fun <W : Write> printDatetime(dt: DateTime, wtr: W): Result<Unit, Error> = this.p.printDatetime(dt, wtr)
 
     /**
      * Print a `civil.Date` to the given writer.
@@ -1304,23 +1144,24 @@ public open class DateTimePrinter(
      *
      * This only returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails). In such
+     * and `Vec<UByte>`, never fail (unless memory allocation fails). In such
      * cases, it would be appropriate to call `unwrap()` on the result.
      *
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      * import jiff.civil.date
      *
      * val PRINTER: DateTimePrinter = DateTimePrinter.new()
      * val d = date(2024, 6, 15)
-     * var buf = ""
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * PRINTER.printDate(d, buf).unwrap()
      * check(buf == "2024-06-15")
      * ```
      */
-    public open fun <W : Write<W>> printDate(date: Date, wtr: W): Result<Unit, Error> = this.p.printDate(date, wtr)
+    public open fun <W : Write> printDate(date: Date, wtr: W): Result<Unit, Error> = this.p.printDate(date, wtr)
 
     /**
      * Print a `civil.Time` to the given writer.
@@ -1329,23 +1170,24 @@ public open class DateTimePrinter(
      *
      * This only returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails). In such
+     * and `Vec<UByte>`, never fail (unless memory allocation fails). In such
      * cases, it would be appropriate to call `unwrap()` on the result.
      *
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      * import jiff.civil.time
      *
      * val PRINTER: DateTimePrinter = DateTimePrinter.new()
      * val t = time(7, 0, 0, 0)
-     * var buf = ""
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * PRINTER.printTime(t, buf).unwrap()
      * check(buf == "07:00:00")
      * ```
      */
-    public open fun <W : Write<W>> printTime(time: Time, wtr: W): Result<Unit, Error> = this.p.printTime(time, wtr)
+    public open fun <W : Write> printTime(time: Time, wtr: W): Result<Unit, Error> = this.p.printTime(time, wtr)
 
     /**
      * Print a `TimeZone`.
@@ -1383,29 +1225,32 @@ public open class DateTimePrinter(
      *
      * An error can also occur when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails).
+     * and `Vec<UByte>`, never fail (unless memory allocation fails).
      *
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.tz
+     * import jiff.tz.offset
      * import tz.TimeZone
      *
      * val PRINTER: DateTimePrinter = DateTimePrinter.new()
      * // IANA time zone
-     * val tz = TimeZone.get("US/Eastern").getOrElse { return Result.failure(it) }
-     * var buf = ""
-     * PRINTER.printTimeZone(tz, buf).getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = TimeZone.get("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * var buf = RustAllocString.new()
+     * when (val tryResult = PRINTER.printTimeZone(tz, buf)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(buf == "US/Eastern")
      * // Fixed offset
-     * val tz1 = TimeZone.fixed(tz.offset(-5))
-     * var buf1 = ""
-     * PRINTER.printTimeZone(tz1, buf1).getOrElse { return Result.failure(it) }
+     * val tz1 = TimeZone.fixed(offset(-5))
+     * var buf1 = RustAllocString.new()
+     * when (val tryResult = PRINTER.printTimeZone(tz1, buf1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(buf1 == "-05:00")
      * // POSIX time zone
-     * val tz2 = TimeZone.posix("EST5EDT,M3.2.0,M11.1.0").getOrElse { return Result.failure(it) }
-     * var buf2 = ""
-     * PRINTER.printTimeZone(tz2, buf2).getOrElse { return Result.failure(it) }
+     * val tz2 = when (val tryResult = TimeZone.posix("EST5EDT,M3.2.0,M11.1.0")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * var buf2 = RustAllocString.new()
+     * when (val tryResult = PRINTER.printTimeZone(tz2, buf2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(buf2 == "EST5EDT,M3.2.0,M11.1.0")
      * // The error case for a time zone that doesn't fall
      * // into one of the three categories about is not easy
@@ -1413,9 +1258,10 @@ public open class DateTimePrinter(
      * // writing, to produce it is via `TimeZone.system()`
      * // with a non-symlinked `/ etc / timezone`. (Or `TZ` set
      * // to the path of a similar file.)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun <W : Write<W>> printTimeZone(tz: TimeZone, wtr: W): Result<Unit, Error> = this.p.printTimeZone(tz, wtr)
+    public open fun <W : Write> printTimeZone(tz: TimeZone, wtr: W): Result<Unit, Error> = this.p.printTimeZone(tz, wtr)
 
     /**
      * Print the `Pieces` of a Temporal datetime.
@@ -1424,24 +1270,25 @@ public open class DateTimePrinter(
      *
      * This only returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails). In such
+     * and `Vec<UByte>`, never fail (unless memory allocation fails). In such
      * cases, it would be appropriate to call `unwrap()` on the result.
      *
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      * import jiff.civil.date
      * import jiff.fmt.temporal.Pieces
      *
      * val PRINTER: DateTimePrinter = DateTimePrinter.new()
      * val pieces = Pieces.from(date(2024, 6, 15)).withTimeZoneName("US/Eastern")
-     * var buf = ""
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * PRINTER.printPieces(pieces, buf).unwrap()
      * check(buf == "2024-06-15[US/Eastern]")
      * ```
      */
-    public open fun <W : Write<W>> printPieces(pieces: Pieces, wtr: W): Result<Unit, Error> = this.p.printPieces(pieces, wtr)
+    public open fun <W : Write> printPieces(pieces: Pieces, wtr: W): Result<Unit, Error> = this.p.printPieces(pieces, wtr)
 
     public companion object {
         /**
@@ -1465,10 +1312,13 @@ public open class DateTimePrinter(
  * `[UByte]` and not a `String`.)
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ *
  * // A parser can be created in a const context.
  * var PARSER: SpanParser = SpanParser.new()
- * val span = PARSER.parseSpan("P3y7m25dT7h36m".encodeToByteArray()).getOrElse { return Result.failure(it) }
+ * val span = when (val tryResult = PARSER.parseSpan("P3y7m25dT7h36m".encodeToByteArray())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(span == 3.years().months(7).days(25).hours(7).minutes(36).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  */
 public open class SpanParser(
@@ -1487,9 +1337,12 @@ public open class SpanParser(
      * This shows a basic example of using this routine.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     *
      * var PARSER: SpanParser = SpanParser.new()
-     * val span = PARSER.parseSpan("PT48m".encodeToByteArray()).getOrElse { return Result.failure(it) }
+     * val span = when (val tryResult = PARSER.parseSpan("PT48m".encodeToByteArray())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span == 48.minutes().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * Note that unless you need to parse a span from a byte string,
@@ -1498,16 +1351,18 @@ public open class SpanParser(
      * [`FromStr`](std.str.FromStr) trait implementation on [Span]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import span.Span
      *
-     * val span = "PT48m".parse<Span>().getOrElse { return Result.failure(it) }
+     * val span = when (val tryResult = "PT48m".parse<Span>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span == 48.minutes().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun parseSpan(input: List<UByte>): Result<Span, Error> {
         val input1 = input
-        val parsed = when (val tryResult = this.p.parseTemporalDuration(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-        val span = when (val tryResult = parsed.intoFull()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val parsed = when (val tryResult = this.p.parseTemporalDuration(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val span = when (val tryResult = parsed.intoFull()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(span)
     }
 
@@ -1527,10 +1382,12 @@ public open class SpanParser(
      *
      * ```kotlin
      * import SignedDuration
+     * import io.github.kotlinmania.rustlang.core.result.Result
      *
      * var PARSER: SpanParser = SpanParser.new()
-     * val duration = PARSER.parseDuration("PT48m".encodeToByteArray()).getOrElse { return Result.failure(it) }
+     * val duration = when (val tryResult = PARSER.parseDuration("PT48m".encodeToByteArray())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(duration == SignedDuration.fromMins(48))
+     * return Result.Ok(Unit)
      * ```
      *
      * Note that unless you need to parse a span from a byte string,
@@ -1541,15 +1398,17 @@ public open class SpanParser(
      *
      * ```kotlin
      * import SignedDuration
+     * import io.github.kotlinmania.rustlang.core.result.Result
      *
-     * val duration = "PT48m".parse<SignedDuration>().getOrElse { return Result.failure(it) }
+     * val duration = when (val tryResult = "PT48m".parse<SignedDuration>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(duration == SignedDuration.fromMins(48))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun parseDuration(input: List<UByte>): Result<SignedDuration, Error> {
         val input1 = input
-        val parsed = when (val tryResult = this.p.parseSignedDuration(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
-        val dur = when (val tryResult = parsed.intoFull()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
+        val parsed = when (val tryResult = this.p.parseSignedDuration(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
+        val dur = when (val tryResult = parsed.intoFull()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
         return Result.Ok<SignedDuration, Error>(dur)
     }
 
@@ -1579,14 +1438,14 @@ public open class SpanParser(
  * # Example
  *
  * This is a basic example showing how to print a [Span] directly to a
- * `List<UByte>`.
+ * `Vec<UByte>`.
  *
  * ```kotlin
  * // A printer can be created in a const context.
  * val PRINTER: SpanPrinter = SpanPrinter.new()
  * val span = 48.minutes()
- * var buf = mutableListOf()
- * // Printing to a `List<UByte>` can never fail.
+ * val buf = Vec.new()
+ * // Printing to a `Vec<UByte>` can never fail.
  * PRINTER.printSpan(span, buf).unwrap()
  * check(buf == "PT48M".encodeToByteArray().map { it.toUByte() })
  * ```
@@ -1601,17 +1460,20 @@ public open class SpanParser(
  * `std.fmt.Write`.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.io.buffered.bufwriter.BufWriter
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.std.fs.File
+ * import io.github.kotlinmania.rustlang.std.fs.readToString
+ * import io.github.kotlinmania.rustlang.std.path.Path
  * import jiff.fmt.StdIoWrite
- * import std.fs.File
- * import std.io.BufWriter
- * import std.path.Path
  *
  * val span = 48.minutes()
  * val path = Path.new("/tmp/output")
- * var file = BufWriter.new(File.create(path).getOrElse { return Result.failure(it) })
+ * var file = BufWriter.new(when (val tryResult = File.create(path)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
  * SpanPrinter.new().printSpan(span, StdIoWrite(file)).unwrap()
- * file.flush().getOrElse { return Result.failure(it) }
- * check(readToString(path).getOrElse { return Result.failure(it) } == "PT48m")
+ * when (val tryResult = file.flush()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = readToString(path)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "PT48m")
+ * return Result.Ok(Unit)
  * ```
  */
 public open class SpanPrinter(
@@ -1639,75 +1501,29 @@ public open class SpanPrinter(
     public open fun lowercase(yes: Boolean): SpanPrinter = SpanPrinter(p = this.p.lowercase(yes))
 
     /**
-     * Format a `Span` into a string.
-     *
-     * This is a convenience routine for [SpanPrinter.printSpan] with
-     * a `String`.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * val PRINTER: SpanPrinter = SpanPrinter.new()
-     * val span = 3.years().months(5)
-     * check(PRINTER.spanToString(span) == "P3Y5M")
-     * ```
-     */
-    public open fun spanToString(span: Span): String {
-        val buf = ""
-        // OK because writing to `String` never fails.
-        this.printSpan(span, buf).unwrap()
-        return buf
-    }
-
-    /**
-     * Format a `SignedDuration` into a string.
-     *
-     * This balances the units of the duration up to at most hours
-     * automatically.
-     *
-     * This is a convenience routine for [SpanPrinter.printDuration] with
-     * a `String`.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import SignedDuration
-     *
-     * val PRINTER: SpanPrinter = SpanPrinter.new()
-     * val dur = SignedDuration.new(86525, 123000789)
-     * check(PRINTER.durationToString(dur) == "PT24H2M5.123000789S")
-     * check(PRINTER.durationToString(-dur) == "-PT24H2M5.123000789S")
-     * ```
-     */
-    public open fun durationToString(duration: SignedDuration): String {
-        val buf = ""
-        // OK because writing to `String` never fails.
-        this.printDuration(duration, buf).unwrap()
-        return buf
-    }
-
-    /**
      * Print a `Span` to the given writer.
      *
      * # Errors
      *
      * This only returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails). In such
+     * and `Vec<UByte>`, never fail (unless memory allocation fails). In such
      * cases, it would be appropriate to call `unwrap()` on the result.
      *
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     *
      * val PRINTER: SpanPrinter = SpanPrinter.new()
      * val span = 3.years().months(5)
-     * var buf = ""
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * PRINTER.printSpan(span, buf).unwrap()
      * check(buf == "P3Y5M")
      * ```
      */
-    public open fun <W : Write<W>> printSpan(span: Span, wtr: W): Result<Unit, Error> = this.p.printSpan(span, wtr)
+    public open fun <W : Write> printSpan(span: Span, wtr: W): Result<Unit, Error> = this.p.printSpan(span, wtr)
 
     /**
      * Print a `SignedDuration` to the given writer.
@@ -1719,27 +1535,28 @@ public open class SpanPrinter(
      *
      * This only returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails). In such
+     * and `Vec<UByte>`, never fail (unless memory allocation fails). In such
      * cases, it would be appropriate to call `unwrap()` on the result.
      *
      * # Example
      *
      * ```kotlin
      * import SignedDuration
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      *
      * val PRINTER: SpanPrinter = SpanPrinter.new()
      * val dur = SignedDuration.new(86525, 123000789)
-     * var buf = ""
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * PRINTER.printDuration(dur, buf).unwrap()
      * check(buf == "PT24H2M5.123000789S")
      * // Negative durations are supported.
-     * buf = ""
+     * buf.clear()
      * PRINTER.printDuration(-dur, buf).unwrap()
      * check(buf == "-PT24H2M5.123000789S")
      * ```
      */
-    public open fun <W : Write<W>> printDuration(duration: SignedDuration, wtr: W): Result<Unit, Error> = this.p.printDuration(duration, wtr)
+    public open fun <W : Write> printDuration(duration: SignedDuration, wtr: W): Result<Unit, Error> = this.p.printDuration(duration, wtr)
 
     public companion object {
         /**

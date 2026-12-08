@@ -1,7 +1,6 @@
 // port-lint: source zoned.rs
 package io.github.kotlinmania.jiff.zoned
 
-import io.github.kotlinmania.jiff.SystemTime
 import io.github.kotlinmania.jiff.civil.Era
 import io.github.kotlinmania.jiff.civil.date.Date
 import io.github.kotlinmania.jiff.civil.datetime.DateTime
@@ -14,37 +13,38 @@ import io.github.kotlinmania.jiff.duration.Duration
 import io.github.kotlinmania.jiff.duration.SDuration
 import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.fmt.StdFmtWrite
 import io.github.kotlinmania.jiff.fmt.strtime.Display
 import io.github.kotlinmania.jiff.fmt.strtime.parse
 import io.github.kotlinmania.jiff.fmt.temporal.DEFAULT_DATETIME_PARSER
 import io.github.kotlinmania.jiff.fmt.temporal.DateTimePrinter
-import io.github.kotlinmania.jiff.serde.Deserialize
-import io.github.kotlinmania.jiff.serde.Deserializer
-import io.github.kotlinmania.jiff.serde.Serialize
-import io.github.kotlinmania.jiff.serde.Serializer
-import io.github.kotlinmania.jiff.serde.de
 import io.github.kotlinmania.jiff.signedduration.SignedDuration
 import io.github.kotlinmania.jiff.span.Span
 import io.github.kotlinmania.jiff.span.SpanRound
 import io.github.kotlinmania.jiff.span.Unit
-import io.github.kotlinmania.jiff.span.days
 import io.github.kotlinmania.jiff.timestamp.Timestamp
 import io.github.kotlinmania.jiff.tz.ambiguous.AmbiguousOffset
 import io.github.kotlinmania.jiff.tz.ambiguous.Disambiguation
-import io.github.kotlinmania.jiff.tz.db
+import io.github.kotlinmania.jiff.tz.db.db
 import io.github.kotlinmania.jiff.tz.offset.Offset
 import io.github.kotlinmania.jiff.tz.offset.OffsetConflict
 import io.github.kotlinmania.jiff.tz.timezone.TimeZone
+import io.github.kotlinmania.jiff.util.rangeint.Ri64
 import io.github.kotlinmania.jiff.util.round.mode.RoundMode
-import io.github.kotlinmania.jiff.util.t.C
 import io.github.kotlinmania.jiff.util.t.SpanDays
 import io.github.kotlinmania.jiff.util.t.ZonedDayNanoseconds
+import io.github.kotlinmania.jiff.util.t.c
 import io.github.kotlinmania.jiff.util.t.sign
 import io.github.kotlinmania.rustlang.core.clone.clone
 import io.github.kotlinmania.rustlang.core.cmp.Ordering
-import io.github.kotlinmania.rustlang.core.cmp.max
+import io.github.kotlinmania.rustlang.core.cmp.Ordering.Equal
+import io.github.kotlinmania.rustlang.core.cmp.Ordering.Greater
+import io.github.kotlinmania.rustlang.core.cmp.Ordering.Less
+import io.github.kotlinmania.rustlang.core.cmp.cmp
+import io.github.kotlinmania.rustlang.core.convert.AsRef
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
+import io.github.kotlinmania.rustlang.core.fmt.precision
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.num.checkedSub
 import io.github.kotlinmania.rustlang.core.num.saturatingAdd
@@ -54,8 +54,6 @@ import io.github.kotlinmania.rustlang.core.ops.arith.Sub
 import io.github.kotlinmania.rustlang.core.ops.arith.SubAssign
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.time.Duration as UnsignedDuration
-
-public typealias Value = Zoned
 
 /**
  * A time zone aware instant in time.
@@ -104,10 +102,11 @@ public typealias Value = Zoned
  * [std.str.FromStr] and [std.fmt.Display]:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Zoned
  * import jiff.tz.offset
  *
- * val zdt: Zoned = "2024-06-19 15:22[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+ * val zdt: Zoned = when (val tryResult = "2024-06-19 15:22[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // Notice that the second component and the offset have both been added.
  * check(zdt.toString() == "2024-06-19T15:22:00-04:00[America/NewYork]")
  * // While in the above case the datetime is unambiguous, in some cases, it
@@ -123,15 +122,16 @@ public typealias Value = Zoned
  * // By default, parsing uses a "compatible" strategy for resolving all cases
  * // of ambiguity: in forward transitions (gaps), the later time is selected.
  * // And in backward transitions (folds), the earlier time is selected.
- * val zdt1: Zoned = "2024-11-03 01:30[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+ * val zdt1: Zoned = when (val tryResult = "2024-11-03 01:30[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // As we can see, since this was a fold, the earlier time was selected
  * // because the -04 offset is the first time 1 o'clock appears on the clock.
  * check(zdt1.toString() == "2024-11-03T01:30:00-04:00[America/NewYork]")
  * // But if we changed the offset and re-serialized, the only thing that
  * // changes is, indeed, the offset. This demonstrates that the offset is
  * // key to ensuring lossless serialization.
- * val zdt2 = zdt1.with().offset(offset(-5)).build().getOrElse { return Result.failure(it) }
+ * val zdt2 = when (val tryResult = zdt1.with().offset(offset(-5)).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt2.toString() == "2024-11-03T01:30:00-05:00[America/NewYork]")
+ * return Result.Ok(Unit)
  * ```
  *
  * A `Zoned` can also be parsed from just a time zone aware date (but the
@@ -139,14 +139,16 @@ public typealias Value = Zoned
  * midnight:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Zoned
  *
- * val zdt: Zoned = "2024-06-19[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+ * val zdt: Zoned = when (val tryResult = "2024-06-19[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt.toString() == "2024-06-19T00:00:00-04:00[America/NewYork]")
  * // ... although it isn't always midnight, in the case of a time zone
  * // transition at midnight!
- * val zdt1: Zoned = "2015-10-18[America/SaoPaulo]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+ * val zdt1: Zoned = when (val tryResult = "2015-10-18[America/SaoPaulo]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt1.toString() == "2015-10-18T01:00:00-02:00[America/SaoPaulo]")
+ * return Result.Ok(Unit)
  * ```
  *
  * For more information on the specific format supported, see the
@@ -159,11 +161,13 @@ public typealias Value = Zoned
  * of `60`, then it is automatically constrained to `59`:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Zoned
  * import jiff.civil.date
  *
- * val zdt: Zoned = "2016-12-31 23:59:60[Australia/Tasmania]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+ * val zdt: Zoned = when (val tryResult = "2016-12-31 23:59:60[Australia/Tasmania]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt.datetime() == date(2016, 12, 31).at(23, 59, 59, 0))
+ * return Result.Ok(Unit)
  * ```
  *
  * # Comparisons
@@ -173,11 +177,13 @@ public typealias Value = Zoned
  * zoned datetime `zdt2`, then `zdt1<zdt2`. For example:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  *
- * val zdt1 = date(2024, 3, 11).at(1, 25, 15, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * val zdt2 = date(2025, 1, 31).at(0, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val zdt1 = when (val tryResult = date(2024, 3, 11).at(1, 25, 15, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdt2 = when (val tryResult = date(2025, 1, 31).at(0, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt1 < zdt2)
+ * return Result.Ok(Unit)
  * ```
  *
  * Note that `Zoned` comparisons only consider the precise instant in time.
@@ -186,24 +192,28 @@ public typealias Value = Zoned
  * datetime is bigger:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  *
- * val zdt1 = date(2024, 7, 4).at(12, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * val zdt2 = date(2024, 7, 4).at(11, 0, 0, 0).inTz("America/LosAngeles").getOrElse { return Result.failure(it) }
+ * val zdt1 = when (val tryResult = date(2024, 7, 4).at(12, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdt2 = when (val tryResult = date(2024, 7, 4).at(11, 0, 0, 0).inTz("America/LosAngeles")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt1 < zdt2)
  * // But if we only compare civil datetime, the result is flipped:
  * check(zdt1.datetime() > zdt2.datetime())
+ * return Result.Ok(Unit)
  * ```
  *
  * The same applies for equality as well. Two `Zoned` values are equal, even
  * if they have different time zones, when the instant in time is identical:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  *
- * val zdt1 = date(2024, 7, 4).at(12, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * val zdt2 = date(2024, 7, 4).at(9, 0, 0, 0).inTz("America/LosAngeles").getOrElse { return Result.failure(it) }
+ * val zdt1 = when (val tryResult = date(2024, 7, 4).at(12, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdt2 = when (val tryResult = date(2024, 7, 4).at(9, 0, 0, 0).inTz("America/LosAngeles")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt1 == zdt2)
+ * return Result.Ok(Unit)
  * ```
  *
  * (Note that this is diifferent from
@@ -232,13 +242,15 @@ public typealias Value = Zoned
  * trait implementations. When the result overflows, a panic occurs.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.civil.date
  *
- * val start = date(2024, 2, 25).at(15, 45, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val start = when (val tryResult = date(2024, 2, 25).at(15, 45, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // `Zoned` doesn't implement `Copy`, so we use `start` instead of `start`.
  * val oneWeekLater = start + 1.weeks()
  * check(oneWeekLater.datetime() == date(2024, 3, 3).at(15, 45, 0, 0))
+ * return Result.Ok(Unit)
  * ```
  *
  * One can compute the span of time between two zoned datetimes using either
@@ -246,12 +258,14 @@ public typealias Value = Zoned
  * two `Zoned` values directly via a `Sub` trait implementation:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.civil.date
  *
- * val zdt1 = date(2024, 5, 3).at(23, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * val zdt2 = date(2024, 2, 25).at(7, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val zdt1 = when (val tryResult = date(2024, 5, 3).at(23, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdt2 = when (val tryResult = date(2024, 2, 25).at(7, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt1 - zdt2 == 1647.hours().minutes(30).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * The `until` and `since` APIs are polymorphic and allow re-balancing and
@@ -259,30 +273,34 @@ public typealias Value = Zoned
  * (as exemplified above), but we can ask for bigger units:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.civil.date
  *
- * val zdt1 = date(2024, 5, 3).at(23, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * val zdt2 = date(2024, 2, 25).at(7, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * check(zdt1.since(Pair(Unit.Year, zdt2)).getOrElse { return Result.failure(it) } == 2.months().days(7).hours(16).minutes(30).fieldwise())
+ * val zdt1 = when (val tryResult = date(2024, 5, 3).at(23, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdt2 = when (val tryResult = date(2024, 2, 25).at(7, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = zdt1.since(Pair(Unit.Year, zdt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 2.months().days(7).hours(16).minutes(30).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * Or even round the span returned:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.ZonedDifference
  * import jiff.civil.date
  *
- * val zdt1 = date(2024, 5, 3).at(23, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * val zdt2 = date(2024, 2, 25).at(7, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * check(zdt1.since(ZonedDifference.new(zdt2).smallest(Unit.Day).largest(Unit.Year)).getOrElse { return Result.failure(it) } == 2.months().days(7).fieldwise())
+ * val zdt1 = when (val tryResult = date(2024, 5, 3).at(23, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdt2 = when (val tryResult = date(2024, 2, 25).at(7, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = zdt1.since(ZonedDifference.new(zdt2).smallest(Unit.Day).largest(Unit.Year))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 2.months().days(7).fieldwise())
  * // `ZonedDifference` uses truncation as a rounding mode by default,
  * // but you can set the rounding mode to break ties away from zero:
- * check(zdt1.since(ZonedDifference.new(zdt2).smallest(Unit.Day).largest(Unit.Year).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) } == 2.months().days(8).fieldwise())
+ * check(when (val tryResult = zdt1.since(ZonedDifference.new(zdt2).smallest(Unit.Day).largest(Unit.Year).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 2.months().days(8).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * # Rounding
@@ -292,22 +310,24 @@ public typealias Value = Zoned
  * showing how to round to the nearest third hour:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Unit
  * import jiff.ZonedRound
  * import jiff.civil.date
  *
- * val zdt = date(2024, 6, 19).at(16, 27, 29, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * check(zdt.round(ZonedRound.new().smallest(Unit.Hour).increment(3)).getOrElse { return Result.failure(it) } == date(2024, 6, 19).at(15, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+ * val zdt = when (val tryResult = date(2024, 6, 19).at(16, 27, 29, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = zdt.round(ZonedRound.new().smallest(Unit.Hour).increment(3))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 19).at(15, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
  * // Or alternatively, make use of the `From<(Unit, Long)> for ZonedRound`
  * // trait implementation:
- * check(zdt.round(Pair(Unit.Hour, 3)).getOrElse { return Result.failure(it) } == date(2024, 6, 19).at(15, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+ * check(when (val tryResult = zdt.round(Pair(Unit.Hour, 3))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 19).at(15, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  *
  * See [Zoned.round] for more details.
  */
 public open class Zoned(
     public var inner: ZonedInner,
-) : FromStr<Error>, Add<Span, Zoned>, AddAssign<Span>, Sub<Span, Zoned>, SubAssign<Span>, Serialize, Deserialize {
+) : Add<Span, Zoned>, AddAssign<Span>, Sub<Span, Zoned>, SubAssign<Span> {
     public open fun clone(): Zoned = Zoned(inner)
 
     /**
@@ -337,14 +357,16 @@ public open class Zoned(
      * But with the builder, you can set values in any order:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt1 = date(2024, 10, 31).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.with().month(11).day(30).build().getOrElse { return Result.failure(it) }
-     * check(zdt2 == date(2024, 11, 30).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
-     * val zdt11 = date(2024, 4, 30).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt21 = zdt11.with().day(31).month(7).build().getOrElse { return Result.failure(it) }
-     * check(zdt21 == date(2024, 7, 31).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt1 = when (val tryResult = date(2024, 10, 31).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.with().month(11).day(30).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(zdt2 == when (val tryResult = date(2024, 11, 30).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * val zdt11 = when (val tryResult = date(2024, 4, 30).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt21 = when (val tryResult = zdt11.with().day(31).month(7).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(zdt21 == when (val tryResult = date(2024, 7, 31).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun with(): ZonedWith = ZonedWith.new(this.clone())
@@ -359,16 +381,18 @@ public open class Zoned(
      * # Example: What was the civil time in New York when World War 1 ended?
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz.TimeZone
      *
-     * val from = TimeZone.get("Europe/Paris").getOrElse { return Result.failure(it) }
-     * val to = TimeZone.get("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt1 = date(1918, 11, 11).at(11, 0, 0, 0).toZoned(from).getOrElse { return Result.failure(it) }
+     * val from = when (val tryResult = TimeZone.get("Europe/Paris")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val to = when (val tryResult = TimeZone.get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt1 = when (val tryResult = date(1918, 11, 11).at(11, 0, 0, 0).toZoned(from)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Switch zdt1 to a different time zone, but keeping the same instant
      * // in time. The civil time changes, but not the instant!
      * val zdt2 = zdt1.withTimeZone(to)
      * check(zdt2.toString() == "1918-11-11T06:00:00-05:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun withTimeZone(timeZone: TimeZone): Zoned = Zoned.new(this.timestamp(), timeZone)
@@ -394,17 +418,19 @@ public open class Zoned(
      * # Example: What was the civil time in New York when World War 1 ended?
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt1 = date(1918, 11, 11).at(11, 0, 0, 0).inTz("Europe/Paris").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(1918, 11, 11).at(11, 0, 0, 0).inTz("Europe/Paris")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Switch zdt1 to a different time zone, but keeping the same instant
      * // in time. The civil time changes, but not the instant!
-     * val zdt2 = zdt1.inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.toString() == "1918-11-11T06:00:00-05:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun inTz(name: String): Result<Zoned, Error> {
-        val tz = when (val tryResult = db().get(name)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val tz = when (val tryResult = db().get(name)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return Result.Ok<Zoned, Error>(this.withTimeZone(tz))
     }
 
@@ -419,10 +445,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      *
-     * val zdt: Zoned = "2024-07-03 14:31[america/newYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+     * val zdt: Zoned = when (val tryResult = "2024-07-03 14:31[america/newYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.timeZone().ianaName() == "America/NewYork")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun timeZone(): TimeZone = this.inner.timeZone
@@ -435,14 +463,16 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt1 = date(2024, 3, 9).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2024, 3, 9).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.year() == 2024)
-     * val zdt2 = date(-2024, 3, 9).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = date(-2024, 3, 9).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.year() == -2024)
-     * val zdt3 = date(0, 3, 9).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt3 = when (val tryResult = date(0, 3, 9).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt3.year() == 0)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun year(): Short = this.date().year()
@@ -464,21 +494,23 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Era
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 10, 3).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 10, 3).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.eraYear() == Pair(2024, Era.CE))
-     * val zdt1 = date(1, 10, 3).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(1, 10, 3).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.eraYear() == Pair(1, Era.CE))
-     * val zdt2 = date(0, 10, 3).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = date(0, 10, 3).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.eraYear() == Pair(1, Era.BCE))
-     * val zdt3 = date(-1, 10, 3).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt3 = when (val tryResult = date(-1, 10, 3).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt3.eraYear() == Pair(2, Era.BCE))
-     * val zdt4 = date(-10, 10, 3).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt4 = when (val tryResult = date(-10, 10, 3).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt4.eraYear() == Pair(11, Era.BCE))
-     * val zdt5 = date(-9999, 10, 3).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt5 = when (val tryResult = date(-9999, 10, 3).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt5.eraYear() == Pair(10000, Era.BCE))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun eraYear(): Pair<Short, Era> = this.date().eraYear()
@@ -491,10 +523,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 9).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 9).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.month() == 3)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun month(): Byte = this.date().month()
@@ -507,10 +541,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.day() == 29)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun day(): Byte = this.date().day()
@@ -523,10 +559,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.hour() == 3)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun hour(): Byte = this.time().hour()
@@ -539,10 +577,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.minute() == 4)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun minute(): Byte = this.time().minute()
@@ -555,10 +595,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.second() == 5)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun second(): Byte = this.time().second()
@@ -571,10 +613,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.millisecond() == 123)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun millisecond(): Short = this.time().millisecond()
@@ -587,10 +631,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.microsecond() == 456)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun microsecond(): Short = this.time().microsecond()
@@ -603,10 +649,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.nanosecond() == 789)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun nanosecond(): Short = this.time().nanosecond()
@@ -634,12 +682,14 @@ public open class Zoned(
      * fractional part as a nanosecond:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt1 = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2000, 1, 2).at(3, 4, 5, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.subsecNanosecond() == 123456789)
-     * val zdt2 = zdt1.with().millisecond(333).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().millisecond(333).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.subsecNanosecond() == 333456789)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: nanoseconds from a timestamp
@@ -648,14 +698,16 @@ public open class Zoned(
      * manifests from a specific timestamp.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
      * // 1,234 nanoseconds after the Unix epoch.
-     * val zdt = Timestamp.new(0, 1234).getOrElse { return Result.failure(it) }.inTz("UTC").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = when (val tryResult = Timestamp.new(0, 1234)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.inTz("UTC")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.subsecNanosecond() == 1234)
      * // N.B. The timestamp's fractional second and the civil datetime's
      * // fractional second happen to be equal here:
      * check(zdt.timestamp().subsecNanosecond() == 1234)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: fractional seconds can differ between timestamps and civil time
@@ -665,11 +717,12 @@ public open class Zoned(
      * is handled:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.civil
      *
      * // 1,234 nanoseconds before the Unix epoch.
-     * val zdt = Timestamp.new(0, -1234).getOrElse { return Result.failure(it) }.inTz("UTC").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = when (val tryResult = Timestamp.new(0, -1234)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.inTz("UTC")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // The timestamp's fractional second is what was given:
      * check(zdt.timestamp().subsecNanosecond() == -1234)
      * // But the civil datetime's fractional second is equal to
@@ -681,6 +734,7 @@ public open class Zoned(
      * check(zdt.hour() == 23)
      * check(zdt.minute() == 59)
      * check(zdt.second() == 59)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun subsecNanosecond(): Int = this.time().subsecNanosecond()
@@ -691,17 +745,19 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * // The Unix epoch was on a Thursday.
-     * val zdt = date(1970, 1, 1).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(1970, 1, 1).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.weekday() == Weekday.Thursday)
      * // One can also get the weekday as an offset in a variety of schemes.
      * check(zdt.weekday().toMondayZeroOffset() == 3)
      * check(zdt.weekday().toMondayOneOffset() == 4)
      * check(zdt.weekday().toSundayZeroOffset() == 4)
      * check(zdt.weekday().toSundayOneOffset() == 5)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun weekday(): Weekday = this.date().weekday()
@@ -716,14 +772,16 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2006, 8, 24).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2006, 8, 24).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.dayOfYear() == 236)
-     * val zdt1 = date(2023, 12, 31).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2023, 12, 31).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.dayOfYear() == 365)
-     * val zdt2 = date(2024, 12, 31).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = date(2024, 12, 31).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.dayOfYear() == 366)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun dayOfYear(): Short = this.date().dayOfYear()
@@ -742,16 +800,18 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2006, 8, 24).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2006, 8, 24).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.dayOfYearNoLeap() == 236)
-     * val zdt1 = date(2023, 12, 31).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2023, 12, 31).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.dayOfYearNoLeap() == 365)
-     * val zdt2 = date(2024, 12, 31).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = date(2024, 12, 31).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.dayOfYearNoLeap() == 365)
-     * val zdt3 = date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt3 = when (val tryResult = date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt3.dayOfYearNoLeap() == null)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun dayOfYearNoLeap(): Short? = this.date().dayOfYearNoLeap()
@@ -767,11 +827,13 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      * import jiff.civil.date
      *
-     * val zdt = date(2015, 10, 18).at(12, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.startOfDay().getOrElse { return Result.failure(it) }.toString() == "2015-10-18T00:00:00-04:00[America/NewYork]")
+     * val zdt = when (val tryResult = date(2015, 10, 18).at(12, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.startOfDay()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2015-10-18T00:00:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: start of day may not be midnight
@@ -781,11 +843,13 @@ public open class Zoned(
      * day.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      * import jiff.civil.date
      *
-     * val zdt = date(2015, 10, 18).at(12, 0, 0, 0).inTz("America/SaoPaulo").getOrElse { return Result.failure(it) }
-     * check(zdt.startOfDay().getOrElse { return Result.failure(it) }.toString() == "2015-10-18T01:00:00-02:00[America/SaoPaulo]")
+     * val zdt = when (val tryResult = date(2015, 10, 18).at(12, 0, 0, 0).inTz("America/SaoPaulo")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.startOfDay()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2015-10-18T01:00:00-02:00[America/SaoPaulo]")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: error because of overflow
@@ -796,6 +860,7 @@ public open class Zoned(
      * supported by Jiff.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      * import jiff.civil.date
      * import jiff.tz.Offset
@@ -804,12 +869,13 @@ public open class Zoned(
      * // While -9999-01-03T04:00:00+25:59:59 is representable as a Zoned
      * // value, the start of the corresponding day is not!
      * val tz = TimeZone.fixed(Offset.MAX)
-     * val zdt = date(-9999, 1, 3).at(4, 0, 0, 0).toZoned(tz.clone()).getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(-9999, 1, 3).at(4, 0, 0, 0).toZoned(tz.clone())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.startOfDay().isErr())
      * // The next day works fine since -9999-01-04T00:00:00+25:59:59 is
      * // representable.
-     * val zdt1 = date(-9999, 1, 4).at(15, 0, 0, 0).toZoned(tz).getOrElse { return Result.failure(it) }
-     * check(zdt1.startOfDay().getOrElse { return Result.failure(it) }.datetime() == date(-9999, 1, 4).at(0, 0, 0, 0))
+     * val zdt1 = when (val tryResult = date(-9999, 1, 4).at(15, 0, 0, 0).toZoned(tz)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt1.startOfDay()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.datetime() == date(-9999, 1, 4).at(0, 0, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun startOfDay(): Result<Zoned, Error> = this.datetime().startOfDay().toZoned(this.timeZone().clone())
@@ -825,10 +891,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 7, 3).at(7, 30, 10, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.endOfDay().getOrElse { return Result.failure(it) } == date(2024, 7, 3).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 7, 3).at(7, 30, 10, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.endOfDay()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 7, 3).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: error because of overflow
@@ -839,6 +907,7 @@ public open class Zoned(
      * value supported by Jiff.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      * import jiff.civil.date
      * import jiff.tz.Offset
@@ -846,13 +915,14 @@ public open class Zoned(
      *
      * // While 9999-12-30T01:30-04 is representable as a Zoned
      * // value, the start of the corresponding day is not!
-     * val tz = TimeZone.get("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt = date(9999, 12, 30).at(1, 30, 0, 0).toZoned(tz.clone()).getOrElse { return Result.failure(it) }
+     * val tz = when (val tryResult = TimeZone.get("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt = when (val tryResult = date(9999, 12, 30).at(1, 30, 0, 0).toZoned(tz.clone())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.endOfDay().isErr())
      * // The previous day works fine since 9999-12-29T23:59:59.999999999-04
      * // is representable.
-     * val zdt1 = date(9999, 12, 29).at(1, 30, 0, 0).toZoned(tz.clone()).getOrElse { return Result.failure(it) }
-     * check(zdt1.endOfDay().getOrElse { return Result.failure(it) } == date(9999, 12, 29).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt1 = when (val tryResult = date(9999, 12, 29).at(1, 30, 0, 0).toZoned(tz.clone())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt1.endOfDay()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(9999, 12, 29).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun endOfDay(): Result<Zoned, Error> {
@@ -905,10 +975,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.firstOfMonth().getOrElse { return Result.failure(it) } == date(2024, 2, 1).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.firstOfMonth()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 2, 1).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun firstOfMonth(): Result<Zoned, Error> = this.datetime().firstOfMonth().toZoned(this.timeZone().clone())
@@ -931,10 +1003,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 2, 5).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.lastOfMonth().getOrElse { return Result.failure(it) } == date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 2, 5).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.lastOfMonth()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun lastOfMonth(): Result<Zoned, Error> = this.datetime().lastOfMonth().toZoned(this.timeZone().clone())
@@ -953,14 +1027,16 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 2, 10).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 2, 10).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.daysInMonth() == 29)
-     * val zdt1 = date(2023, 2, 10).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2023, 2, 10).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.daysInMonth() == 28)
-     * val zdt2 = date(2024, 8, 15).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = date(2024, 8, 15).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.daysInMonth() == 31)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: count of days in month
@@ -972,21 +1048,23 @@ public open class Zoned(
      * aware fashion, then it's possible to achieve through arithmetic:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.ZonedDifference
      * import jiff.civil.date
      *
-     * val firstOfMonth = date(2011, 12, 1).inTz("Pacific/Apia").getOrElse { return Result.failure(it) }
+     * val firstOfMonth = when (val tryResult = date(2011, 12, 1).inTz("Pacific/Apia")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(firstOfMonth.daysInMonth() == 31)
-     * val oneMonthLater = firstOfMonth.checkedAdd(1.month()).getOrElse { return Result.failure(it) }
+     * val oneMonthLater = when (val tryResult = firstOfMonth.checkedAdd(1.month())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val options = ZonedDifference.new(oneMonthLater).largest(Unit.Hour).smallest(Unit.Hour).mode(RoundMode.HalfExpand)
-     * val span = firstOfMonth.until(options).getOrElse { return Result.failure(it) }
+     * val span = when (val tryResult = firstOfMonth.until(options)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val days = kmRoundf64(((span.getHours().toDouble()) / 24.0)).toLong()
      * // Try the above in a different time zone, like America/NewYork, and
      * // you'll get 31 here.
      * check(days == 30L)
+     * return Result.Ok(Unit)
      * ```
      *
      * [samoa]: https://en.wikipedia.org/wiki/TimeInSamoa#2011_time_zone_change
@@ -1011,10 +1089,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.firstOfYear().getOrElse { return Result.failure(it) } == date(2024, 1, 1).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.firstOfYear()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 1, 1).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun firstOfYear(): Result<Zoned, Error> = this.datetime().firstOfYear().toZoned(this.timeZone().clone())
@@ -1037,10 +1117,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 2, 5).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.lastOfYear().getOrElse { return Result.failure(it) } == date(2024, 12, 31).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 2, 5).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.lastOfYear()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 12, 31).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun lastOfYear(): Result<Zoned, Error> = this.datetime().lastOfYear().toZoned(this.timeZone().clone())
@@ -1058,12 +1140,14 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 7, 10).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 7, 10).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.daysInYear() == 366)
-     * val zdt1 = date(2023, 7, 10).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2023, 7, 10).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.daysInYear() == 365)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun daysInYear(): Short = this.date().daysInYear()
@@ -1075,12 +1159,14 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 1, 1).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 1, 1).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.inLeapYear())
-     * val zdt1 = date(2023, 12, 31).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2023, 12, 31).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(!zdt1.inLeapYear())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun inLeapYear(): Boolean = this.date().inLeapYear()
@@ -1108,27 +1194,31 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 2, 28).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.tomorrow().getOrElse { return Result.failure(it) } == date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 2, 28).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // The max doesn't have a tomorrow.
-     * check(Timestamp.MAX.inTz("America/NewYork").getOrElse { return Result.failure(it) }.tomorrow().isErr())
+     * check(when (val tryResult = Timestamp.MAX.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.tomorrow().isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: ambiguous datetimes are automatically resolved
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 9).at(2, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.tomorrow().getOrElse { return Result.failure(it) } == date(2024, 3, 10).at(3, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 3, 9).at(2, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 3, 10).at(3, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun tomorrow(): Result<Zoned, Error> {
-        return when (val tryResult = this.datetime().tomorrow()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }.toZoned(this.timeZone().clone())
+        return when (val tryResult = this.datetime().tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }.toZoned(this.timeZone().clone())
     }
 
     /**
@@ -1154,27 +1244,31 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 1).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.yesterday().getOrElse { return Result.failure(it) } == date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 3, 1).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.yesterday()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // The min doesn't have a yesterday.
-     * check(Timestamp.MIN.inTz("America/NewYork").getOrElse { return Result.failure(it) }.yesterday().isErr())
+     * check(when (val tryResult = Timestamp.MIN.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.yesterday().isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: ambiguous datetimes are automatically resolved
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 11, 4).at(1, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.yesterday().getOrElse { return Result.failure(it) }.toString() == "2024-11-03T01:30:00-04:00[America/NewYork]")
+     * val zdt = when (val tryResult = date(2024, 11, 4).at(1, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.yesterday()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-11-03T01:30:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun yesterday(): Result<Zoned, Error> {
-        return when (val tryResult = this.datetime().yesterday()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }.toZoned(this.timeZone().clone())
+        return when (val tryResult = this.datetime().yesterday()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }.toZoned(this.timeZone().clone())
     }
 
     /**
@@ -1212,46 +1306,52 @@ public open class Zoned(
      * beginning of the month:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
-     * val zdt = date(2017, 3, 1).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val secondFriday = zdt.nthWeekdayOfMonth(2, Weekday.Friday).getOrElse { return Result.failure(it) }
-     * check(secondFriday == date(2017, 3, 10).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2017, 3, 1).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val secondFriday = when (val tryResult = zdt.nthWeekdayOfMonth(2, Weekday.Friday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(secondFriday == when (val tryResult = date(2017, 3, 10).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * This shows how to do the reverse of the above. That is, the nth _last_
      * weekday in a month:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 1).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val lastThursday = zdt.nthWeekdayOfMonth(-1, Weekday.Thursday).getOrElse { return Result.failure(it) }
-     * check(lastThursday == date(2024, 3, 28).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
-     * val secondLastThursday = zdt.nthWeekdayOfMonth(-2, Weekday.Thursday).getOrElse { return Result.failure(it) }
-     * check(secondLastThursday == date(2024, 3, 21).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 3, 1).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val lastThursday = when (val tryResult = zdt.nthWeekdayOfMonth(-1, Weekday.Thursday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(lastThursday == when (val tryResult = date(2024, 3, 28).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * val secondLastThursday = when (val tryResult = zdt.nthWeekdayOfMonth(-2, Weekday.Thursday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(secondLastThursday == when (val tryResult = date(2024, 3, 21).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * This routine can return an error if there isn't an `nth` weekday
      * for this month. For example, March 2024 only has 4 Mondays:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 25).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val fourthMonday = zdt.nthWeekdayOfMonth(4, Weekday.Monday).getOrElse { return Result.failure(it) }
-     * check(fourthMonday == date(2024, 3, 25).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 3, 25).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val fourthMonday = when (val tryResult = zdt.nthWeekdayOfMonth(4, Weekday.Monday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(fourthMonday == when (val tryResult = date(2024, 3, 25).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // There is no 5th Monday.
      * check(zdt.nthWeekdayOfMonth(5, Weekday.Monday).isErr())
      * // Same goes for counting backwards.
      * check(zdt.nthWeekdayOfMonth(-5, Weekday.Monday).isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun nthWeekdayOfMonth(nth: Byte, weekday: Weekday): Result<Zoned, Error> {
-        return when (val tryResult = this.datetime().nthWeekdayOfMonth(nth, weekday)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }.toZoned(this.timeZone().clone())
+        return when (val tryResult = this.datetime().nthWeekdayOfMonth(nth, weekday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }.toZoned(this.timeZone().clone())
     }
 
     /**
@@ -1292,58 +1392,64 @@ public open class Zoned(
      * time:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * // Use a Sunday in March as our start date.
-     * val zdt = date(2024, 3, 10).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 10).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.weekday() == Weekday.Sunday)
      * // The first next Monday is tomorrow!
-     * val nextMonday = zdt.nthWeekday(1, Weekday.Monday).getOrElse { return Result.failure(it) }
-     * check(nextMonday == date(2024, 3, 11).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val nextMonday = when (val tryResult = zdt.nthWeekday(1, Weekday.Monday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(nextMonday == when (val tryResult = date(2024, 3, 11).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // But the next Sunday is a week away, because this doesn't
      * // include the current weekday.
-     * val nextSunday = zdt.nthWeekday(1, Weekday.Sunday).getOrElse { return Result.failure(it) }
-     * check(nextSunday == date(2024, 3, 17).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val nextSunday = when (val tryResult = zdt.nthWeekday(1, Weekday.Sunday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(nextSunday == when (val tryResult = date(2024, 3, 17).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // "not this Thursday, but next Thursday"
-     * val nextNextThursday = zdt.nthWeekday(2, Weekday.Thursday).getOrElse { return Result.failure(it) }
-     * check(nextNextThursday == date(2024, 3, 21).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val nextNextThursday = when (val tryResult = zdt.nthWeekday(2, Weekday.Thursday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(nextNextThursday == when (val tryResult = date(2024, 3, 21).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * This example shows how to find the "nth" weekday going backwards in
      * time:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * // Use a Sunday in March as our start date.
-     * val zdt = date(2024, 3, 10).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 10).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.weekday() == Weekday.Sunday)
      * // "last Saturday" was yesterday!
-     * val lastSaturday = zdt.nthWeekday(-1, Weekday.Saturday).getOrElse { return Result.failure(it) }
-     * check(lastSaturday == date(2024, 3, 9).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val lastSaturday = when (val tryResult = zdt.nthWeekday(-1, Weekday.Saturday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(lastSaturday == when (val tryResult = date(2024, 3, 9).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // "last Sunday" was a week ago.
-     * val lastSunday = zdt.nthWeekday(-1, Weekday.Sunday).getOrElse { return Result.failure(it) }
-     * check(lastSunday == date(2024, 3, 3).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val lastSunday = when (val tryResult = zdt.nthWeekday(-1, Weekday.Sunday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(lastSunday == when (val tryResult = date(2024, 3, 3).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // "not last Thursday, but the one before"
-     * val prevPrevThursday = zdt.nthWeekday(-2, Weekday.Thursday).getOrElse { return Result.failure(it) }
-     * check(prevPrevThursday == date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val prevPrevThursday = when (val tryResult = zdt.nthWeekday(-2, Weekday.Thursday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(prevPrevThursday == when (val tryResult = date(2024, 2, 29).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * This example shows that overflow results in an error in either
      * direction:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.civil.Weekday
      *
-     * val zdt = Timestamp.MAX.inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = Timestamp.MAX.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.weekday() == Weekday.Thursday)
      * check(zdt.nthWeekday(1, Weekday.Saturday).isErr())
-     * val zdt1 = Timestamp.MIN.inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = Timestamp.MIN.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.weekday() == Weekday.Monday)
      * check(zdt1.nthWeekday(-1, Weekday.Sunday).isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: getting the start of the week
@@ -1354,16 +1460,18 @@ public open class Zoned(
      * both.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 15).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 15).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // For weeks starting with Sunday.
-     * val startOfWeek = zdt.tomorrow().getOrElse { return Result.failure(it) }.nthWeekday(-1, Weekday.Sunday).getOrElse { return Result.failure(it) }
-     * check(startOfWeek == date(2024, 3, 10).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val startOfWeek = when (val tryResult = when (val tryResult = zdt.tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.nthWeekday(-1, Weekday.Sunday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(startOfWeek == when (val tryResult = date(2024, 3, 10).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // For weeks starting with Monday.
-     * val startOfWeek1 = zdt.tomorrow().getOrElse { return Result.failure(it) }.nthWeekday(-1, Weekday.Monday).getOrElse { return Result.failure(it) }
-     * check(startOfWeek1 == date(2024, 3, 11).at(7, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val startOfWeek1 = when (val tryResult = when (val tryResult = zdt.tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.nthWeekday(-1, Weekday.Monday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(startOfWeek1 == when (val tryResult = date(2024, 3, 11).at(7, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * In the above example, we first get the date after the current one
@@ -1371,22 +1479,24 @@ public open class Zoned(
      * works as expected even at the boundaries of a week:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Time
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * // The start of the week.
-     * val zdt = date(2024, 3, 10).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val startOfWeek = zdt.tomorrow().getOrElse { return Result.failure(it) }.nthWeekday(-1, Weekday.Sunday).getOrElse { return Result.failure(it) }
-     * check(startOfWeek == date(2024, 3, 10).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 3, 10).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val startOfWeek = when (val tryResult = when (val tryResult = zdt.tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.nthWeekday(-1, Weekday.Sunday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(startOfWeek == when (val tryResult = date(2024, 3, 10).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // The end of the week.
-     * val zdt1 = date(2024, 3, 16).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val startOfWeek1 = zdt1.tomorrow().getOrElse { return Result.failure(it) }.nthWeekday(-1, Weekday.Sunday).getOrElse { return Result.failure(it) }.with().time(Time.midnight()).build().getOrElse { return Result.failure(it) }
-     * check(startOfWeek1 == date(2024, 3, 10).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt1 = when (val tryResult = date(2024, 3, 16).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val startOfWeek1 = when (val tryResult = when (val tryResult = when (val tryResult = zdt1.tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.nthWeekday(-1, Weekday.Sunday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.with().time(Time.midnight()).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(startOfWeek1 == when (val tryResult = date(2024, 3, 10).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun nthWeekday(nth: Int, weekday: Weekday): Result<Zoned, Error> {
-        return when (val tryResult = this.datetime().nthWeekday(nth, weekday)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }.toZoned(this.timeZone().clone())
+        return when (val tryResult = this.datetime().nthWeekday(nth, weekday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }.toZoned(this.timeZone().clone())
     }
 
     /**
@@ -1395,10 +1505,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 14).at(18, 45, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 14).at(18, 45, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.timestamp().asSecond() == 1710456300)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun timestamp(): Timestamp = this.inner.timestamp
@@ -1409,10 +1521,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 14).at(18, 45, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 14).at(18, 45, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.datetime() == date(2024, 3, 14).at(18, 45, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun datetime(): DateTime = this.inner.datetime
@@ -1423,10 +1537,12 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 14).at(18, 45, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 14).at(18, 45, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.date() == date(2024, 3, 14))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun date(): Date = this.datetime().date()
@@ -1437,11 +1553,13 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.civil.time
      *
-     * val zdt = date(2024, 3, 14).at(18, 45, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 14).at(18, 45, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.time() == time(18, 45, 0, 0))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun time(): Time = this.datetime().time()
@@ -1464,31 +1582,33 @@ public open class Zoned(
      * Gregorian date to an ISO 8601 week date:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Date
      * import jiff.civil.Time
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
-     * val zdt = date(1995, 1, 1).at(18, 45, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(1995, 1, 1).at(18, 45, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val weekdate = zdt.isoWeekDate()
      * check(weekdate.year() == 1994)
      * check(weekdate.week() == 52)
      * check(weekdate.weekday() == Weekday.Sunday)
-     * val zdt1 = date(1996, 12, 31).at(18, 45, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(1996, 12, 31).at(18, 45, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val weekdate1 = zdt1.isoWeekDate()
      * check(weekdate1.year() == 1997)
      * check(weekdate1.week() == 1)
      * check(weekdate1.weekday() == Weekday.Tuesday)
-     * val zdt2 = date(2019, 12, 30).at(18, 45, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = date(2019, 12, 30).at(18, 45, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val weekdate2 = zdt2.isoWeekDate()
      * check(weekdate2.year() == 2020)
      * check(weekdate2.week() == 1)
      * check(weekdate2.weekday() == Weekday.Monday)
-     * val zdt3 = date(2024, 3, 9).at(18, 45, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
+     * val zdt3 = when (val tryResult = date(2024, 3, 9).at(18, 45, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val weekdate3 = zdt3.isoWeekDate()
      * check(weekdate3.year() == 2024)
      * check(weekdate3.week() == 10)
      * check(weekdate3.weekday() == Weekday.Saturday)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun isoWeekDate(): ISOWeekDate = this.date().isoWeekDate()
@@ -1499,15 +1619,17 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.tz.offset
      *
-     * val zdt = date(2024, 2, 14).at(18, 45, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 2, 14).at(18, 45, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // -05 because New York is in "standard" time at this point.
      * check(zdt.offset() == offset(-5))
-     * val zdt1 = date(2024, 7, 14).at(18, 45, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2024, 7, 14).at(18, 45, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // But we get -04 once "summer" or "daylight saving time" starts.
      * check(zdt1.offset() == offset(-4))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun offset(): Offset = this.inner.offset
@@ -1552,15 +1674,17 @@ public open class Zoned(
      * convenient creation of spans.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
-     * val zdt = date(1995, 12, 7).at(3, 24, 30, 3500).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val got = zdt.checkedAdd(20.years().months(4).nanoseconds(500)).getOrElse { return Result.failure(it) }
-     * check(got == date(2016, 4, 7).at(3, 24, 30, 4000).inTz("America/NewYork").getOrElse { return Result.failure(it) })
-     * val zdt1 = date(2019, 1, 31).at(15, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val got1 = zdt1.checkedAdd(1.months()).getOrElse { return Result.failure(it) }
-     * check(got1 == date(2019, 2, 28).at(15, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(1995, 12, 7).at(3, 24, 30, 3500).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val got = when (val tryResult = zdt.checkedAdd(20.years().months(4).nanoseconds(500))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(got == when (val tryResult = date(2016, 4, 7).at(3, 24, 30, 4000).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * val zdt1 = when (val tryResult = date(2019, 1, 31).at(15, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val got1 = when (val tryResult = zdt1.checkedAdd(1.months())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(got1 == when (val tryResult = date(2019, 2, 28).at(15, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: available via addition operator
@@ -1571,12 +1695,14 @@ public open class Zoned(
      * This is because `Zoned` is not `Copy`.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
-     * val zdt = date(1995, 12, 7).at(3, 24, 30, 3500).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(1995, 12, 7).at(3, 24, 30, 3500).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val got = zdt + 20.years().months(4).nanoseconds(500)
-     * check(got == date(2016, 4, 7).at(3, 24, 30, 4000).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * check(got == when (val tryResult = date(2016, 4, 7).at(3, 24, 30, 4000).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: zone aware arithmetic
@@ -1587,14 +1713,16 @@ public open class Zoned(
      * However, adding 24 hours always means adding exactly 24 hours.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 10).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val oneDayLater = zdt.checkedAdd(1.day()).getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 10).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val oneDayLater = when (val tryResult = zdt.checkedAdd(1.day())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(oneDayLater.toString() == "2024-03-11T00:00:00-04:00[America/NewYork]")
-     * val twentyFourHoursLater = zdt.checkedAdd(24.hours()).getOrElse { return Result.failure(it) }
+     * val twentyFourHoursLater = when (val tryResult = zdt.checkedAdd(24.hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(twentyFourHoursLater.toString() == "2024-03-11T01:00:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: automatic disambiguation
@@ -1609,12 +1737,14 @@ public open class Zoned(
      * "compatible" strategy chooses the later time in a gap:.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 9).at(2, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val oneDayLater = zdt.checkedAdd(1.day()).getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 9).at(2, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val oneDayLater = when (val tryResult = zdt.checkedAdd(1.day())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(oneDayLater.toString() == "2024-03-10T03:30:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      *
      * And this example demonstrates the "compatible" strategy when arithmetic
@@ -1622,33 +1752,39 @@ public open class Zoned(
      * of the fact that the 1 o'clock hour was repeated on `2024 - 11 - 03`.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 11, 2).at(1, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val oneDayLater = zdt.checkedAdd(1.day()).getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 11, 2).at(1, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val oneDayLater = when (val tryResult = zdt.checkedAdd(1.day())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(oneDayLater.toString() == "2024-11-03T01:30:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: negative spans are supported
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 31).at(19, 5, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.checkedAdd(-1.months()).getOrElse { return Result.failure(it) } == date(2024, 2, 29).at(19, 5, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 3, 31).at(19, 5, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.checkedAdd(-1.months())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 2, 29).at(19, 5, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: error on overflow
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 31).at(13, 13, 13, 13).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 31).at(13, 13, 13, 13).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.checkedAdd(9000.years()).isErr())
      * check(zdt.checkedAdd(-19000.years()).isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: adding absolute durations
@@ -1657,19 +1793,21 @@ public open class Zoned(
      * `Zoned`.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.civil.date
-     * import std.time.Duration
      *
-     * val zdt = date(2024, 2, 29).at(0, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 2, 29).at(0, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val dur = SignedDuration.fromHours(25)
-     * check(zdt.checkedAdd(dur).getOrElse { return Result.failure(it) } == date(2024, 3, 1).at(1, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) })
-     * check(zdt.checkedAdd(-dur).getOrElse { return Result.failure(it) } == date(2024, 2, 27).at(23, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) })
+     * check(when (val tryResult = zdt.checkedAdd(dur)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 3, 1).at(1, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * check(when (val tryResult = zdt.checkedAdd(-dur)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 2, 27).at(23, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * val dur1 = Duration.fromSecs(25 * 60 * 60)
-     * check(zdt.checkedAdd(dur1).getOrElse { return Result.failure(it) } == date(2024, 3, 1).at(1, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) })
+     * check(when (val tryResult = zdt.checkedAdd(dur1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 3, 1).at(1, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // One cannot negate an unsigned duration,
      * // but you can subtract it!
-     * check(zdt.checkedSub(dur1).getOrElse { return Result.failure(it) } == date(2024, 2, 27).at(23, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) })
+     * check(when (val tryResult = zdt.checkedSub(dur1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 2, 27).at(23, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun checkedAdd(duration: ZonedArithmetic): Result<Zoned, Error> {
@@ -1691,15 +1829,15 @@ public open class Zoned(
         val dt =
             when (val tryResult = this.datetime().checkedAdd(spanCalendar).withContext({
                 err("failed to add span {span_calendar} to datetime {dt} from zoned datetime {zoned}", dt = this.datetime(), zoned = this)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         val tz = this.timeZone()
         var ts =
             when (val tryResult = tz.toAmbiguousTimestamp(dt).compatible().withContext({
                 err("failed to convert civil datetime {dt} to timestamp with time zone {tz}", tz = this.timeZone().diagnosticName())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         ts = when (val tryResult = ts.checkedAdd(spanTime).withContext({
             err("failed to add span {span_time} to timestamp {ts} (which was created from {dt})")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return Result.Ok<Zoned, Error>(ts.toZoned(tz.clone()))
     }
 
@@ -1721,18 +1859,20 @@ public open class Zoned(
      * This is because `Zoned` is not `Copy`.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.civil.date
-     * import std.time.Duration
      *
-     * val zdt = date(1995, 12, 7).at(3, 24, 30, 3500).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(1995, 12, 7).at(3, 24, 30, 3500).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val got = zdt - 20.years().months(4).nanoseconds(500)
-     * check(got == date(1975, 8, 7).at(3, 24, 30, 3000).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * check(got == when (val tryResult = date(1975, 8, 7).at(3, 24, 30, 3000).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * val dur = SignedDuration.new(24 * 60 * 60, 500)
-     * check(zdt - dur == date(1995, 12, 6).at(3, 24, 30, 3000).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * check(zdt - dur == when (val tryResult = date(1995, 12, 6).at(3, 24, 30, 3000).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * val dur1 = Duration.new(24 * 60 * 60, 500)
-     * check(zdt - dur1 == date(1995, 12, 6).at(3, 24, 30, 3000).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * check(zdt - dur1 == when (val tryResult = date(1995, 12, 6).at(3, 24, 30, 3000).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun checkedSub(duration: ZonedArithmetic): Result<Zoned, Error> {
@@ -1754,17 +1894,20 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.Timestamp
      * import jiff.ToSpan
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 31).at(13, 13, 13, 13).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 31).at(13, 13, 13, 13).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(Timestamp.MAX == zdt.saturatingAdd(9000.years()).timestamp())
      * check(Timestamp.MIN == zdt.saturatingAdd(-19000.years()).timestamp())
      * check(Timestamp.MAX == zdt.saturatingAdd(SignedDuration.MAX).timestamp())
      * check(Timestamp.MIN == zdt.saturatingAdd(SignedDuration.MIN).timestamp())
      * check(Timestamp.MAX == zdt.saturatingAdd(Duration.MAX).timestamp())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun saturatingAdd(duration: ZonedArithmetic): Zoned {
@@ -1787,17 +1930,20 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.Timestamp
      * import jiff.ToSpan
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 3, 31).at(13, 13, 13, 13).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 3, 31).at(13, 13, 13, 13).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(Timestamp.MIN == zdt.saturatingSub(19000.years()).timestamp())
      * check(Timestamp.MAX == zdt.saturatingSub(-9000.years()).timestamp())
      * check(Timestamp.MIN == zdt.saturatingSub(SignedDuration.MAX).timestamp())
      * check(Timestamp.MAX == zdt.saturatingSub(SignedDuration.MIN).timestamp())
      * check(Timestamp.MIN == zdt.saturatingSub(Duration.MAX).timestamp())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun saturatingSub(duration: ZonedArithmetic): Zoned {
@@ -1865,14 +2011,16 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
-     * val earlier = date(2006, 8, 24).at(22, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val later = date(2019, 1, 31).at(21, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(earlier.until(later).getOrElse { return Result.failure(it) } == 109031.hours().minutes(30).fieldwise())
+     * val earlier = when (val tryResult = date(2006, 8, 24).at(22, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val later = when (val tryResult = date(2019, 1, 31).at(21, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = earlier.until(later)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 109031.hours().minutes(30).fieldwise())
      * // Flipping the dates is fine, but you'll get a negative span.
-     * check(later.until(earlier).getOrElse { return Result.failure(it) } == -109031.hours().minutes(30).fieldwise())
+     * check(when (val tryResult = later.until(earlier)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == -109031.hours().minutes(30).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: using bigger units
@@ -1882,18 +2030,21 @@ public open class Zoned(
      * trait implementation.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.date
      *
-     * val zdt1 = date(1995, 12, 7).at(3, 24, 30, 3500).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt2 = date(2019, 1, 31).at(15, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(1995, 12, 7).at(3, 24, 30, 3500).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = date(2019, 1, 31).at(15, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // The default limits durations to using "hours" as the biggest unit.
-     * val span = zdt1.until(zdt2).getOrElse { return Result.failure(it) }
+     * val span = when (val tryResult = zdt1.until(zdt2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span.toString() == "PT202956H5M29.9999965S")
      * // But we can ask for units all the way up to years.
-     * val span1 = zdt1.until(Pair(Unit.Year, zdt2)).getOrElse { return Result.failure(it) }
-     * check("$span" == "23y 1mo 24d 12h 5m 29s 999ms 996µs 500ns")
+     * val span1 = when (val tryResult = zdt1.until(Pair(Unit.Year, zdt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$span1") == "23y 1mo 24d 12h 5m 29s 999ms 996µs 500ns")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: rounding the result
@@ -1906,18 +2057,21 @@ public open class Zoned(
      * in order to gain full configurability.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.ZonedDifference
      * import jiff.civil.date
      *
-     * val zdt1 = date(1995, 12, 7).at(3, 24, 30, 3500).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt2 = date(2019, 1, 31).at(15, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val span = zdt1.until(ZonedDifference.from(zdt2).smallest(Unit.Second)).getOrElse { return Result.failure(it) }
-     * check("$span" == "202956h 5m 29s")
+     * val zdt1 = when (val tryResult = date(1995, 12, 7).at(3, 24, 30, 3500).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = date(2019, 1, 31).at(15, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = zdt1.until(ZonedDifference.from(zdt2).smallest(Unit.Second))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$span") == "202956h 5m 29s")
      * // We can combine smallest and largest units too!
-     * val span1 = zdt1.until(ZonedDifference.from(zdt2).smallest(Unit.Second).largest(Unit.Year)).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = zdt1.until(ZonedDifference.from(zdt2).smallest(Unit.Second).largest(Unit.Year))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1.toString() == "P23Y1M24DT12H5M29S")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: units biggers than days inhibit reversibility
@@ -1927,23 +2081,25 @@ public open class Zoned(
      * original zoned datetime. For example:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.date
      *
-     * val zdt1 = date(2024, 3, 2).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt2 = date(2024, 5, 1).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val span = zdt1.until(Pair(Unit.Month, zdt2)).getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2024, 3, 2).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = date(2024, 5, 1).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = zdt1.until(Pair(Unit.Month, zdt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span == 1.month().days(29).fieldwise())
-     * val maybeOriginal = zdt2.checkedSub(span).getOrElse { return Result.failure(it) }
+     * val maybeOriginal = when (val tryResult = zdt2.checkedSub(span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Not the same as the original datetime!
-     * check(maybeOriginal == date(2024, 3, 3).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * check(maybeOriginal == when (val tryResult = date(2024, 3, 3).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // But in the default configuration, hours are always the biggest unit
      * // and reversibility is guaranteed.
-     * val span1 = zdt1.until(zdt2).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = zdt1.until(zdt2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1.toString() == "PT1439H")
-     * val isOriginal = zdt2.checkedSub(span1).getOrElse { return Result.failure(it) }
+     * val isOriginal = when (val tryResult = zdt2.checkedSub(span1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(isOriginal == zdt1)
+     * return Result.Ok(Unit)
      * ```
      *
      * This occurs because spans are added as if by adding the biggest units
@@ -1954,7 +2110,7 @@ public open class Zoned(
      */
     public open fun until(other: ZonedDifference): Result<Span, Error> {
         val args: ZonedDifference = other
-        val span = when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val span = when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return if (args.roundingMayChangeSpan()) {
             span.round(args.round.relative(this))
         } else {
@@ -1980,17 +2136,19 @@ public open class Zoned(
      * not `Copy`.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
-     * val earlier = date(2006, 8, 24).at(22, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val later = date(2019, 1, 31).at(21, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val earlier = when (val tryResult = date(2006, 8, 24).at(22, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val later = when (val tryResult = date(2019, 1, 31).at(21, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(later - earlier == 109031.hours().minutes(30).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun since(other: ZonedDifference): Result<Span, Error> {
         val args: ZonedDifference = other
-        val span = -when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val span = -when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return if (args.roundingMayChangeSpan()) {
             span.round(args.round.relative(this))
         } else {
@@ -2028,14 +2186,16 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.civil.date
      *
-     * val earlier = date(2006, 8, 24).at(22, 30, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
-     * val later = date(2019, 1, 31).at(21, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
+     * val earlier = when (val tryResult = date(2006, 8, 24).at(22, 30, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val later = when (val tryResult = date(2019, 1, 31).at(21, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(earlier.durationUntil(later) == SignedDuration.fromHours(109031) + SignedDuration.fromMins(30))
      * // Flipping the dates is fine, but you'll get a negative span.
      * check(later.durationUntil(earlier) == -SignedDuration.fromHours(109031) + -SignedDuration.fromMins(30))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: difference with [Zoned.until]
@@ -2049,6 +2209,8 @@ public open class Zoned(
      * be done for units like years, months or days.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.Span
      * import jiff.SpanRound
@@ -2056,10 +2218,10 @@ public open class Zoned(
      * import jiff.Unit
      * import jiff.civil.date
      *
-     * val zdt1 = date(2024, 3, 10).at(0, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
-     * val zdt2 = date(2024, 3, 11).at(0, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
-     * val span = zdt1.until(Pair(Unit.Day, zdt2)).getOrElse { return Result.failure(it) }
-     * check("$span" == "1d")
+     * val zdt1 = when (val tryResult = date(2024, 3, 10).at(0, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = date(2024, 3, 11).at(0, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = zdt1.until(Pair(Unit.Day, zdt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$span") == "1d")
      * val duration = zdt1.durationUntil(zdt2)
      * // This day was only 23 hours long!
      * check(duration == SignedDuration.fromHours(23))
@@ -2068,8 +2230,9 @@ public open class Zoned(
      * // is the same length). Instead, you actually have to convert
      * // it to a span and then balance it by providing a relative date!
      * val options = SpanRound.new().largest(Unit.Day).relative(zdt1)
-     * val span1 = Span.tryFrom(duration).getOrElse { return Result.failure(it) }.round(options).getOrElse { return Result.failure(it) }
-     * check("$span" == "1d")
+     * val span1 = when (val tryResult = when (val tryResult = Span.tryFrom(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.round(options)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$span1") == "1d")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: getting an unsigned duration
@@ -2079,17 +2242,19 @@ public open class Zoned(
      * [SignedDuration] and then convert it to a `std.time.Duration`:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.civil.date
-     * import std.time.Duration
      *
-     * val zdt1 = date(2024, 7, 1).at(0, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
-     * val zdt2 = date(2024, 8, 1).at(0, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
-     * val duration = Duration.tryFrom(zdt1.durationUntil(zdt2)).getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2024, 7, 1).at(0, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = date(2024, 8, 1).at(0, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val duration = when (val tryResult = Duration.tryFrom(zdt1.durationUntil(zdt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(duration == Duration.fromSecs(31 * 24 * 60 * 60))
      * // Note that unsigned durations cannot represent all
      * // possible differences! If the duration would be negative,
      * // then the conversion fails:
      * check(Duration.tryFrom(zdt2.durationUntil(zdt1)).isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun durationUntil(other: Zoned): SignedDuration = SignedDuration.zonedUntil(this, other)
@@ -2101,12 +2266,14 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.civil.date
      *
-     * val earlier = date(2006, 8, 24).at(22, 30, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
-     * val later = date(2019, 1, 31).at(21, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
+     * val earlier = when (val tryResult = date(2006, 8, 24).at(22, 30, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val later = when (val tryResult = date(2019, 1, 31).at(21, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(later.durationSince(earlier) == SignedDuration.fromHours(109031) + SignedDuration.fromMins(30))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun durationSince(other: Zoned): SignedDuration = SignedDuration.zonedUntil(other, this)
@@ -2159,15 +2326,17 @@ public open class Zoned(
      * manually.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.civil.date
      *
      * // rounds up
-     * val zdt = date(2024, 6, 19).at(15, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.round(Unit.Day).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 6, 19).at(15, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.round(Unit.Day)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 20).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // rounds down
-     * val zdt1 = date(2024, 6, 19).at(10, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt1.round(Unit.Day).getOrElse { return Result.failure(it) } == date(2024, 6, 19).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt1 = when (val tryResult = date(2024, 6, 19).at(10, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt1.round(Unit.Day)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 19).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: changing the rounding mode
@@ -2177,31 +2346,35 @@ public open class Zoned(
      * [RoundMode.Trunc] can be used too:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Unit
      * import jiff.Zoned
      * import jiff.ZonedRound
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 6, 19).at(15, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.round(Unit.Day).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 6, 19).at(15, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.round(Unit.Day)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 20).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // The default will round up to the next day for any time past noon (as
      * // shown above), but using truncation rounding will always round down.
-     * check(zdt.round(ZonedRound.new().smallest(Unit.Day).mode(RoundMode.Trunc)).getOrElse { return Result.failure(it) } == date(2024, 6, 19).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * check(when (val tryResult = zdt.round(ZonedRound.new().smallest(Unit.Day).mode(RoundMode.Trunc))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 19).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: rounding to the nearest 5 minute increment
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.civil.date
      *
      * // rounds down
-     * val zdt = date(2024, 6, 19).at(15, 27, 29, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.round(Pair(Unit.Minute, 5)).getOrElse { return Result.failure(it) } == date(2024, 6, 19).at(15, 25, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 6, 19).at(15, 27, 29, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.round(Pair(Unit.Minute, 5))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 19).at(15, 25, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // rounds up
-     * val zdt1 = date(2024, 6, 19).at(15, 27, 30, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt1.round(Pair(Unit.Minute, 5)).getOrElse { return Result.failure(it) } == date(2024, 6, 19).at(15, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt1 = when (val tryResult = date(2024, 6, 19).at(15, 27, 30, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt1.round(Pair(Unit.Minute, 5))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 19).at(15, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: behavior near time zone transitions
@@ -2214,12 +2387,14 @@ public open class Zoned(
      * as one might expect:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.Zoned
      *
-     * val zdt1: Zoned = "2024-03-10T01:59:00-05[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.round(Unit.Hour).getOrElse { return Result.failure(it) }
+     * val zdt1: Zoned = when (val tryResult = "2024-03-10T01:59:00-05[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.round(Unit.Hour)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.toString() == "2024-03-10T03:00:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      *
      * Similarly, when rounding inside a fold, rounding will respect whether
@@ -2228,24 +2403,28 @@ public open class Zoned(
      * here is an example that rounds the first 1 o'clock hour:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.Zoned
      *
-     * val zdt1: Zoned = "2024-11-03T01:59:01-04[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.round(Unit.Minute).getOrElse { return Result.failure(it) }
+     * val zdt1: Zoned = when (val tryResult = "2024-11-03T01:59:01-04[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.round(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.toString() == "2024-11-03T01:59:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      *
      * And now the second 1 o'clock hour. Notice how the rounded result stays
      * in the second 1 o'clock hour.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.Zoned
      *
-     * val zdt1: Zoned = "2024-11-03T01:59:01-05[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.round(Unit.Minute).getOrElse { return Result.failure(it) }
+     * val zdt1: Zoned = when (val tryResult = "2024-11-03T01:59:01-05[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.round(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.toString() == "2024-11-03T01:59:00-05:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: overflow error
@@ -2254,11 +2433,13 @@ public open class Zoned(
      * result in an error from zoned datetime arithmetic overflow.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.Unit
      *
-     * val zdt = Timestamp.MAX.inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = Timestamp.MAX.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.round(Unit.Day).isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * This occurs because rounding to the nearest day for the maximum
@@ -2382,11 +2563,13 @@ public open class Zoned(
      * this is what it looks like on my system:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 7, 15).at(16, 24, 59, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 7, 15).at(16, 24, 59, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val string = zdt.strftime("%a %b %e %I:%M:%S %p %Z %Y").toString()
      * check(string == "Mon Jul 15 04:24:59 PM EDT 2024")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun strftime(format: List<UByte>): Display = Display(fmt = format, tm = this.into())
@@ -2405,20 +2588,21 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 6, 15).at(7, 0, 0, 123000000).inTz("US/Eastern").getOrElse { return Result.failure(it) }
-     * check("$zdt" == "2024-06-15T07:00:00.123000-04:00[US/Eastern]")
+     * val zdt = when (val tryResult = date(2024, 6, 15).at(7, 0, 0, 123000000).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$zdt") == "2024-06-15T07:00:00.123000-04:00[US/Eastern]")
      * // Precision values greater than 9 are clamped to 9.
-     * check("$zdt" == "2024-06-15T07:00:00.123000000-04:00[US/Eastern]")
+     * check(RustAllocString.from("$zdt") == "2024-06-15T07:00:00.123000000-04:00[US/Eastern]")
      * // A precision of 0 implies the entire fractional
      * // component is always truncated.
-     * check("$zdt" == "2024-06-15T07:00:00-04:00[US/Eastern]")
+     * check(RustAllocString.from("$zdt") == "2024-06-15T07:00:00-04:00[US/Eastern]")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun fmt(f: StringBuilder) {
-        f.append((this).toString())
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append((this).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     /**
      * Converts a `Zoned` datetime into a RFC 9557 compliant string.
@@ -2431,20 +2615,23 @@ public open class Zoned(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 6, 15).at(7, 0, 0, 123000000).inTz("US/Eastern").getOrElse { return Result.failure(it) }
-     * check("$zdt" == "2024-06-15T07:00:00.123000-04:00[US/Eastern]")
+     * val zdt = when (val tryResult = date(2024, 6, 15).at(7, 0, 0, 123000000).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$zdt") == "2024-06-15T07:00:00.123000-04:00[US/Eastern]")
      * // Precision values greater than 9 are clamped to 9.
-     * check("$zdt" == "2024-06-15T07:00:00.123000000-04:00[US/Eastern]")
+     * check(RustAllocString.from("$zdt") == "2024-06-15T07:00:00.123000000-04:00[US/Eastern]")
      * // A precision of 0 implies the entire fractional
      * // component is always truncated.
-     * check("$zdt" == "2024-06-15T07:00:00-04:00[US/Eastern]")
+     * check(RustAllocString.from("$zdt") == "2024-06-15T07:00:00-04:00[US/Eastern]")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun fmtDisplay(f: StringBuilder) {
-        val precision = f.precision().map({ p -> UByte.tryFrom(p).unwrapOr(UByte.MAX_VALUE) })
-        DateTimePrinter.new().precision(precision).printZoned(this, StdFmtWrite(f)).mapErr({ fmt.Error })
+    public open fun fmtDisplay(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
+        val precision = f.precision()?.let({ p -> UByte.tryFrom(p).unwrapOr(UByte.MAX_VALUE) })
+        return DateTimePrinter.new().precision(precision).printZoned(this, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
     }
 
     public open fun eq(rhs: Zoned): Boolean = this.timestamp().eq(rhs.timestamp())
@@ -2473,7 +2660,7 @@ public open class Zoned(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [Zoned.checkedAdd].
      */
-    public open fun addAssign(rhs: Span) {
+    public override fun addAssign(rhs: Span) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -2492,7 +2679,7 @@ public open class Zoned(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [Zoned.checkedSub].
      */
-    public open fun subAssign(rhs: Span) {
+    public override fun subAssign(rhs: Span) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
@@ -2525,7 +2712,7 @@ public open class Zoned(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [Zoned.checkedAdd].
      */
-    public open fun addAssign(rhs: SignedDuration) {
+    public override fun addAssign(rhs: SignedDuration) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -2544,7 +2731,7 @@ public open class Zoned(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [Zoned.checkedSub].
      */
-    public open fun subAssign(rhs: SignedDuration) {
+    public override fun subAssign(rhs: SignedDuration) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
@@ -2563,7 +2750,7 @@ public open class Zoned(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [Zoned.checkedAdd].
      */
-    public open fun addAssign(rhs: UnsignedDuration) {
+    public override fun addAssign(rhs: UnsignedDuration) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -2582,58 +2769,14 @@ public open class Zoned(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [Zoned.checkedSub].
      */
-    public open fun subAssign(rhs: UnsignedDuration) {
+    public override fun subAssign(rhs: UnsignedDuration) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
 
-    public open fun <S : Serializer> serialize(serializer: S): Result<Ok, Error> = serializer.collectStr(this)
+    public open operator fun compareTo(other: Zoned): Int = when (this.cmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; Ordering.Equal -> 0 }
 
     public companion object {
-        /**
-         * Returns the current system time in this system's time zone.
-         *
-         * If the system's time zone could not be found, then [TimeZone.Utc]
-         * is used instead. When this happens, a `WARN` level log message will
-         * be emitted. (To see it, one will need to install a logger that is
-         * compatible with the `log` crate and enable Jiff's `logging` Cargo
-         * feature.)
-         *
-         * To create a `Zoned` value for the current time in a particular
-         * time zone other than the system default time zone, use
-         * `Timestamp.now().toZoned(timeZone)`. In particular, using
-         * [Timestamp.now] avoids the work required to fetch the system time
-         * zone if you did `Zoned.now().withTimeZone(timeZone)`.
-         *
-         * # Panics
-         *
-         * This panics if the system clock is set to a time value outside of the
-         * range `- 009999 - 01 - 01T00: 00: 00Z ..= 9999 - 12 - 31T11: 59: 59.999999999Z`. The
-         * justification here is that it is reasonable to expect the system clock
-         * to be set to a somewhat sane, if imprecise, value.
-         *
-         * If you want to get the current Unix time fallibly, use
-         * [Zoned.tryFrom] with a `std.time.SystemTime` as input.
-         *
-         * This may also panic when `SystemTime.now()` itself panics. The most
-         * common context in which this happens is on the `wasm32 - unknown - unknown`
-         * target. If you're using that target in the context of the web (for
-         * example, via `wasm - pack`), and you're an application, then you should
-         * enable Jiff's `js` feature. This will automatically instruct Jiff in
-         * this very specific circumstance to execute JavaScript code to determine
-         * the current time from the web browser.
-         *
-         * # Example
-         *
-         * ```kotlin
-         * import jiff.Timestamp
-         * import jiff.Zoned
-         *
-         * check(Zoned.now().timestamp() > Timestamp.UNIX_EPOCH)
-         * ```
-         */
-        public fun now(): Zoned = Zoned.tryFrom(SystemTime()).expect("system time is valid")
-
         /**
          * Creates a new `Zoned` value from a specific instant in a particular
          * time zone. The time zone determines how to render the instant in time
@@ -2672,23 +2815,27 @@ public open class Zoned(
          * # Example: What was the civil time in Tasmania at the Unix epoch?
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.Timestamp
          * import jiff.Zoned
          * import jiff.tz.TimeZone
          *
-         * val tz = TimeZone.get("Australia/Tasmania").getOrElse { return Result.failure(it) }
+         * val tz = when (val tryResult = TimeZone.get("Australia/Tasmania")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * val zdt = Zoned.new(Timestamp.UNIX_EPOCH, tz)
          * check(zdt.toString() == "1970-01-01T11:00:00+11:00[Australia/Tasmania]")
+         * return Result.Ok(Unit)
          * ```
          *
          * # Example: What was the civil time in New York when World War 1 ended?
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.civil.date
          *
-         * val zdt1 = date(1918, 11, 11).at(11, 0, 0, 0).inTz("Europe/Paris").getOrElse { return Result.failure(it) }
-         * val zdt2 = zdt1.inTz("America/NewYork").getOrElse { return Result.failure(it) }
+         * val zdt1 = when (val tryResult = date(1918, 11, 11).at(11, 0, 0, 0).inTz("Europe/Paris")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * val zdt2 = when (val tryResult = zdt1.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(zdt2.toString() == "1918-11-11T06:00:00-05:00[America/NewYork]")
+         * return Result.Ok(Unit)
          * ```
          */
         public fun new(timestamp: Timestamp, timeZone: TimeZone): Zoned {
@@ -2748,10 +2895,12 @@ public open class Zoned(
          * This example shows how to parse a zoned datetime:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.Zoned
          *
-         * val zdt = Zoned.strptime("%F %H:%M %:Q", "2024-07-14 21:14 US/Eastern").getOrElse { return Result.failure(it) }
+         * val zdt = when (val tryResult = Zoned.strptime("%F %H:%M %:Q", "2024-07-14 21:14 US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(zdt.toString() == "2024-07-14T21:14:00-04:00[US/Eastern]")
+         * return Result.Ok(Unit)
          * ```
          */
         public fun strptime(format: AsRef<List<UByte>>, input: AsRef<List<UByte>>): Result<Zoned, Error> = parse(format, input).andThen({ tm -> tm.toZoned() })
@@ -2769,24 +2918,6 @@ public open class Zoned(
          * [`TimeZoneDatabase`](tz.TimeZoneDatabase).
          */
         public fun fromStr(string: String): Result<Zoned, Error> = DEFAULT_DATETIME_PARSER.parseZoned(string)
-
-        public fun tryFrom(systemTime: SystemTime): Result<Zoned, Error> {
-            val timestamp = when (val tryResult = Timestamp.tryFrom(systemTime)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
-            return Result.Ok<Zoned, Error>(Zoned.new(timestamp, TimeZone.system()))
-        }
-
-        public fun <D : Deserializer> deserialize(deserializer: D): Result<Zoned, Error> {
-            open class ZonedVisitor : de.Visitor {
-                public open fun expecting(f: StringBuilder) {
-                    f.append("a zoned datetime string")
-                }
-
-                public open fun <E : de.Error> visitBytes(value: List<UByte>): Result<Zoned, E> = DEFAULT_DATETIME_PARSER.parseZoned(value).mapErr(de.Error::custom)
-
-                public open fun <E : de.Error> visitStr(value: String): Result<Zoned, E> = this.visitBytes(value.encodeToByteArray().map { it.toUByte() })
-            }
-            return deserializer.deserializeStr(ZonedVisitor())
-        }
     }
 }
 
@@ -2865,8 +2996,6 @@ public open class ZonedInner(
     public companion object
 }
 
-public fun fromSystemTime(time: Zoned): SystemTime = time.timestamp().into()
-
 //
 // /// An iterator over periodic zoned datetimes, created by [Zoned.series].
 // ///
@@ -2924,15 +3053,17 @@ public fun fromSystemTime(time: Zoned): SystemTime = time.timestamp().into()
  * # Example
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.core.time.Duration
  * import jiff.SignedDuration
  * import jiff.Timestamp
  * import jiff.ToSpan
- * import std.time.Duration
  *
- * val ts: Timestamp = "2024-02-28T00:00:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
- * check(ts.checkedAdd(48.hours()).getOrElse { return Result.failure(it) } == "2024-03-01T00:00:00Z".parse().getOrElse { return Result.failure(it) })
- * check(ts.checkedAdd(SignedDuration.fromHours(48)).getOrElse { return Result.failure(it) } == "2024-03-01T00:00:00Z".parse().getOrElse { return Result.failure(it) })
- * check(ts.checkedAdd(Duration.fromSecs(48 * 60 * 60)).getOrElse { return Result.failure(it) } == "2024-03-01T00:00:00Z".parse().getOrElse { return Result.failure(it) })
+ * val ts: Timestamp = when (val tryResult = "2024-02-28T00:00:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = ts.checkedAdd(48.hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = "2024-03-01T00:00:00Z".parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * check(when (val tryResult = ts.checkedAdd(SignedDuration.fromHours(48))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = "2024-03-01T00:00:00Z".parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * check(when (val tryResult = ts.checkedAdd(Duration.fromSecs(48 * 60 * 60))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = "2024-03-01T00:00:00Z".parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  */
 public open class ZonedArithmetic(
@@ -2941,7 +3072,7 @@ public open class ZonedArithmetic(
     public open fun clone(): ZonedArithmetic = ZonedArithmetic(duration)
 
     public open fun checkedAdd(zdt: Zoned): Result<Zoned, Error> {
-        return when (val matchVal = when (val tryResult = this.duration.toSigned()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }) {
+        return when (val matchVal = when (val tryResult = this.duration.toSigned()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }) {
             is SDuration.Span -> {
                 val (span) = matchVal
                 zdt.checkedAddSpan(span)
@@ -2954,7 +3085,7 @@ public open class ZonedArithmetic(
     }
 
     public open fun checkedNeg(): Result<ZonedArithmetic, Error> {
-        val duration = when (val tryResult = this.duration.checkedNeg()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<ZonedArithmetic, Error>(tryResult.errValue()) }
+        val duration = when (val tryResult = this.duration.checkedNeg()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<ZonedArithmetic, Error>(tryResult.errValue()) }
         return Result.Ok<ZonedArithmetic, Error>(ZonedArithmetic(duration = duration))
     }
 
@@ -3019,16 +3150,18 @@ public open class ZonedArithmetic(
  * nearest half-hour, with ties breaking away from zero.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.Zoned
  * import jiff.ZonedDifference
  *
- * val zdt1 = "2024-03-15 08:14:00.123456789[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
- * val zdt2 = "2030-03-22 15:00[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
- * val span = zdt1.until(ZonedDifference.new(zdt2).smallest(Unit.Minute).largest(Unit.Year).mode(RoundMode.HalfExpand).increment(30)).getOrElse { return Result.failure(it) }
+ * val zdt1 = when (val tryResult = "2024-03-15 08:14:00.123456789[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdt2 = when (val tryResult = "2030-03-22 15:00[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val span = when (val tryResult = zdt1.until(ZonedDifference.new(zdt2).smallest(Unit.Minute).largest(Unit.Year).mode(RoundMode.HalfExpand).increment(30))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(span == 6.years().days(7).hours(7).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  */
 public open class ZonedDifference(
@@ -3056,19 +3189,22 @@ public open class ZonedDifference(
      * nearest number of weeks.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.Zoned
      * import jiff.ZonedDifference
      *
-     * val zdt1 = "2024-03-15 08:14[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
-     * val zdt2 = "2030-11-22 08:30[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
-     * val span = zdt1.until(ZonedDifference.new(zdt2).smallest(Unit.Week).largest(Unit.Week).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) }
-     * check("$span" == "349w")
+     * val zdt1 = when (val tryResult = "2024-03-15 08:14[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = "2030-11-22 08:30[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = zdt1.until(ZonedDifference.new(zdt2).smallest(Unit.Week).largest(Unit.Week).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$span") == "349w")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun smallest(unit: Unit): ZonedDifference = this.copy(round = this.round.smallest(unit))
+    public open fun smallest(unit: Unit): ZonedDifference = this.let { structBase0 -> ZonedDifference(zoned = structBase0.zoned, round = this.round.smallest(unit)) }
 
     /**
      * Set the largest units allowed in the span returned.
@@ -3094,18 +3230,20 @@ public open class ZonedDifference(
      * bigger than seconds.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.Zoned
      * import jiff.ZonedDifference
      *
-     * val zdt1 = "2024-03-15 08:14[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
-     * val zdt2 = "2030-11-22 08:30[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
-     * val span = zdt1.until(ZonedDifference.new(zdt2).largest(Unit.Second)).getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = "2024-03-15 08:14[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = "2030-11-22 08:30[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = zdt1.until(ZonedDifference.new(zdt2).largest(Unit.Second))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span.toString() == "PT211079760S")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun largest(unit: Unit): ZonedDifference = this.copy(round = this.round.largest(unit))
+    public open fun largest(unit: Unit): ZonedDifference = this.let { structBase1 -> ZonedDifference(zoned = structBase1.zoned, round = this.round.largest(unit)) }
 
     /**
      * Set the rounding mode.
@@ -3122,24 +3260,26 @@ public open class ZonedDifference(
      * This shows how to always round "up" towards positive infinity.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.Zoned
      * import jiff.ZonedDifference
      *
-     * val zdt1 = "2024-03-15 08:10[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
-     * val zdt2 = "2024-03-15 08:11[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
-     * val span = zdt1.until(ZonedDifference.new(zdt2).smallest(Unit.Hour).mode(RoundMode.Ceil)).getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = "2024-03-15 08:10[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = "2024-03-15 08:11[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = zdt1.until(ZonedDifference.new(zdt2).smallest(Unit.Hour).mode(RoundMode.Ceil))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Only one minute elapsed, but we asked to always round up!
      * check(span == 1.hour().fieldwise())
      * // Since `Ceil` always rounds toward positive infinity, the behavior
      * // flips for a negative span.
-     * val span1 = zdt1.since(ZonedDifference.new(zdt2).smallest(Unit.Hour).mode(RoundMode.Ceil)).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = zdt1.since(ZonedDifference.new(zdt2).smallest(Unit.Hour).mode(RoundMode.Ceil))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1 == 0.hour().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun mode(mode: RoundMode): ZonedDifference = this.copy(round = this.round.mode(mode))
+    public open fun mode(mode: RoundMode): ZonedDifference = this.let { structBase2 -> ZonedDifference(zoned = structBase2.zoned, round = this.round.mode(mode)) }
 
     /**
      * Set the rounding increment for the smallest unit.
@@ -3169,19 +3309,22 @@ public open class ZonedDifference(
      * nearest 5 minute increment.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.Zoned
      * import jiff.ZonedDifference
      *
-     * val zdt1 = "2024-03-15 08:19[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
-     * val zdt2 = "2024-03-15 12:52[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
-     * val span = zdt1.until(ZonedDifference.new(zdt2).smallest(Unit.Minute).increment(5).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) }
-     * check("$span" == "4h 35m")
+     * val zdt1 = when (val tryResult = "2024-03-15 08:19[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = "2024-03-15 12:52[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = zdt1.until(ZonedDifference.new(zdt2).smallest(Unit.Minute).increment(5).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$span") == "4h 35m")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun increment(increment: Long): ZonedDifference = this.copy(round = this.round.increment(increment))
+    public open fun increment(increment: Long): ZonedDifference = this.let { structBase3 -> ZonedDifference(zoned = structBase3.zoned, round = this.round.increment(increment)) }
 
     /**
      * Returns true if and only if this configuration could change the span
@@ -3200,45 +3343,45 @@ public open class ZonedDifference(
         if (sign == 0) {
             return Result.Ok<Span, Error>(Span.new())
         }
-        val largest = this.round.getLargest().unwrapOrElse({ this.round.getSmallest().max(Unit.Hour) })
+        val largest = (this.round.getLargest() ?: this.round.getSmallest().max(Unit.Hour))
         if (largest < Unit.Day) {
             return zdt1.timestamp().until(Pair(largest, zdt2.timestamp()))
         }
         if (zdt1.timeZone() != zdt2.timeZone()) {
-            return Result.Err<Span, Error>(err("computing the span between zoned datetimes, with {largest} units, requires that the time zones are equivalent, but {zdt1} and {zdt2} have distinct time zones", largest = largest.singular()))
+            return err(err("computing the span between zoned datetimes, with {largest} units, requires that the time zones are equivalent, but {zdt1} and {zdt2} have distinct time zones", largest = largest.singular()))
         }
         val tz = zdt1.timeZone()
         var (dt1, dt2) = Pair(zdt1.datetime(), zdt2.datetime())
-        var dayCorrect: SpanDays = C(0).rinto()
+        var dayCorrect: SpanDays = c(0L).rinto()
         if (-sign == dt1.time().untilNanoseconds(dt2.time()).signum()) {
-            dayCorrect += C(1)
+            dayCorrect += c(1L)
         }
         var mid =
             when (val tryResult = dt2.date().checkedAdd(Span.new().daysRanged(dayCorrect * -sign)).withContext({
                 err("failed to add {days} days to date in {dt2}", days = dayCorrect * -sign)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }.toDatetime(dt1.time())
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }.toDatetime(dt1.time())
         var zmid: Zoned =
             when (val tryResult = mid.toZoned(tz.clone()).withContext({
                 err("failed to convert intermediate datetime {mid} to zoned timestamp in time zone {tz}", tz = tz.diagnosticName())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         if (sign(zdt2, zmid) == -sign) {
             if (sign == -1) {
                 error("this should be an error")
             }
-            dayCorrect += C(1)
+            dayCorrect += c(1L)
             mid = when (val tryResult = dt2.date().checkedAdd(Span.new().daysRanged(dayCorrect * -sign)).withContext({
                 err("failed to add {days} days to date in {dt2}", days = dayCorrect * -sign)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }.toDatetime(dt1.time())
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }.toDatetime(dt1.time())
             zmid = when (val tryResult = mid.toZoned(tz.clone()).withContext({
                 err("failed to convert intermediate datetime {mid} to zoned timestamp in time zone {tz}", tz = tz.diagnosticName())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
             if (sign(zdt2, zmid) == -sign) {
                 error("this should be an error too")
             }
         }
         val remainderNano = zdt2.timestamp().asNanosecondRanged() - zmid.timestamp().asNanosecondRanged()
         dt2 = mid
-        val dateSpan = when (val tryResult = dt1.date().until(Pair(largest, dt2.date()))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val dateSpan = when (val tryResult = dt1.date().until(Pair(largest, dt2.date()))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(Span.fromInvariantNanoseconds(Unit.Hour, remainderNano).expect("difference between time always fits in span").yearsRanged(dateSpan.getYearsRanged()).monthsRanged(dateSpan.getMonthsRanged()).weeksRanged(dateSpan.getWeeksRanged()).daysRanged(dateSpan.getDaysRanged()))
     }
 
@@ -3289,12 +3432,14 @@ public open class ZonedDifference(
  * This example shows how to round a zoned datetime to the nearest second:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Unit
  * import jiff.Zoned
  * import jiff.civil.date
  *
- * val zdt: Zoned = "2024-06-20 16:24:59.5[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
- * check(zdt.round(Unit.Second).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(16, 25, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+ * val zdt: Zoned = when (val tryResult = "2024-06-20 16:24:59.5[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = zdt.round(Unit.Second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 20).at(16, 25, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  *
  * The above makes use of the fact that `Unit` implements
@@ -3304,18 +3449,20 @@ public open class ZonedDifference(
  * [RoundMode].
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.Unit
  * import jiff.Zoned
  * import jiff.ZonedRound
  * import jiff.civil.date
  *
- * val zdt: Zoned = "2024-06-20 16:24:59.5[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
- * check(zdt.round(ZonedRound.new().smallest(Unit.Second).mode(RoundMode.Trunc)).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(16, 24, 59, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+ * val zdt: Zoned = when (val tryResult = "2024-06-20 16:24:59.5[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = zdt.round(ZonedRound.new().smallest(Unit.Second).mode(RoundMode.Trunc))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 20).at(16, 24, 59, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  */
 public open class ZonedRound(
-    public var round: DateTimeRound,
+    internal var round: DateTimeRound,
 ) {
     public open fun clone(): ZonedRound = ZonedRound(round)
 
@@ -3341,14 +3488,16 @@ public open class ZonedRound(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Unit
      * import jiff.ZonedRound
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 6, 20).at(3, 25, 30, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.round(ZonedRound.new().smallest(Unit.Minute)).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(3, 26, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 6, 20).at(3, 25, 30, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.round(ZonedRound.new().smallest(Unit.Minute))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 20).at(3, 26, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // Or, utilize the `From<Unit> for ZonedRound` impl:
-     * check(zdt.round(Unit.Minute).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(3, 26, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * check(when (val tryResult = zdt.round(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 20).at(3, 26, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun smallest(unit: Unit): ZonedRound = ZonedRound(round = this.round.smallest(unit))
@@ -3366,14 +3515,16 @@ public open class ZonedRound(
      * infinity.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Unit
      * import jiff.Zoned
      * import jiff.ZonedRound
      * import jiff.civil.date
      *
-     * val zdt: Zoned = "2024-06-20 03:25:01[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-     * check(zdt.round(ZonedRound.new().smallest(Unit.Minute).mode(RoundMode.Ceil)).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(3, 26, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt: Zoned = when (val tryResult = "2024-06-20 03:25:01[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.round(ZonedRound.new().smallest(Unit.Minute).mode(RoundMode.Ceil))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 20).at(3, 26, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun mode(mode: RoundMode): ZonedRound = ZonedRound(round = this.round.mode(mode))
@@ -3406,14 +3557,16 @@ public open class ZonedRound(
      * minute increment.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Unit
      * import jiff.Zoned
      * import jiff.ZonedRound
      * import jiff.civil.date
      *
-     * val zdt: Zoned = "2024-06-20 03:24:59[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-     * check(zdt.round(Pair(Unit.Minute, 10)).getOrElse { return Result.failure(it) } == date(2024, 6, 20).at(3, 20, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt: Zoned = when (val tryResult = "2024-06-20 03:24:59[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.round(Pair(Unit.Minute, 10))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 6, 20).at(3, 20, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun increment(increment: Long): ZonedRound = ZonedRound(round = this.round.increment(increment))
@@ -3425,12 +3578,12 @@ public open class ZonedRound(
      */
     public open fun round(zdt: Zoned): Result<Zoned, Error> {
         val start = zdt.datetime()
-        val dayLength = when (val tryResult = dayLength(start, zdt.timeZone().clone()).withContext({ err("failed to find length of day for {zdt}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
-        val end = when (val tryResult = this.round.round(dayLength, start)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val dayLength = when (val tryResult = dayLength(start, zdt.timeZone().clone()).withContext({ err("failed to find length of day for {zdt}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val end = when (val tryResult = this.round.round(dayLength, start)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         // Like in the ZonedWith API, in order to avoid small changes to clock
         // time hitting a 1 hour disambiguation shift, we use offset conflict
         // resolution to do our best to "prefer" the offset we already have.
-        val amb = when (val tryResult = OffsetConflict.PreferOffset.resolve(end, zdt.offset(), zdt.timeZone().clone())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val amb = when (val tryResult = OffsetConflict.PreferOffset.resolve(end, zdt.offset(), zdt.timeZone().clone())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return amb.compatible()
     }
 
@@ -3469,22 +3622,24 @@ public open class ZonedRound(
  * But with the builder, you can set values in any order:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  *
- * val zdt1 = date(2024, 10, 31).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * val zdt2 = zdt1.with().month(11).day(30).build().getOrElse { return Result.failure(it) }
- * check(zdt2 == date(2024, 11, 30).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
- * val zdt11 = date(2024, 4, 30).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * val zdt21 = zdt11.with().day(31).month(7).build().getOrElse { return Result.failure(it) }
- * check(zdt21 == date(2024, 7, 31).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+ * val zdt1 = when (val tryResult = date(2024, 10, 31).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdt2 = when (val tryResult = zdt1.with().month(11).day(30).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(zdt2 == when (val tryResult = date(2024, 11, 30).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * val zdt11 = when (val tryResult = date(2024, 4, 30).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdt21 = when (val tryResult = zdt11.with().day(31).month(7).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(zdt21 == when (val tryResult = date(2024, 7, 31).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  */
 public open class ZonedWith(
     public var original: Zoned,
     public var datetimeWith: DateTimeWith,
-    public var offset: Offset?,
-    public var disambiguation: Disambiguation,
-    public var offsetConflict: OffsetConflict,
+    internal var offset: Offset?,
+    internal var disambiguation: Disambiguation,
+    internal var offsetConflict: OffsetConflict,
 ) {
     public open fun clone(): ZonedWith = ZonedWith(original, datetimeWith, offset, disambiguation, offsetConflict)
 
@@ -3504,13 +3659,15 @@ public open class ZonedWith(
      * at noon:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2023, 1, 1).at(12, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.with().dayOfYearNoLeap(365).build().getOrElse { return Result.failure(it) } == date(2023, 12, 31).at(12, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2023, 1, 1).at(12, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.with().dayOfYearNoLeap(365).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2023, 12, 31).at(12, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // It also works with leap years for the same input:
-     * val zdt1 = date(2024, 1, 1).at(12, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt1.with().dayOfYearNoLeap(365).build().getOrElse { return Result.failure(it) } == date(2024, 12, 31).at(12, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt1 = when (val tryResult = date(2024, 1, 1).at(12, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt1.with().dayOfYearNoLeap(365).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 12, 31).at(12, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: error for invalid zoned datetime
@@ -3519,19 +3676,23 @@ public open class ZonedWith(
      * returned:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 11, 30).at(15, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 11, 30).at(15, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.with().day(31).build().isErr())
-     * val zdt1 = date(2024, 2, 29).at(15, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2024, 2, 29).at(15, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.with().year(2023).build().isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun build(): Result<Zoned, Error> {
-        val dt = when (val tryResult = this.datetimeWith.build()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
-        val (_, _, offset, timeZone) = this.original.intoParts()
+        val dt = when (val tryResult = this.datetimeWith.build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val tupleVal = this.original.intoParts()
+        val offset = tupleVal[2] as Offset
+        val timeZone = tupleVal[3] as TimeZone
         val offset1 = (this.offset ?: offset)
-        val ambiguous = when (val tryResult = this.offsetConflict.resolve(dt, offset1, timeZone)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val ambiguous = when (val tryResult = this.offsetConflict.resolve(dt, offset1, timeZone)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return ambiguous.disambiguate(this.disambiguation)
     }
 
@@ -3545,15 +3706,17 @@ public open class ZonedWith(
      * This shows how to create a new zoned datetime with a different date:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt1 = date(2005, 11, 5).at(15, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.with().date(date(2017, 10, 31)).build().getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2005, 11, 5).at(15, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.with().date(date(2017, 10, 31)).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // The date changes but the time remains the same.
-     * check(zdt2 == date(2017, 10, 31).at(15, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * check(zdt2 == when (val tryResult = date(2017, 10, 31).at(15, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun date(date: Date): ZonedWith = this.copy(datetimeWith = this.datetimeWith.date(date))
+    public open fun date(date: Date): ZonedWith = this.let { structBase4 -> ZonedWith(original = structBase4.original, datetimeWith = this.datetimeWith.date(date), offset = structBase4.offset, disambiguation = structBase4.disambiguation, offsetConflict = structBase4.offsetConflict) }
 
     /**
      * Set the hour, minute, second, millisecond, microsecond and nanosecond
@@ -3567,16 +3730,18 @@ public open class ZonedWith(
      * This shows how to create a new zoned datetime with a different time:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.civil.time
      *
-     * val zdt1 = date(2005, 11, 5).at(15, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.with().time(time(23, 59, 59, 123456789)).build().getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2005, 11, 5).at(15, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.with().time(time(23, 59, 59, 123456789)).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // The time changes but the date remains the same.
-     * check(zdt2 == date(2005, 11, 5).at(23, 59, 59, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * check(zdt2 == when (val tryResult = date(2005, 11, 5).at(23, 59, 59, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun time(time: Time): ZonedWith = this.copy(datetimeWith = this.datetimeWith.time(time))
+    public open fun time(time: Time): ZonedWith = this.let { structBase5 -> ZonedWith(original = structBase5.original, datetimeWith = this.datetimeWith.time(time), offset = structBase5.offset, disambiguation = structBase5.disambiguation, offsetConflict = structBase5.offsetConflict) }
 
     /**
      * Set the year field on a [Zoned].
@@ -3596,12 +3761,14 @@ public open class ZonedWith(
      * This shows how to create a new zoned datetime with a different year:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt1 = date(2005, 11, 5).at(15, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2005, 11, 5).at(15, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.year() == 2005)
-     * val zdt2 = zdt1.with().year(2007).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().year(2007).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.year() == 2007)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: only changing the year can fail
@@ -3610,13 +3777,15 @@ public open class ZonedWith(
      * `2023 - 02 - 29T01: 30: 00[America / NewYork]` is not:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 2, 29).at(1, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 2, 29).at(1, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.with().year(2023).build().isErr())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun year(year: Short): ZonedWith = this.copy(datetimeWith = this.datetimeWith.year(year))
+    public open fun year(year: Short): ZonedWith = this.let { structBase6 -> ZonedWith(original = structBase6.original, datetimeWith = this.datetimeWith.year(year), offset = structBase6.offset, disambiguation = structBase6.disambiguation, offsetConflict = structBase6.offsetConflict) }
 
     /**
      * Set the year of a zoned datetime via its era and its non-negative
@@ -3636,37 +3805,41 @@ public open class ZonedWith(
      * crate:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Era
      * import jiff.civil.date
      *
-     * val zdt1 = date(2005, 11, 5).at(8, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2005, 11, 5).at(8, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.year() == 2005)
-     * val zdt2 = zdt1.with().eraYear(2007, Era.CE).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().eraYear(2007, Era.CE).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.year() == 2007)
      * // CE years are always positive and can be at most 9999:
      * check(zdt1.with().eraYear(-5, Era.CE).build().isErr())
      * check(zdt1.with().eraYear(10000, Era.CE).build().isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * But `BCE` years always correspond to years less than or equal to `0`
      * in this crate:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Era
      * import jiff.civil.date
      *
-     * val zdt1 = date(-27, 7, 1).at(8, 22, 30, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(-27, 7, 1).at(8, 22, 30, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.year() == -27)
      * check(zdt1.eraYear() == Pair(28, Era.BCE))
-     * val zdt2 = zdt1.with().eraYear(509, Era.BCE).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().eraYear(509, Era.BCE).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.year() == -508)
      * check(zdt2.eraYear() == Pair(509, Era.BCE))
-     * val zdt21 = zdt1.with().eraYear(10000, Era.BCE).build().getOrElse { return Result.failure(it) }
+     * val zdt21 = when (val tryResult = zdt1.with().eraYear(10000, Era.BCE).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt21.year() == -9999)
      * check(zdt21.eraYear() == Pair(10000, Era.BCE))
      * // BCE years are always positive and can be at most 10000:
      * check(zdt1.with().eraYear(-5, Era.BCE).build().isErr())
      * check(zdt1.with().eraYear(10001, Era.BCE).build().isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: overrides `ZonedWith.year`
@@ -3675,27 +3848,31 @@ public open class ZonedWith(
      * option:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Era
      * import jiff.civil.date
      *
-     * val zdt1 = date(2024, 7, 2).at(10, 27, 10, 123).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.with().year(2000).eraYear(1900, Era.CE).build().getOrElse { return Result.failure(it) }
-     * check(zdt2 == date(1900, 7, 2).at(10, 27, 10, 123).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt1 = when (val tryResult = date(2024, 7, 2).at(10, 27, 10, 123).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.with().year(2000).eraYear(1900, Era.CE).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(zdt2 == when (val tryResult = date(1900, 7, 2).at(10, 27, 10, 123).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * Similarly, `ZonedWith.year` will override any previous call to
      * `ZonedWith.eraYear`:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.Era
      * import jiff.civil.date
      *
-     * val zdt1 = date(2024, 7, 2).at(19, 0, 1, 1).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.with().eraYear(1900, Era.CE).year(2000).build().getOrElse { return Result.failure(it) }
-     * check(zdt2 == date(2000, 7, 2).at(19, 0, 1, 1).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt1 = when (val tryResult = date(2024, 7, 2).at(19, 0, 1, 1).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.with().eraYear(1900, Era.CE).year(2000).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(zdt2 == when (val tryResult = date(2000, 7, 2).at(19, 0, 1, 1).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun eraYear(year: Short, era: Era): ZonedWith = this.copy(datetimeWith = this.datetimeWith.eraYear(year, era))
+    public open fun eraYear(year: Short, era: Era): ZonedWith = this.let { structBase7 -> ZonedWith(original = structBase7.original, datetimeWith = this.datetimeWith.eraYear(year, era), offset = structBase7.offset, disambiguation = structBase7.disambiguation, offsetConflict = structBase7.offsetConflict) }
 
     /**
      * Set the month field on a [Zoned].
@@ -3715,12 +3892,14 @@ public open class ZonedWith(
      * This shows how to create a new zoned datetime with a different month:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt1 = date(2005, 11, 5).at(18, 3, 59, 123456789).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2005, 11, 5).at(18, 3, 59, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.month() == 11)
-     * val zdt2 = zdt1.with().month(6).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().month(6).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.month() == 6)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: only changing the month can fail
@@ -3729,13 +3908,15 @@ public open class ZonedWith(
      * `2024 - 11 - 31T00: 00: 00[America / NewYork]` is not:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 10, 31).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 10, 31).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.with().month(11).build().isErr())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun month(month: Byte): ZonedWith = this.copy(datetimeWith = this.datetimeWith.month(month))
+    public open fun month(month: Byte): ZonedWith = this.let { structBase8 -> ZonedWith(original = structBase8.original, datetimeWith = this.datetimeWith.month(month), offset = structBase8.offset, disambiguation = structBase8.disambiguation, offsetConflict = structBase8.offsetConflict) }
 
     /**
      * Set the day field on a [Zoned].
@@ -3755,14 +3936,16 @@ public open class ZonedWith(
      * This shows some examples of setting the day, including a leap day:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt1 = date(2024, 2, 5).at(21, 59, 1, 999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2024, 2, 5).at(21, 59, 1, 999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.day() == 5)
-     * val zdt2 = zdt1.with().day(10).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().day(10).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.day() == 10)
-     * val zdt3 = zdt1.with().day(29).build().getOrElse { return Result.failure(it) }
+     * val zdt3 = when (val tryResult = zdt1.with().day(29).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt3.day() == 29)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: changing only the day can fail
@@ -3770,17 +3953,19 @@ public open class ZonedWith(
      * This shows some examples that will fail:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt1 = date(2023, 2, 5).at(22, 58, 58, 9999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(2023, 2, 5).at(22, 58, 58, 9999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // 2023 is not a leap year
      * check(zdt1.with().day(29).build().isErr())
      * // September has 30 days, not 31.
-     * val zdt11 = date(2023, 9, 5).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt11 = when (val tryResult = date(2023, 9, 5).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt11.with().day(31).build().isErr())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun day(day: Byte): ZonedWith = this.copy(datetimeWith = this.datetimeWith.day(day))
+    public open fun day(day: Byte): ZonedWith = this.let { structBase9 -> ZonedWith(original = structBase9.original, datetimeWith = this.datetimeWith.day(day), offset = structBase9.offset, disambiguation = structBase9.disambiguation, offsetConflict = structBase9.offsetConflict) }
 
     /**
      * Set the day field on a [Zoned] via the ordinal number of a day
@@ -3806,35 +3991,41 @@ public open class ZonedWith(
      * to February 29:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.with().dayOfYear(60).build().getOrElse { return Result.failure(it) } == date(2024, 2, 29).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2024, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.with().dayOfYear(60).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 2, 29).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * But for non-leap years, day 60 is March 1:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2023, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.with().dayOfYear(60).build().getOrElse { return Result.failure(it) } == date(2023, 3, 1).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2023, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.with().dayOfYear(60).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2023, 3, 1).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * And using `366` for a non-leap year will result in an error, since
      * non-leap years only have 365 days:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2023, 1, 1).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2023, 1, 1).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.with().dayOfYear(366).build().isErr())
      * // The maximal year is not a leap year, so it returns an error too.
-     * val zdt1 = date(9999, 1, 1).at(0, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = date(9999, 1, 1).at(0, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.with().dayOfYear(366).build().isErr())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun dayOfYear(day: Short): ZonedWith = this.copy(datetimeWith = this.datetimeWith.dayOfYear(day))
+    public open fun dayOfYear(day: Short): ZonedWith = this.let { structBase10 -> ZonedWith(original = structBase10.original, datetimeWith = this.datetimeWith.dayOfYear(day), offset = structBase10.offset, disambiguation = structBase10.disambiguation, offsetConflict = structBase10.offsetConflict) }
 
     /**
      * Set the day field on a [Zoned] via the ordinal number of a day
@@ -3862,43 +4053,51 @@ public open class ZonedWith(
      * whether the year is a leap year or not:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2023, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.with().dayOfYearNoLeap(60).build().getOrElse { return Result.failure(it) } == date(2023, 3, 1).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) })
-     * val zdt1 = date(2024, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt1.with().dayOfYearNoLeap(60).build().getOrElse { return Result.failure(it) } == date(2024, 3, 1).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2023, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.with().dayOfYearNoLeap(60).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2023, 3, 1).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * val zdt1 = when (val tryResult = date(2024, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt1.with().dayOfYearNoLeap(60).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 3, 1).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * And using `365` for any year will always yield the last day of the
      * year:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
+     * import jiff.tz.Offset
+     * import jiff.tz.TimeZone
      *
-     * val zdt = date(2023, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt.with().dayOfYearNoLeap(365).build().getOrElse { return Result.failure(it) } == zdt.lastOfYear().getOrElse { return Result.failure(it) })
-     * val zdt1 = date(2024, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(zdt1.with().dayOfYearNoLeap(365).build().getOrElse { return Result.failure(it) } == zdt1.lastOfYear().getOrElse { return Result.failure(it) })
+     * val zdt = when (val tryResult = date(2023, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt.with().dayOfYearNoLeap(365).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = zdt.lastOfYear()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * val zdt1 = when (val tryResult = date(2024, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt1.with().dayOfYearNoLeap(365).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = zdt1.lastOfYear()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // Careful at the boundaries. The last day of the year isn't
      * // representable with all time zones. For example:
-     * val zdt2 = date(9999, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = date(9999, 1, 1).at(23, 59, 59, 999999999).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.with().dayOfYearNoLeap(365).build().isErr())
      * // But with other time zones, it works okay:
-     * val zdt3 = date(9999, 1, 1).at(23, 59, 59, 999999999).toZoned(TimeZone.fixed(Offset.MAX)).getOrElse { return Result.failure(it) }
-     * check(zdt3.with().dayOfYearNoLeap(365).build().getOrElse { return Result.failure(it) } == zdt3.lastOfYear().getOrElse { return Result.failure(it) })
+     * val zdt3 = when (val tryResult = date(9999, 1, 1).at(23, 59, 59, 999999999).toZoned(TimeZone.fixed(Offset.MAX))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = zdt3.with().dayOfYearNoLeap(365).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = zdt3.lastOfYear()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      *
      * A value of `366` is out of bounds, even for leap years:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      *
-     * val zdt = date(2024, 1, 1).at(5, 30, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 1, 1).at(5, 30, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.with().dayOfYearNoLeap(366).build().isErr())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun dayOfYearNoLeap(day: Short): ZonedWith = this.copy(datetimeWith = this.datetimeWith.dayOfYearNoLeap(day))
+    public open fun dayOfYearNoLeap(day: Short): ZonedWith = this.let { structBase11 -> ZonedWith(original = structBase11.original, datetimeWith = this.datetimeWith.dayOfYearNoLeap(day), offset = structBase11.offset, disambiguation = structBase11.disambiguation, offsetConflict = structBase11.offsetConflict) }
 
     /**
      * Set the hour field on a [Zoned].
@@ -3915,15 +4114,17 @@ public open class ZonedWith(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
-     * val zdt1 = time(15, 21, 59, 0).on(2010, 6, 1).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = time(15, 21, 59, 0).on(2010, 6, 1).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.hour() == 15)
-     * val zdt2 = zdt1.with().hour(3).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().hour(3).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.hour() == 3)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun hour(hour: Byte): ZonedWith = this.copy(datetimeWith = this.datetimeWith.hour(hour))
+    public open fun hour(hour: Byte): ZonedWith = this.let { structBase12 -> ZonedWith(original = structBase12.original, datetimeWith = this.datetimeWith.hour(hour), offset = structBase12.offset, disambiguation = structBase12.disambiguation, offsetConflict = structBase12.offsetConflict) }
 
     /**
      * Set the minute field on a [Zoned].
@@ -3940,15 +4141,17 @@ public open class ZonedWith(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
-     * val zdt1 = time(15, 21, 59, 0).on(2010, 6, 1).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = time(15, 21, 59, 0).on(2010, 6, 1).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.minute() == 21)
-     * val zdt2 = zdt1.with().minute(3).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().minute(3).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.minute() == 3)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun minute(minute: Byte): ZonedWith = this.copy(datetimeWith = this.datetimeWith.minute(minute))
+    public open fun minute(minute: Byte): ZonedWith = this.let { structBase13 -> ZonedWith(original = structBase13.original, datetimeWith = this.datetimeWith.minute(minute), offset = structBase13.offset, disambiguation = structBase13.disambiguation, offsetConflict = structBase13.offsetConflict) }
 
     /**
      * Set the second field on a [Zoned].
@@ -3965,15 +4168,17 @@ public open class ZonedWith(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
-     * val zdt1 = time(15, 21, 59, 0).on(2010, 6, 1).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = time(15, 21, 59, 0).on(2010, 6, 1).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt1.second() == 59)
-     * val zdt2 = zdt1.with().second(3).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().second(3).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.second() == 3)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun second(second: Byte): ZonedWith = this.copy(datetimeWith = this.datetimeWith.second(second))
+    public open fun second(second: Byte): ZonedWith = this.let { structBase14 -> ZonedWith(original = structBase14.original, datetimeWith = this.datetimeWith.second(second), offset = structBase14.offset, disambiguation = structBase14.disambiguation, offsetConflict = structBase14.offsetConflict) }
 
     /**
      * Set the millisecond field on a [Zoned].
@@ -3999,14 +4204,16 @@ public open class ZonedWith(
      * [Zoned.subsecNanosecond]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
-     * val zdt1 = time(15, 21, 35, 0).on(2010, 6, 1).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.with().millisecond(123).build().getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = time(15, 21, 35, 0).on(2010, 6, 1).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.with().millisecond(123).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.subsecNanosecond() == 123000000)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun millisecond(millisecond: Short): ZonedWith = this.copy(datetimeWith = this.datetimeWith.millisecond(millisecond))
+    public open fun millisecond(millisecond: Short): ZonedWith = this.let { structBase15 -> ZonedWith(original = structBase15.original, datetimeWith = this.datetimeWith.millisecond(millisecond), offset = structBase15.offset, disambiguation = structBase15.disambiguation, offsetConflict = structBase15.offsetConflict) }
 
     /**
      * Set the microsecond field on a [Zoned].
@@ -4032,14 +4239,16 @@ public open class ZonedWith(
      * [Zoned.subsecNanosecond]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
-     * val zdt1 = time(15, 21, 35, 0).on(2010, 6, 1).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.with().microsecond(123).build().getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = time(15, 21, 35, 0).on(2010, 6, 1).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.with().microsecond(123).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.subsecNanosecond() == 123000)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun microsecond(microsecond: Short): ZonedWith = this.copy(datetimeWith = this.datetimeWith.microsecond(microsecond))
+    public open fun microsecond(microsecond: Short): ZonedWith = this.let { structBase16 -> ZonedWith(original = structBase16.original, datetimeWith = this.datetimeWith.microsecond(microsecond), offset = structBase16.offset, disambiguation = structBase16.disambiguation, offsetConflict = structBase16.offsetConflict) }
 
     /**
      * Set the nanosecond field on a [Zoned].
@@ -4065,14 +4274,16 @@ public open class ZonedWith(
      * [Zoned.subsecNanosecond]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
-     * val zdt1 = time(15, 21, 35, 0).on(2010, 6, 1).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.with().nanosecond(123).build().getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = time(15, 21, 35, 0).on(2010, 6, 1).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.with().nanosecond(123).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.subsecNanosecond() == 123)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun nanosecond(nanosecond: Short): ZonedWith = this.copy(datetimeWith = this.datetimeWith.nanosecond(nanosecond))
+    public open fun nanosecond(nanosecond: Short): ZonedWith = this.let { structBase17 -> ZonedWith(original = structBase17.original, datetimeWith = this.datetimeWith.nanosecond(nanosecond), offset = structBase17.offset, disambiguation = structBase17.disambiguation, offsetConflict = structBase17.offsetConflict) }
 
     /**
      * Set the subsecond nanosecond field on a [Zoned].
@@ -4101,16 +4312,18 @@ public open class ZonedWith(
      * with subsecond nanoseconds and its individual subsecond fields:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.time
      *
-     * val zdt1 = time(15, 21, 35, 0).on(2010, 6, 1).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.with().subsecNanosecond(123456789).build().getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = time(15, 21, 35, 0).on(2010, 6, 1).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.with().subsecNanosecond(123456789).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.millisecond() == 123)
      * check(zdt2.microsecond() == 456)
      * check(zdt2.nanosecond() == 789)
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun subsecNanosecond(subsecNanosecond: Int): ZonedWith = this.copy(datetimeWith = this.datetimeWith.subsecNanosecond(subsecNanosecond))
+    public open fun subsecNanosecond(subsecNanosecond: Int): ZonedWith = this.let { structBase18 -> ZonedWith(original = structBase18.original, datetimeWith = this.datetimeWith.subsecNanosecond(subsecNanosecond), offset = structBase18.offset, disambiguation = structBase18.disambiguation, offsetConflict = structBase18.offsetConflict) }
 
     /**
      * Set the offset to use in the new zoned datetime.
@@ -4134,24 +4347,28 @@ public open class ZonedWith(
      * offset to flip it to the second time 1 o'clock appeared on the clock:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      * import jiff.tz
+     * import jiff.tz.Disambiguation
+     * import jiff.tz.offset
      *
-     * val zdt1: Zoned = "2024-11-03 01:30-04[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-     * val zdt2 = zdt1.with().offset(tz.offset(-5)).build().getOrElse { return Result.failure(it) }
+     * val zdt1: Zoned = when (val tryResult = "2024-11-03 01:30-04[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val zdt2 = when (val tryResult = zdt1.with().offset(offset(-5)).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.toString() == "2024-11-03T01:30:00-05:00[America/NewYork]")
      * // If we use an invalid offset for the America/NewYork time zone,
      * // then it will be ignored and the disambiguation strategy set will
      * // be used.
-     * val zdt3 = zdt1.with().offset(tz.offset(-12)).build().getOrElse { return Result.failure(it) }
+     * val zdt3 = when (val tryResult = zdt1.with().offset(offset(-12)).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt3.toString() == "2024-11-03T01:30:00-04:00[America/NewYork]")
      * // But we could change the disambiguation strategy to reject such
      * // cases!
-     * val result = zdt1.with().offset(tz.offset(-12)).disambiguation(tz.Disambiguation.Reject).build()
+     * val result = zdt1.with().offset(offset(-12)).disambiguation(Disambiguation.Reject).build()
      * check(result.isErr())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun offset(offset: Offset): ZonedWith = this.copy(offset = offset)
+    public open fun offset(offset: Offset): ZonedWith = this.let { structBase19 -> ZonedWith(original = structBase19.original, datetimeWith = structBase19.datetimeWith, offset = offset, disambiguation = structBase19.disambiguation, offsetConflict = structBase19.offsetConflict) }
 
     /**
      * Set the conflict resolution strategy for when an offset is inconsistent
@@ -4168,23 +4385,25 @@ public open class ZonedWith(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      *
      * // Set to the "second" time 1:30 is on the clocks in New York on
      * // 2024-11-03. The offset in the datetime string makes this
      * // unambiguous.
-     * val zdt1 = "2024-11-03T01:30-05[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = "2024-11-03T01:30-05[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Now we change the minute field:
-     * val zdt2 = zdt1.with().minute(34).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().minute(34).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.toString() == "2024-11-03T01:34:00-05:00[America/NewYork]")
      * // But note that if we change the clock time such that the previous
      * // offset is no longer valid (by moving back before DST ended), then
      * // the default strategy will automatically adapt and change the offset.
-     * val zdt21 = zdt1.with().hour(0).build().getOrElse { return Result.failure(it) }
+     * val zdt21 = when (val tryResult = zdt1.with().hour(0).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt21.toString() == "2024-11-03T00:30:00-04:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun offsetConflict(strategy: OffsetConflict): ZonedWith = this.copy(offsetConflict = strategy)
+    public open fun offsetConflict(strategy: OffsetConflict): ZonedWith = this.let { structBase20 -> ZonedWith(original = structBase20.original, datetimeWith = structBase20.datetimeWith, offset = structBase20.offset, disambiguation = structBase20.disambiguation, offsetConflict = strategy) }
 
     /**
      * Set the disambiguation strategy for when a zoned datetime falls into a
@@ -4218,25 +4437,29 @@ public open class ZonedWith(
      * civil time.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Zoned
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.Disambiguation
+     * import jiff.tz.offset
      *
      * // This datetime is unambiguous...
-     * val zdt1 = "1943-06-02T02:05[Pacific/Honolulu]".parse<Zoned>().getOrElse { return Result.failure(it) }
+     * val zdt1 = when (val tryResult = "1943-06-02T02:05[Pacific/Honolulu]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // but... 02:05 didn't exist on clocks on 1947-06-08.
-     * val zdt2 = zdt1.with().disambiguation(tz.Disambiguation.Later).year(1947).day(8).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().disambiguation(Disambiguation.Later).year(1947).day(8).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Our parser is configured to select the later time, so we jump to
      * // 02:35. But if we used `Disambiguation.Earlier`, then we'd get
      * // 01:35.
      * check(zdt2.datetime() == date(1947, 6, 8).at(2, 35, 0, 0))
-     * check(zdt2.offset() == tz.offset(-10))
+     * check(zdt2.offset() == offset(-10))
      * // If we subtract 10 minutes from 02:35, notice that we (correctly)
      * // jump to 01:55 *and* our offset is corrected to -10:30.
-     * val zdt3 = zdt2.checkedSub(10.minutes()).getOrElse { return Result.failure(it) }
+     * val zdt3 = when (val tryResult = zdt2.checkedSub(10.minutes())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt3.datetime() == date(1947, 6, 8).at(1, 55, 0, 0))
-     * check(zdt3.offset() == tz.offset(-10).saturatingSub(30.minutes()))
+     * check(zdt3.offset() == offset(-10).saturatingSub(30.minutes()))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: offset conflict resolution and disambiguation
@@ -4246,17 +4469,21 @@ public open class ZonedWith(
      * [OffsetConflict.PreferOffset]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.Disambiguation
+     * import jiff.tz.offset
      *
      * // This datetime is unambiguous.
-     * val zdt1 = "2024-03-11T02:05[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
-     * check(zdt1.offset() == tz.offset(-4))
+     * val zdt1 = when (val tryResult = "2024-03-11T02:05[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(zdt1.offset() == offset(-4))
      * // But the same time on March 10 is ambiguous because there is a gap!
-     * val zdt2 = zdt1.with().disambiguation(tz.Disambiguation.Earlier).day(10).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().disambiguation(Disambiguation.Earlier).day(10).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.datetime() == date(2024, 3, 10).at(1, 5, 0, 0))
-     * check(zdt2.offset() == tz.offset(-5))
+     * check(zdt2.offset() == offset(-5))
+     * return Result.Ok(Unit)
      * ```
      *
      * Namely, while we started with an offset of `- 04`, it (along with all
@@ -4269,17 +4496,20 @@ public open class ZonedWith(
      * time after the gap:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.offset
      *
      * // This datetime is unambiguous.
-     * val zdt1 = "2024-03-11T02:05[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
-     * check(zdt1.offset() == tz.offset(-4))
+     * val zdt1 = when (val tryResult = "2024-03-11T02:05[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(zdt1.offset() == offset(-4))
      * // But the same time on March 10 is ambiguous because there is a gap!
-     * val zdt2 = zdt1.with().day(10).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().day(10).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt2.datetime() == date(2024, 3, 10).at(3, 5, 0, 0))
-     * check(zdt2.offset() == tz.offset(-4))
+     * check(zdt2.offset() == offset(-4))
+     * return Result.Ok(Unit)
      * ```
      *
      * Alternatively, one can choose to always respect the offset, and thus
@@ -4288,23 +4518,27 @@ public open class ZonedWith(
      * performed:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Zoned
      * import jiff.civil.date
      * import jiff.tz
+     * import jiff.tz.OffsetConflict
+     * import jiff.tz.offset
      *
      * // This datetime is unambiguous. But `2024 - 03 - 10T02: 05` is!
-     * val zdt1 = "2024-03-11T02:05[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
-     * check(zdt1.offset() == tz.offset(-4))
+     * val zdt1 = when (val tryResult = "2024-03-11T02:05[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(zdt1.offset() == offset(-4))
      * // But the same time on March 10 is ambiguous because there is a gap!
-     * val zdt2 = zdt1.with().offsetConflict(tz.OffsetConflict.AlwaysOffset).day(10).build().getOrElse { return Result.failure(it) }
+     * val zdt2 = when (val tryResult = zdt1.with().offsetConflict(OffsetConflict.AlwaysOffset).day(10).build()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Why do we get this result? Because `2024 - 03 - 10T02: 05 - 04` is
      * // `2024 - 03 - 10T06: 05Z`. And in `America / NewYork`, the civil time
      * // for that timestamp is `2024 - 03 - 10T01: 05 - 05`.
      * check(zdt2.datetime() == date(2024, 3, 10).at(1, 5, 0, 0))
-     * check(zdt2.offset() == tz.offset(-5))
+     * check(zdt2.offset() == offset(-5))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun disambiguation(strategy: Disambiguation): ZonedWith = this.copy(disambiguation = strategy)
+    public open fun disambiguation(strategy: Disambiguation): ZonedWith = this.let { structBase21 -> ZonedWith(original = structBase21.original, datetimeWith = structBase21.datetimeWith, offset = structBase21.offset, disambiguation = strategy, offsetConflict = structBase21.offsetConflict) }
 
     public companion object {
         public fun new(original: Zoned): ZonedWith {
@@ -4314,7 +4548,7 @@ public open class ZonedWith(
     }
 }
 
-public fun dayLength(dt: DateTime, tz: TimeZone): Result<ZonedDayNanoseconds, Error> {
+internal fun dayLength(dt: DateTime, tz: TimeZone): Result<ZonedDayNanoseconds, Error> {
     // Note: We should be doing this with a &TimeZone, but will need a
     // refactor so that we do zone-aware arithmetic using just a Timestamp and
     // a &TimeZone.
@@ -4323,14 +4557,14 @@ public fun dayLength(dt: DateTime, tz: TimeZone): Result<ZonedDayNanoseconds, Er
         when (val tryResult = dt.startOfDay().toZoned(tz).withContext({
             val tzname = tz2.diagnosticName()
             err("failed to find start of day for {dt} in time zone {tzname}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<ZonedDayNanoseconds, Error>(tryResult.errValue()) }
-    val end = when (val tryResult = start.checkedAdd(Span.new().daysRanged(C(1))).withContext({ err("failed to add 1 day to {start} to find length of day") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<ZonedDayNanoseconds, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<ZonedDayNanoseconds, Error>(tryResult.errValue()) }
+    val end = when (val tryResult = start.checkedAdd(Span.new().daysRanged(c(1L))).withContext({ err("failed to add 1 day to {start} to find length of day") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<ZonedDayNanoseconds, Error>(tryResult.errValue()) }
     val span =
         when (val tryResult = start.timestamp().until(Pair(Unit.Nanosecond, end.timestamp())).withContext({
             err("failed to compute span in nanoseconds from {start} until {end}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<ZonedDayNanoseconds, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<ZonedDayNanoseconds, Error>(tryResult.errValue()) }
     val nanos = span.getNanosecondsRanged()
-    return ZonedDayNanoseconds.tryRfrom("nanoseconds-per-zoned-day", nanos).withContext({
+    return Ri64.tryRfrom("nanoseconds-per-zoned-day", nanos).withContext({
         err("failed to convert span between {start} until {end} to nanoseconds")
     })
 }

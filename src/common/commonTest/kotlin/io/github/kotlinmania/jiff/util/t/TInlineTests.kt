@@ -2,7 +2,7 @@
 package io.github.kotlinmania.jiff.util.t
 
 import io.github.kotlinmania.jiff.util.rangeint.Ri64
-import io.github.kotlinmania.rustlang.core.cmp.Ordering.*
+import io.github.kotlinmania.rustlang.core.cmp.Ordering
 
 public class TInlineTests {
     @kotlin.test.Test

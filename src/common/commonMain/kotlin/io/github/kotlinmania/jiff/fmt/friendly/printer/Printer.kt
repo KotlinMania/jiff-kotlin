@@ -8,6 +8,7 @@ import io.github.kotlinmania.jiff.fmt.util.FractionalFormatter
 import io.github.kotlinmania.jiff.signedduration.SignedDuration
 import io.github.kotlinmania.jiff.span.Span
 import io.github.kotlinmania.jiff.span.Unit
+import io.github.kotlinmania.jiff.util.libm.abs
 import io.github.kotlinmania.rustlang.core.I128
 import io.github.kotlinmania.rustlang.core.convert.num.from
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
@@ -114,7 +115,7 @@ public sealed class Designator {
 
     public fun toUByte(): UByte = kmDiscriminant().toUByte()
 
-    public fun toShort(): Short = kmDiscriminant().toShort()
+    public fun toShort(): kotlin.Short = kmDiscriminant().toShort()
 
     public fun toUShort(): UShort = kmDiscriminant().toUShort()
 
@@ -477,13 +478,14 @@ public fun fromUnit(u: FractionalUnit) {
  * formatting for both [SignedDuration] and [Span]:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
  * import jiff.SignedDuration
  * import jiff.ToSpan
  *
  * val span = 1.year().months(2).hours(15).seconds(30).nanoseconds(1)
- * check("$span" == "1y 2mo 15h 30s 1ns")
+ * check(RustAllocString.from("$span") == "1y 2mo 15h 30s 1ns")
  * val sdur = SignedDuration.new(15 * 60 * 60 + 30, 1)
- * check("$sdur" == "15h 30s 1ns")
+ * check(RustAllocString.from("$sdur") == "15h 30s 1ns")
  * ```
  *
  * # Example: variety of formatting configurations
@@ -537,15 +539,15 @@ public fun fromUnit(u: FractionalUnit) {
  * ```
  */
 public open class SpanPrinter(
-    public var designator: Designator,
-    public var spacing: Spacing,
-    public var direction: Direction,
-    public var fractional: FractionalUnit?,
-    public var commaAfterDesignator: Boolean,
+    internal var designator: Designator,
+    internal var spacing: Spacing,
+    internal var direction: Direction,
+    internal var fractional: FractionalUnit?,
+    internal var commaAfterDesignator: Boolean,
     public var hms: Boolean,
-    public var padding: UByte?,
-    public var precision: UByte?,
-    public var zeroUnit: Unit,
+    internal var padding: UByte?,
+    internal var precision: UByte?,
+    internal var zeroUnit: Unit,
 ) {
     public open fun clone(): SpanPrinter = SpanPrinter(designator, spacing, direction, fractional, commaAfterDesignator, hms, padding, precision, zeroUnit)
 
@@ -575,7 +577,7 @@ public open class SpanPrinter(
      * check(printer2.spanToString(span) == "1year 2months")
      * ```
      */
-    public open fun designator(designator: Designator): SpanPrinter = this.copy(designator = designator)
+    public open fun designator(designator: Designator): SpanPrinter = this.let { structBase0 -> SpanPrinter(designator = designator, spacing = structBase0.spacing, direction = structBase0.direction, fractional = structBase0.fractional, commaAfterDesignator = structBase0.commaAfterDesignator, hms = structBase0.hms, padding = structBase0.padding, precision = structBase0.precision, zeroUnit = structBase0.zeroUnit) }
 
     /**
      * Configures the spacing between the units and the designator labels.
@@ -628,7 +630,7 @@ public open class SpanPrinter(
      * check(printer.spanToString(span) == "1y2mo 15:00:00")
      * ```
      */
-    public open fun spacing(spacing: Spacing): SpanPrinter = this.copy(spacing = spacing)
+    public open fun spacing(spacing: Spacing): SpanPrinter = this.let { structBase1 -> SpanPrinter(designator = structBase1.designator, spacing = spacing, direction = structBase1.direction, fractional = structBase1.fractional, commaAfterDesignator = structBase1.commaAfterDesignator, hms = structBase1.hms, padding = structBase1.padding, precision = structBase1.precision, zeroUnit = structBase1.zeroUnit) }
 
     /**
      * Configures how and when the sign for the duration is written.
@@ -654,7 +656,7 @@ public open class SpanPrinter(
      * check(printer1.durationToString(duration) == "-1s")
      * ```
      */
-    public open fun direction(direction: Direction): SpanPrinter = this.copy(direction = direction)
+    public open fun direction(direction: Direction): SpanPrinter = this.let { structBase2 -> SpanPrinter(designator = structBase2.designator, spacing = structBase2.spacing, direction = direction, fractional = structBase2.fractional, commaAfterDesignator = structBase2.commaAfterDesignator, hms = structBase2.hms, padding = structBase2.padding, precision = structBase2.precision, zeroUnit = structBase2.zeroUnit) }
 
     /**
      * Enable fractional formatting for the given unit.
@@ -701,7 +703,7 @@ public open class SpanPrinter(
      * check(printer1.durationToString(duration) == "0m")
      * ```
      */
-    public open fun fractional(unit: FractionalUnit?): SpanPrinter = this.copy(fractional = unit)
+    public open fun fractional(unit: FractionalUnit?): SpanPrinter = this.let { structBase3 -> SpanPrinter(designator = structBase3.designator, spacing = structBase3.spacing, direction = structBase3.direction, fractional = unit, commaAfterDesignator = structBase3.commaAfterDesignator, hms = structBase3.hms, padding = structBase3.padding, precision = structBase3.precision, zeroUnit = structBase3.zeroUnit) }
 
     /**
      * When enabled, commas are written after unit designators.
@@ -721,7 +723,7 @@ public open class SpanPrinter(
      * check(PRINTER.spanToString(span) == "5 years, 3 months, 123 milliseconds")
      * ```
      */
-    public open fun commaAfterDesignator(yes: Boolean): SpanPrinter = this.copy(commaAfterDesignator = yes)
+    public open fun commaAfterDesignator(yes: Boolean): SpanPrinter = this.let { structBase4 -> SpanPrinter(designator = structBase4.designator, spacing = structBase4.spacing, direction = structBase4.direction, fractional = structBase4.fractional, commaAfterDesignator = yes, hms = structBase4.hms, padding = structBase4.padding, precision = structBase4.precision, zeroUnit = structBase4.zeroUnit) }
 
     /**
      * Formats the span or duration into a `HH: MM: SS[.fffffffff]` format.
@@ -816,7 +818,7 @@ public open class SpanPrinter(
      * affords the flexibility of controlling precisely what the unit values
      * are.
      */
-    public open fun hoursMinutesSeconds(yes: Boolean): SpanPrinter = this.copy(hms = yes)
+    public open fun hoursMinutesSeconds(yes: Boolean): SpanPrinter = this.let { structBase5 -> SpanPrinter(designator = structBase5.designator, spacing = structBase5.spacing, direction = structBase5.direction, fractional = structBase5.fractional, commaAfterDesignator = structBase5.commaAfterDesignator, hms = yes, padding = structBase5.padding, precision = structBase5.precision, zeroUnit = structBase5.zeroUnit) }
 
     /**
      * The padding to use when writing unit values.
@@ -861,7 +863,7 @@ public open class SpanPrinter(
      * check(printer2.spanToString(1.day().hours(1)) == "1d 01:00:00")
      * ```
      */
-    public open fun padding(digits: UByte): SpanPrinter = this.copy(padding = digits)
+    public open fun padding(digits: UByte): SpanPrinter = this.let { structBase6 -> SpanPrinter(designator = structBase6.designator, spacing = structBase6.spacing, direction = structBase6.direction, fractional = structBase6.fractional, commaAfterDesignator = structBase6.commaAfterDesignator, hms = structBase6.hms, padding = digits, precision = structBase6.precision, zeroUnit = structBase6.zeroUnit) }
 
     /**
      * The precision to use when writing fractional unit values.
@@ -904,7 +906,7 @@ public open class SpanPrinter(
      * check(printer3.spanToString(span1) == "1.001s")
      * ```
      */
-    public open fun precision(precision: UByte?): SpanPrinter = this.copy(precision = precision)
+    public open fun precision(precision: UByte?): SpanPrinter = this.let { structBase7 -> SpanPrinter(designator = structBase7.designator, spacing = structBase7.spacing, direction = structBase7.direction, fractional = structBase7.fractional, commaAfterDesignator = structBase7.commaAfterDesignator, hms = structBase7.hms, padding = structBase7.padding, precision = precision, zeroUnit = structBase7.zeroUnit) }
 
     /**
      * Sets the unit to use when printing a duration that is zero.
@@ -917,6 +919,7 @@ public open class SpanPrinter(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.fmt.friendly.FractionalUnit
@@ -936,11 +939,12 @@ public open class SpanPrinter(
      * // unit you're using.
      * val printer3 = SpanPrinter.new().zeroUnit(Unit.Minute)
      * val span = 5.hours().minutes(30).seconds(59)
-     * val rounded = span.round(Unit.Minute).getOrElse { return Result.failure(it) }
+     * val rounded = when (val tryResult = span.round(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(printer3.spanToString(rounded) == "5h 31m")
      * val span1 = 5.seconds()
-     * val rounded1 = span1.round(Unit.Minute).getOrElse { return Result.failure(it) }
+     * val rounded1 = when (val tryResult = span1.round(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(printer3.spanToString(rounded1) == "0m")
+     * return Result.Ok(Unit)
      * ```
      *
      * The same applies for `SignedDuration`:
@@ -958,65 +962,7 @@ public open class SpanPrinter(
      * check(printer1.durationToString(SignedDuration.ZERO) == "0m")
      * ```
      */
-    public open fun zeroUnit(unit: Unit): SpanPrinter = this.copy(zeroUnit = unit)
-
-    /**
-     * Format a `Span` into a string using the "friendly" format.
-     *
-     * This is a convenience routine for [SpanPrinter.printSpan] with a
-     * `String`.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import jiff.ToSpan
-     * import jiff.fmt.friendly.SpanPrinter
-     *
-     * var PRINTER: SpanPrinter = SpanPrinter.new()
-     * val span = 3.years().months(5)
-     * check(PRINTER.spanToString(span) == "3y 5mo")
-     * ```
-     */
-    @kotlin.test.Test
-    public open fun spanToString(span: Span): String {
-        val buf = ""
-        // OK because writing to `String` never fails.
-        this.printSpan(span, buf).unwrap()
-        return buf
-    }
-
-    /**
-     * Format a `SignedDuration` into a string using the "friendly" format.
-     *
-     * This balances the units of the duration up to at most hours
-     * automatically.
-     *
-     * This is a convenience routine for [SpanPrinter.printDuration] with
-     * a `String`.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import jiff.SignedDuration
-     * import jiff.fmt.friendly.FractionalUnit
-     * import jiff.fmt.friendly.SpanPrinter
-     *
-     * var PRINTER: SpanPrinter = SpanPrinter.new()
-     * // Or, if you prefer fractional seconds:
-     * var PRINTER_FRACTIONAL: SpanPrinter = SpanPrinter.new().fractional(FractionalUnit.Second)
-     * val dur = SignedDuration.new(86525, 123000789)
-     * check(PRINTER.durationToString(dur) == "24h 2m 5s 123ms 789ns")
-     * check(PRINTER.durationToString(-dur) == "24h 2m 5s 123ms 789ns ago")
-     * check(PRINTER_FRACTIONAL.durationToString(-dur) == "24h 2m 5.123000789s ago")
-     * ```
-     */
-    @kotlin.test.Test
-    public open fun durationToString(duration: SignedDuration): String {
-        val buf = ""
-        // OK because writing to `String` never fails.
-        this.printDuration(duration, buf).unwrap()
-        return buf
-    }
+    public open fun zeroUnit(unit: Unit): SpanPrinter = this.let { structBase8 -> SpanPrinter(designator = structBase8.designator, spacing = structBase8.spacing, direction = structBase8.direction, fractional = structBase8.fractional, commaAfterDesignator = structBase8.commaAfterDesignator, hms = structBase8.hms, padding = structBase8.padding, precision = structBase8.precision, zeroUnit = unit) }
 
     /**
      * Print a `Span` to the given writer using the "friendly" format.
@@ -1025,24 +971,25 @@ public open class SpanPrinter(
      *
      * This only returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails). In such
+     * and `Vec<UByte>`, never fail (unless memory allocation fails). In such
      * cases, it would be appropriate to call `unwrap()` on the result.
      *
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      * import jiff.ToSpan
      * import jiff.fmt.friendly.SpanPrinter
      *
      * var PRINTER: SpanPrinter = SpanPrinter.new()
      * val span = 3.years().months(5)
-     * var buf = ""
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * PRINTER.printSpan(span, buf).unwrap()
      * check(buf == "3y 5mo")
      * ```
      */
-    public open fun <W : Write<W>> printSpan(span: Span, wtr: W): Result<Unit, Error> {
+    public open fun <W : Write> printSpan(span: Span, wtr: W): Result<Unit, Error> {
         if (this.hms) {
             return this.printSpanHms(span, wtr)
         }
@@ -1060,106 +1007,107 @@ public open class SpanPrinter(
      *
      * This only returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails). In such
+     * and `Vec<UByte>`, never fail (unless memory allocation fails). In such
      * cases, it would be appropriate to call `unwrap()` on the result.
      *
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
      * import jiff.SignedDuration
      * import jiff.fmt.friendly.SpanPrinter
      *
      * var PRINTER: SpanPrinter = SpanPrinter.new()
      * val dur = SignedDuration.new(86525, 123000789)
-     * var buf = ""
+     * var buf = RustAllocString.new()
      * // Printing to a `String` can never fail.
      * PRINTER.printDuration(dur, buf).unwrap()
      * check(buf == "24h 2m 5s 123ms 789ns")
      * // Negative durations are supported.
-     * buf = ""
+     * buf.clear()
      * PRINTER.printDuration(-dur, buf).unwrap()
      * check(buf == "24h 2m 5s 123ms 789ns ago")
      * ```
      */
-    public open fun <W : Write<W>> printDuration(duration: SignedDuration, wtr: W): Result<Unit, Error> {
+    public open fun <W : Write> printDuration(duration: SignedDuration, wtr: W): Result<Unit, Error> {
         if (this.hms) {
             return this.printDurationHms(duration, wtr)
         }
         return this.printDurationDesignators(duration, wtr)
     }
 
-    public open fun <W : Write<W>> printSpanDesignators(span: Span, wtr: W): Result<Unit, Error> {
+    public open fun <W : Write> printSpanDesignators(span: Span, wtr: W): Result<Unit, Error> {
         val wtr1 = DesignatorWriter.new(this, wtr, false, span.signum())
-        when (val tryResult = wtr1.maybeWritePrefixSign()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr1.maybeWritePrefixSign()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         when (val matchVal = this.fractional) {
             null -> {
-                when (val tryResult = this.printSpanDesignatorsNonFraction(span, wtr1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = this.printSpanDesignatorsNonFraction(span, wtr1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
             else -> {
                 val unit = matchVal
-                when (val tryResult = this.printSpanDesignatorsFractional(span, unit, wtr1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = this.printSpanDesignatorsFractional(span, unit, wtr1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
-        when (val tryResult = wtr1.maybeWriteZero()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        when (val tryResult = wtr1.maybeWriteSuffixSign()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr1.maybeWriteZero()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr1.maybeWriteSuffixSign()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         return Result.Ok<Unit, Error>(Unit)
     }
 
-    public open fun <W : Write<W>> printSpanDesignatorsNonFraction(span: Span, wtr: DesignatorWriter<W>): Result<Unit, Error> {
+    public open fun <W : Write> printSpanDesignatorsNonFraction(span: Span, wtr: DesignatorWriter<W>): Result<Unit, Error> {
         val span1 = span.abs()
-        if (span1.getYears() != 0) {
-            when (val tryResult = wtr.write(Unit.Year, span1.getYears())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        if (span1.getYears() != 0.toShort()) {
+            when (val tryResult = wtr.write(Unit.Year, span1.getYears())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         }
         if (span1.getMonths() != 0) {
-            when (val tryResult = wtr.write(Unit.Month, span1.getMonths())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            when (val tryResult = wtr.write(Unit.Month, span1.getMonths())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         }
         if (span1.getWeeks() != 0) {
-            when (val tryResult = wtr.write(Unit.Week, span1.getWeeks())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            when (val tryResult = wtr.write(Unit.Week, span1.getWeeks())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         }
         if (span1.getDays() != 0) {
-            when (val tryResult = wtr.write(Unit.Day, span1.getDays())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            when (val tryResult = wtr.write(Unit.Day, span1.getDays())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         }
         if (span1.getHours() != 0) {
-            when (val tryResult = wtr.write(Unit.Hour, span1.getHours())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            when (val tryResult = wtr.write(Unit.Hour, span1.getHours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         }
-        if (span1.getMinutes() != 0) {
-            when (val tryResult = wtr.write(Unit.Minute, span1.getMinutes())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        if (span1.getMinutes() != 0L) {
+            when (val tryResult = wtr.write(Unit.Minute, span1.getMinutes())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         }
-        if (span1.getSeconds() != 0) {
-            when (val tryResult = wtr.write(Unit.Second, span1.getSeconds())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        if (span1.getSeconds() != 0L) {
+            when (val tryResult = wtr.write(Unit.Second, span1.getSeconds())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         }
-        if (span1.getMilliseconds() != 0) {
-            when (val tryResult = wtr.write(Unit.Millisecond, span1.getMilliseconds())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        if (span1.getMilliseconds() != 0L) {
+            when (val tryResult = wtr.write(Unit.Millisecond, span1.getMilliseconds())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         }
-        if (span1.getMicroseconds() != 0) {
-            when (val tryResult = wtr.write(Unit.Microsecond, span1.getMicroseconds())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        if (span1.getMicroseconds() != 0L) {
+            when (val tryResult = wtr.write(Unit.Microsecond, span1.getMicroseconds())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         }
-        if (span1.getNanoseconds() != 0) {
-            when (val tryResult = wtr.write(Unit.Nanosecond, span1.getNanoseconds())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        if (span1.getNanoseconds() != 0L) {
+            when (val tryResult = wtr.write(Unit.Nanosecond, span1.getNanoseconds())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         }
         return Result.Ok<Unit, Error>(Unit)
     }
 
-    public open fun <W : Write<W>> printSpanDesignatorsFractional(span: Span, unit: FractionalUnit, wtr: DesignatorWriter<W>): Result<Unit, Error> {
+    public open fun <W : Write> printSpanDesignatorsFractional(span: Span, unit: FractionalUnit, wtr: DesignatorWriter<W>): Result<Unit, Error> {
         // OK because the biggest FractionalUnit is Hour, and there is always
         // a Unit bigger than hour.
         val splitAt = Unit.from(unit).next()!!
         val nonFractional = span.withoutLower(splitAt)
         val fractional = span.onlyLower(splitAt)
-        when (val tryResult = this.printSpanDesignatorsNonFraction(nonFractional, wtr)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        when (val tryResult = wtr.writeFractionalDuration(unit, fractional.toDurationInvariant())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = this.printSpanDesignatorsNonFraction(nonFractional, wtr)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeFractionalDuration(unit, fractional.toDurationInvariant())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         return Result.Ok<Unit, Error>(Unit)
     }
 
-    public open fun <W : Write<W>> printSpanHms(span: Span, wtr: W): Result<Unit, Error> {
+    public open fun <W : Write> printSpanHms(span: Span, wtr: W): Result<Unit, Error> {
         val spanCal = span.onlyCalendar()
         var spanTime = span.onlyTime()
         val hasCal = !spanCal.isZero()
         val wtr1 = DesignatorWriter.new(this, wtr, hasCal, span.signum())
-        when (val tryResult = wtr1.maybeWritePrefixSign()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr1.maybeWritePrefixSign()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         if (hasCal) {
-            when (val tryResult = this.printSpanDesignatorsNonFraction(spanCal, wtr1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-            when (val tryResult = wtr1.finishPreceding()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            when (val tryResult = this.printSpanDesignatorsNonFraction(spanCal, wtr1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            when (val tryResult = wtr1.finishPreceding()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             // When spacing is disabled, then `finishPreceding` won't write
             // any spaces. But this would result in, e.g., `1yr15: 00: 00`, which
             // is just totally wrong. So detect that case here and insert a
@@ -1174,81 +1122,81 @@ public open class SpanPrinter(
         spanTime = spanTime.abs()
         val fmtint = DecimalFormatter.new().padding((this.padding ?: 2u.toUByte()))
         val fmtfraction = FractionalFormatter.new().precision(this.precision)
-        when (val tryResult = wtr1.wtr.writeInt(fmtint, spanTime.getHoursRanged().get())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr1.wtr.writeInt(fmtint, spanTime.getHoursRanged().get())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr1.wtr.writeStr(":")
-        when (val tryResult = wtr1.wtr.writeInt(fmtint, spanTime.getMinutesRanged().get())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr1.wtr.writeInt(fmtint, spanTime.getMinutesRanged().get())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr1.wtr.writeStr(":")
         val fp = FractionalPrinter.fromSpan(spanTime.onlyLower(Unit.Minute), FractionalUnit.Second, fmtint, fmtfraction)
-        when (val tryResult = fp.print(wtr1.wtr)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        when (val tryResult = wtr1.maybeWriteSuffixSign()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = fp.print(wtr1.wtr)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr1.maybeWriteSuffixSign()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         return Result.Ok<Unit, Error>(Unit)
     }
 
-    public open fun <W : Write<W>> printDurationDesignators(dur: SignedDuration, wtr: W): Result<Unit, Error> {
+    public open fun <W : Write> printDurationDesignators(dur: SignedDuration, wtr: W): Result<Unit, Error> {
         val wtr1 = DesignatorWriter.new(this, wtr, false, dur.signum())
-        when (val tryResult = wtr1.maybeWritePrefixSign()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        when (val matchVal = this.fractional) {
+        when (val tryResult = wtr1.maybeWritePrefixSign()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (this.fractional) {
             null -> {
                 var secs = dur.asSecs()
-                when (val tryResult = wtr1.write(Unit.Hour, (secs / SECS_PER_HOUR).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Hour, (secs / SECS_PER_HOUR).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 secs %= MINS_PER_HOUR * SECS_PER_MIN
-                when (val tryResult = wtr1.write(Unit.Minute, (secs / SECS_PER_MIN).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                when (val tryResult = wtr1.write(Unit.Second, (secs % SECS_PER_MIN).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Minute, (secs / SECS_PER_MIN).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Second, (secs % SECS_PER_MIN).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 var nanos = dur.subsecNanos()
-                when (val tryResult = wtr1.write(Unit.Millisecond, (nanos / NANOS_PER_MILLI).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Millisecond, (nanos / NANOS_PER_MILLI).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 nanos %= NANOS_PER_MILLI
-                when (val tryResult = wtr1.write(Unit.Microsecond, (nanos / NANOS_PER_MICRO).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                when (val tryResult = wtr1.write(Unit.Nanosecond, (nanos % NANOS_PER_MICRO).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Microsecond, (nanos / NANOS_PER_MICRO).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Nanosecond, (nanos % NANOS_PER_MICRO).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
             FractionalUnit.Hour -> {
-                when (val tryResult = wtr1.writeFractionalDuration(FractionalUnit.Hour, dur)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.writeFractionalDuration(FractionalUnit.Hour, dur)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
             FractionalUnit.Minute -> {
                 var secs1 = dur.asSecs()
-                when (val tryResult = wtr1.write(Unit.Hour, (secs1 / SECS_PER_HOUR).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Hour, (secs1 / SECS_PER_HOUR).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 secs1 %= MINS_PER_HOUR * SECS_PER_MIN
                 val leftovers = SignedDuration.new(secs1, dur.subsecNanos())
-                when (val tryResult = wtr1.writeFractionalDuration(FractionalUnit.Minute, leftovers)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.writeFractionalDuration(FractionalUnit.Minute, leftovers)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
             FractionalUnit.Second -> {
                 var secs2 = dur.asSecs()
-                when (val tryResult = wtr1.write(Unit.Hour, (secs2 / SECS_PER_HOUR).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Hour, (secs2 / SECS_PER_HOUR).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 secs2 %= MINS_PER_HOUR * SECS_PER_MIN
-                when (val tryResult = wtr1.write(Unit.Minute, (secs2 / SECS_PER_MIN).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Minute, (secs2 / SECS_PER_MIN).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 secs2 %= SECS_PER_MIN
                 // Absolute value is OK because -59<=secs<=59 and nanoseconds
                 // can never be i32.Min.
                 val leftovers1 = SignedDuration.new(secs2, dur.subsecNanos()).abs()
-                when (val tryResult = wtr1.writeFractionalDuration(FractionalUnit.Second, leftovers1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.writeFractionalDuration(FractionalUnit.Second, leftovers1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
             FractionalUnit.Millisecond -> {
                 var secs3 = dur.asSecs()
-                when (val tryResult = wtr1.write(Unit.Hour, (secs3 / SECS_PER_HOUR).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Hour, (secs3 / SECS_PER_HOUR).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 secs3 %= MINS_PER_HOUR * SECS_PER_MIN
-                when (val tryResult = wtr1.write(Unit.Minute, (secs3 / SECS_PER_MIN).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                when (val tryResult = wtr1.write(Unit.Second, (secs3 % SECS_PER_MIN).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Minute, (secs3 / SECS_PER_MIN).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Second, (secs3 % SECS_PER_MIN).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 val leftovers2 = SignedDuration.new(0L, dur.subsecNanos().abs())
-                when (val tryResult = wtr1.writeFractionalDuration(FractionalUnit.Millisecond, leftovers2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.writeFractionalDuration(FractionalUnit.Millisecond, leftovers2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
             FractionalUnit.Microsecond -> {
                 var secs4 = dur.asSecs()
-                when (val tryResult = wtr1.write(Unit.Hour, (secs4 / SECS_PER_HOUR).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Hour, (secs4 / SECS_PER_HOUR).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 secs4 %= MINS_PER_HOUR * SECS_PER_MIN
-                when (val tryResult = wtr1.write(Unit.Minute, (secs4 / SECS_PER_MIN).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                when (val tryResult = wtr1.write(Unit.Second, (secs4 % SECS_PER_MIN).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Minute, (secs4 / SECS_PER_MIN).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Second, (secs4 % SECS_PER_MIN).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 var nanos1 = dur.subsecNanos()
-                when (val tryResult = wtr1.write(Unit.Millisecond, (nanos1 / NANOS_PER_MILLI).abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.write(Unit.Millisecond, (nanos1 / NANOS_PER_MILLI).abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 nanos1 %= NANOS_PER_MILLI
                 val leftovers3 = SignedDuration.new(0L, nanos1.abs())
-                when (val tryResult = wtr1.writeFractionalDuration(FractionalUnit.Microsecond, leftovers3)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = wtr1.writeFractionalDuration(FractionalUnit.Microsecond, leftovers3)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             }
         }
-        when (val tryResult = wtr1.maybeWriteZero()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        when (val tryResult = wtr1.maybeWriteSuffixSign()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr1.maybeWriteZero()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr1.maybeWriteSuffixSign()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         return Result.Ok<Unit, Error>(Unit)
     }
 
-    public open fun <W : Write<W>> printDurationHms(dur: SignedDuration, wtr: W): Result<Unit, Error> {
+    public open fun <W : Write> printDurationHms(dur: SignedDuration, wtr: W): Result<Unit, Error> {
         // N.B. It should be technically correct to convert a
         // `SignedDuration` to `Span` (since this process balances)
         // and then format the `Span` as-is. But this doesn't work
@@ -1273,12 +1221,12 @@ public open class SpanPrinter(
         val minutes = (secs / SECS_PER_MIN).abs()
         // OK because guaranteed to be bigger than i64.Min.
         secs = (secs % SECS_PER_MIN).abs()
-        when (val tryResult = wtr.writeInt(fmtint, hours)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(fmtint, hours)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr.writeStr(":")
-        when (val tryResult = wtr.writeInt(fmtint, minutes)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(fmtint, minutes)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr.writeStr(":")
         val fp = FractionalPrinter.fromDuration(SignedDuration.new(secs, dur.subsecNanos().abs()), FractionalUnit.Second, fmtint, fmtfraction)
-        when (val tryResult = fp.print(wtr)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = fp.print(wtr)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         if (dur.isNegative()) {
             if (when (this.direction) {
                 Direction.Suffix -> true
@@ -1300,7 +1248,7 @@ public open class SpanPrinter(
          *
          * # Example
          *
-         * This example shows how to format a duration directly to a `List<UByte>`.
+         * This example shows how to format a duration directly to a `Vec<UByte>`.
          *
          * ```kotlin
          * import jiff.ToSpan
@@ -1308,8 +1256,8 @@ public open class SpanPrinter(
          *
          * var PRINTER: SpanPrinter = SpanPrinter.new()
          * val span = 1.year().months(2)
-         * var buf = mutableListOf()
-         * // Writing to a `List<UByte>` never fails (aside from OOM).
+         * val buf = Vec.new()
+         * // Writing to a `Vec<UByte>` never fails (aside from OOM).
          * PRINTER.printSpan(span, buf).unwrap()
          * check(buf == "1y 2mo".encodeToByteArray())
          * ```
@@ -1360,7 +1308,7 @@ public open class Designators(
             when (config) {
                 Designator.Verbose -> Designators(singular = Designators.VERBOSE_SINGULAR, plural = Designators.VERBOSE_PLURAL)
                 Designator.Short -> Designators(singular = Designators.SHORT_SINGULAR, plural = Designators.SHORT_PLURAL)
-                Designator.Compact -> Designators(singular = Designators.COMPACT, plural = Designators.COMPACT)
+                Designator.Compact -> Designators(singular = Designators.Compact, plural = Designators.Compact)
                 Designator.HumanTime -> Designators(singular = Designators.HUMAN_TIME_SINGULAR, plural = Designators.HUMAN_TIME_PLURAL)
             }
     }
@@ -1382,79 +1330,8 @@ public open class DesignatorWriter<W>(
     public var fmtfraction: FractionalFormatter,
     public var writtenNonZeroUnit: Boolean,
 ) {
-    public open fun maybeWritePrefixSign(): Result<Unit, Error> {
-        when (val matchVal = this.sign) {
-            is Some<*> -> {
-                val (sign) = matchVal as DirectionSign.Prefix
-                this.wtr.writeStr(sign)
-            }
-            else -> {}
-        }
-        return Result.Ok<Unit, Error>(Unit)
-    }
-
-    public open fun maybeWriteSuffixSign(): Result<Unit, Error> {
-        when (val matchVal = this.sign) {
-            is Some<*> -> {
-                val (sign) = matchVal as DirectionSign.Suffix
-                this.wtr.writeStr(sign)
-            }
-            else -> {}
-        }
-        return Result.Ok<Unit, Error>(Unit)
-    }
-
-    public open fun maybeWriteZero(): Result<Unit, Error> {
-        if (this.writtenNonZeroUnit) {
-            return Result.Ok<Unit, Error>(Unit)
-        }
-        // If a fractional unit is set, then we should use that unit
-        // specifically to express "zero."
-        val unit = (this.printer.fractional?.let(Unit::from) ?: this.printer.zeroUnit)
-        when (val tryResult = this.wtr.writeInt(this.fmtint, 0)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        this.wtr.writeStr(this.printer.spacing.betweenUnitsAndDesignators())
-        this.wtr.writeStr(this.desig.designator(unit, true))
-        return Result.Ok<Unit, Error>(Unit)
-    }
-
-    public open fun write(unit: Unit, value: Any): Result<Unit, Error> {
-        val value1 = value.into()
-        if (value1 == 0) {
-            return Result.Ok<Unit, Error>(Unit)
-        }
-        when (val tryResult = this.finishPreceding()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        this.writtenNonZeroUnit = true
-        when (val tryResult = this.wtr.writeInt(this.fmtint, value1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        this.wtr.writeStr(this.printer.spacing.betweenUnitsAndDesignators())
-        this.wtr.writeStr(this.desig.designator(unit, value1 != 1))
-        return Result.Ok<Unit, Error>(Unit)
-    }
-
-    public open fun writeFractionalDuration(unit: FractionalUnit, duration: SignedDuration): Result<Unit, Error> {
-        val fp = FractionalPrinter.fromDuration(duration, unit, this.fmtint, this.fmtfraction)
-        if (!fp.mustWriteDigits()) {
-            return Result.Ok<Unit, Error>(Unit)
-        }
-        when (val tryResult = this.finishPreceding()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        this.writtenNonZeroUnit = true
-        when (val tryResult = fp.print(this.wtr)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        this.wtr.writeStr(this.printer.spacing.betweenUnitsAndDesignators())
-        this.wtr.writeStr(this.desig.designator(unit, fp.isPlural()))
-        return Result.Ok<Unit, Error>(Unit)
-    }
-
-    public open fun finishPreceding(): Result<Unit, Error> {
-        if (this.writtenNonZeroUnit) {
-            if (this.printer.commaAfterDesignator) {
-                this.wtr.writeStr(",")
-            }
-            this.wtr.writeStr(this.printer.spacing.betweenUnits())
-        }
-        return Result.Ok<Unit, Error>(Unit)
-    }
-
     public companion object {
-        public fun <W> new(printer: SpanPrinter, wtr: W, hasCalendar: Boolean, signum: Byte): DesignatorWriter<W> {
+        public fun <W : Write> new(printer: SpanPrinter, wtr: W, hasCalendar: Boolean, signum: Byte): DesignatorWriter<W> {
             val desig = Designators.new(printer.designator)
             val sign = printer.direction.sign(printer, hasCalendar, signum)
             val fmtint = DecimalFormatter.new().padding((printer.padding ?: 0u.toUByte()))
@@ -1462,6 +1339,77 @@ public open class DesignatorWriter<W>(
             return DesignatorWriter(printer = printer, wtr = wtr, desig = desig, sign = sign, fmtint = fmtint, fmtfraction = fmtfraction, writtenNonZeroUnit = false)
         }
     }
+}
+
+public fun <W : Write> DesignatorWriter<W>.maybeWritePrefixSign(): Result<Unit, Error> {
+    when (val matchVal = this.sign) {
+        is DirectionSign.Prefix -> {
+            val (sign) = matchVal as DirectionSign.Prefix
+            this.wtr.writeStr(sign)
+        }
+        else -> {}
+    }
+    return Result.Ok<Unit, Error>(Unit)
+}
+
+public fun <W : Write> DesignatorWriter<W>.maybeWriteSuffixSign(): Result<Unit, Error> {
+    when (val matchVal = this.sign) {
+        is DirectionSign.Suffix -> {
+            val (sign) = matchVal as DirectionSign.Suffix
+            this.wtr.writeStr(sign)
+        }
+        else -> {}
+    }
+    return Result.Ok<Unit, Error>(Unit)
+}
+
+public fun <W : Write> DesignatorWriter<W>.maybeWriteZero(): Result<Unit, Error> {
+    if (this.writtenNonZeroUnit) {
+        return Result.Ok<Unit, Error>(Unit)
+    }
+    // If a fractional unit is set, then we should use that unit
+    // specifically to express "zero."
+    val unit = (this.printer.fractional?.let({ Unit.from(it) }) ?: this.printer.zeroUnit)
+    when (val tryResult = this.wtr.writeInt(this.fmtint, 0)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+    this.wtr.writeStr(this.printer.spacing.betweenUnitsAndDesignators())
+    this.wtr.writeStr(this.desig.designator(unit, true))
+    return Result.Ok<Unit, Error>(Unit)
+}
+
+public fun <W : Write> DesignatorWriter<W>.write(unit: Unit, value: Any): Result<Unit, Error> {
+    val value1 = value.into()
+    if (value1 == 0) {
+        return Result.Ok<Unit, Error>(Unit)
+    }
+    when (val tryResult = this.finishPreceding()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+    this.writtenNonZeroUnit = true
+    when (val tryResult = this.wtr.writeInt(this.fmtint, value1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+    this.wtr.writeStr(this.printer.spacing.betweenUnitsAndDesignators())
+    this.wtr.writeStr(this.desig.designator(unit, value1 != 1))
+    return Result.Ok<Unit, Error>(Unit)
+}
+
+public fun <W : Write> DesignatorWriter<W>.writeFractionalDuration(unit: FractionalUnit, duration: SignedDuration): Result<Unit, Error> {
+    val fp = FractionalPrinter.fromDuration(duration, unit, this.fmtint, this.fmtfraction)
+    if (!fp.mustWriteDigits()) {
+        return Result.Ok<Unit, Error>(Unit)
+    }
+    when (val tryResult = this.finishPreceding()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+    this.writtenNonZeroUnit = true
+    when (val tryResult = fp.print(this.wtr)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+    this.wtr.writeStr(this.printer.spacing.betweenUnitsAndDesignators())
+    this.wtr.writeStr(this.desig.designator(unit, fp.isPlural()))
+    return Result.Ok<Unit, Error>(Unit)
+}
+
+public fun <W : Write> DesignatorWriter<W>.finishPreceding(): Result<Unit, Error> {
+    if (this.writtenNonZeroUnit) {
+        if (this.printer.commaAfterDesignator) {
+            this.wtr.writeStr(",")
+        }
+        this.wtr.writeStr(this.printer.spacing.betweenUnits())
+    }
+    return Result.Ok<Unit, Error>(Unit)
 }
 
 /**
@@ -1504,11 +1452,11 @@ public open class FractionalPrinter(
      * the caller wants to omit printing zero, the caller should do their own
      * conditional logic.
      */
-    public open fun <W : Write<W>> print(wtr: W): Result<Unit, Error> {
-        when (val tryResult = wtr.writeInt(this.fmtint, this.integer)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+    public open fun <W : Write> print(wtr: W): Result<Unit, Error> {
+        when (val tryResult = wtr.writeInt(this.fmtint, this.integer)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         if (this.fmtfraction.willWriteDigits(this.fraction)) {
             wtr.writeStr(".")
-            when (val tryResult = wtr.writeFraction(this.fmtfraction, this.fraction)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            when (val tryResult = wtr.writeFraction(this.fmtfraction, this.fraction)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         }
         return Result.Ok<Unit, Error>(Unit)
     }
@@ -1543,7 +1491,7 @@ public open class FractionalPrinter(
             return when (unit) {
                 FractionalUnit.Hour -> {
                     val integer = (dur.asSecs() / SECS_PER_HOUR).abs()
-                    val fraction = dur.asNanos() % NANOS_PER_HOUR
+                    var fraction = dur.asNanos() % NANOS_PER_HOUR
                     // OK because NANOS_PER_HOUR fits in an i64.
                     check(fraction <= I128.from(Long.MAX_VALUE))
                     var fraction1 = Long.tryFrom(fraction).unwrap()
@@ -1567,7 +1515,7 @@ public open class FractionalPrinter(
                 }
                 FractionalUnit.Second -> {
                     val integer2 = dur.asSecs()
-                    val fraction4 = Long.from(dur.subsecNanos())
+                    val fraction4 = dur.subsecNanos().toLong()
                     FractionalPrinter(integer = integer2, fraction = fraction4, fmtint = fmtint, fmtfraction = fmtfraction)
                 }
                 FractionalUnit.Millisecond -> {
@@ -1579,7 +1527,7 @@ public open class FractionalPrinter(
                     // each will fit into an i64. So this is also okay in that case
                     // too.
                     val integer3 = Long.tryFrom(dur.asMillis()).unwrap()
-                    val fraction5 = Long.from((dur.subsecNanos() % NANOS_PER_MILLI) * 1000)
+                    val fraction5 = ((dur.subsecNanos() % NANOS_PER_MILLI) * 1000).toLong()
                     FractionalPrinter(integer = integer3, fraction = fraction5, fmtint = fmtint, fmtfraction = fmtfraction)
                 }
                 FractionalUnit.Microsecond -> {
@@ -1591,7 +1539,7 @@ public open class FractionalPrinter(
                     // each will fit into an i64. So this is also okay in that case
                     // too.
                     val integer4 = Long.tryFrom(dur.asMicros()).unwrap()
-                    val fraction6 = Long.from((dur.subsecNanos() % NANOS_PER_MICRO) * 1000000)
+                    val fraction6 = ((dur.subsecNanos() % NANOS_PER_MICRO) * 1000000).toLong()
                     FractionalPrinter(integer = integer4, fraction = fraction6, fmtint = fmtint, fmtfraction = fmtfraction)
                 }
             }

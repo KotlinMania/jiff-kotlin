@@ -9,15 +9,14 @@ import io.github.kotlinmania.jiff.error.err
 import io.github.kotlinmania.jiff.fmt.StdFmtWrite
 import io.github.kotlinmania.jiff.fmt.friendly.DEFAULT_SPAN_PRINTER
 import io.github.kotlinmania.jiff.fmt.temporal.DEFAULT_SPAN_PARSER
-import io.github.kotlinmania.jiff.serde.Deserialize
-import io.github.kotlinmania.jiff.serde.Deserializer
-import io.github.kotlinmania.jiff.serde.Serialize
-import io.github.kotlinmania.jiff.serde.Serializer
-import io.github.kotlinmania.jiff.serde.de
 import io.github.kotlinmania.jiff.span.Unit
 import io.github.kotlinmania.jiff.timestamp.Timestamp
 import io.github.kotlinmania.jiff.tz.offset.Offset
 import io.github.kotlinmania.jiff.util.libm.Float
+import io.github.kotlinmania.jiff.util.libm.abs
+import io.github.kotlinmania.jiff.util.libm.fract
+import io.github.kotlinmania.jiff.util.libm.round
+import io.github.kotlinmania.jiff.util.libm.signum
 import io.github.kotlinmania.jiff.util.round.mode.RoundMode
 import io.github.kotlinmania.jiff.util.t.NANOS_PER_SECOND
 import io.github.kotlinmania.jiff.util.t.NoUnits
@@ -25,12 +24,12 @@ import io.github.kotlinmania.jiff.util.t.NoUnits128
 import io.github.kotlinmania.jiff.util.t.sign
 import io.github.kotlinmania.jiff.zoned.Zoned
 import io.github.kotlinmania.rustlang.core.I128
-import io.github.kotlinmania.rustlang.core.convert.num.from
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
 import io.github.kotlinmania.rustlang.core.intrinsics.kmRoundf32
 import io.github.kotlinmania.rustlang.core.intrinsics.kmRoundf64
 import io.github.kotlinmania.rustlang.core.intrinsics.kmTruncf32
 import io.github.kotlinmania.rustlang.core.intrinsics.kmTruncf64
+import io.github.kotlinmania.rustlang.core.iter.traits.accum.Sum
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.num.checkedDiv
 import io.github.kotlinmania.rustlang.core.num.checkedMul
@@ -49,8 +48,6 @@ import io.github.kotlinmania.rustlang.core.ops.arith.Sub
 import io.github.kotlinmania.rustlang.core.ops.arith.SubAssign
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.time.Duration
-
-public typealias Value = SignedDuration
 
 /**
  * A signed duration of time represented as a 96-bit integer of nanoseconds.
@@ -72,17 +69,20 @@ public typealias Value = SignedDuration
  * [std.fmt.Display]:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SignedDuration
  *
- * val duration: SignedDuration = "PT2h30m".parse(SignedDuration.parse).getOrElse { return Result.failure(it) }
+ * val duration: SignedDuration = when (val tryResult = "PT2h30m".parse(SignedDuration.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(duration.toString() == "PT2H30M")
  * // Or use the "friendly" format by invoking the alternate:
- * check("$duration" == "2h 30m")
+ * check(RustAllocString.from("$duration") == "2h 30m")
  * // Parsing automatically supports both the ISO 8601 and "friendly" formats:
- * val duration1: SignedDuration = "2h 30m".parse(SignedDuration.parse).getOrElse { return Result.failure(it) }
+ * val duration1: SignedDuration = when (val tryResult = "2h 30m".parse(SignedDuration.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(duration1 == SignedDuration.new(2 * 60 * 60 + 30 * 60, 0))
- * val duration2: SignedDuration = "2 hours, 30 minutes".parse(SignedDuration.parse).getOrElse { return Result.failure(it) }
+ * val duration2: SignedDuration = when (val tryResult = "2 hours, 30 minutes".parse(SignedDuration.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(duration2 == SignedDuration.new(2 * 60 * 60 + 30 * 60, 0))
+ * return Result.Ok(Unit)
  * ```
  *
  * Unlike the `Span` type, though, only uniform units are supported. This
@@ -99,16 +99,18 @@ public typealias Value = SignedDuration
  * then convert them to a `SignedDuration` by providing a relative date:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SignedDuration
  * import jiff.Span
  * import jiff.civil.date
  *
- * val span: Span = "P1d".parse(Span.parse).getOrElse { return Result.failure(it) }
- * val relative = date(2024, 11, 3).inTz("US/Eastern").getOrElse { return Result.failure(it) }
- * val duration = span.toDuration(relative).getOrElse { return Result.failure(it) }
+ * val span: Span = when (val tryResult = "P1d".parse(Span.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val relative = when (val tryResult = date(2024, 11, 3).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val duration = when (val tryResult = span.toDuration(relative)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // This example also motivates *why* a relative date
  * // is required. Not all days are the same length!
  * check(duration.toString() == "PT25H")
+ * return Result.Ok(Unit)
  * ```
  *
  * The format supported is a variation (nearly a subset) of the duration
@@ -116,13 +118,15 @@ public typealias Value = SignedDuration
  * Here are more examples:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SignedDuration
  *
  * val durations = listOf(Pair("PT2H30M", SignedDuration.fromSecs(2 * 60 * 60 + 30 * 60)), Pair("PT2.5h", SignedDuration.fromSecs(2 * 60 * 60 + 30 * 60)), Pair("PT1m", SignedDuration.fromMins(1)), Pair("PT1.5m", SignedDuration.fromSecs(90)), Pair("PT0.0021s", SignedDuration.new(0, 2100000)), Pair("PT0s", SignedDuration.ZERO), Pair("PT0.000000001s", SignedDuration.fromNanos(1)), Pair("2h30m", SignedDuration.fromSecs(2 * 60 * 60 + 30 * 60)), Pair("2 hrs 30 mins", SignedDuration.fromSecs(2 * 60 * 60 + 30 * 60)), Pair("2 hours 30 minutes", SignedDuration.fromSecs(2 * 60 * 60 + 30 * 60)), Pair("2.5h", SignedDuration.fromSecs(2 * 60 * 60 + 30 * 60)), Pair("1m", SignedDuration.fromMins(1)), Pair("1.5m", SignedDuration.fromSecs(90)), Pair("0.0021s", SignedDuration.new(0, 2100000)), Pair("0s", SignedDuration.ZERO), Pair("0.000000001s", SignedDuration.fromNanos(1)))
  * for ((string, duration) in durations) {
- *     val parsed: SignedDuration = string.parse(SignedDuration.parse).getOrElse { return Result.failure(it) }
+ *     val parsed: SignedDuration = when (val tryResult = string.parse(SignedDuration.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  *     check(duration == parsed)
  * }
+ * return Result.Ok(Unit)
  * ```
  *
  * For more details, see the [`fmt.temporal`](temporal) and
@@ -212,16 +216,18 @@ public typealias Value = SignedDuration
  * For example, here's how to add an absolute duration to a [Timestamp]:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SignedDuration
  * import jiff.Timestamp
  *
- * val ts1 = Timestamp.fromSecond(1123456789).getOrElse { return Result.failure(it) }
+ * val ts1 = when (val tryResult = Timestamp.fromSecond(1123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(ts1.toString() == "2005-08-07T23:19:49Z")
  * val duration = SignedDuration.new(59, 999999999)
  * // Timestamp.checkedAdd is polymorphic! It can accept a
  * // span or a duration.
- * val ts2 = ts1.checkedAdd(duration).getOrElse { return Result.failure(it) }
+ * val ts2 = when (val tryResult = ts1.checkedAdd(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(ts2.toString() == "2005-08-07T23:20:48.999999999Z")
+ * return Result.Ok(Unit)
  * ```
  *
  * The same API pattern works with [Zoned], [DateTime], [Date] and
@@ -238,13 +244,16 @@ public typealias Value = SignedDuration
  * an hour on the clocks:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SignedDuration
+ * import jiff.Span
  * import jiff.civil.date
  *
- * val zdt = date(2024, 3, 10).at(1, 59, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
- * check(zdt.checkedAdd(SignedDuration.fromHours(1)).getOrElse { return Result.failure(it) } == date(2024, 3, 10).at(3, 59, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) })
+ * val zdt = when (val tryResult = date(2024, 3, 10).at(1, 59, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = zdt.checkedAdd(SignedDuration.fromHours(1))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 3, 10).at(3, 59, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
  * // The same would apply if you used a `Span`:
- * check(zdt.checkedAdd(Span.new().hours(1)).getOrElse { return Result.failure(it) } == date(2024, 3, 10).at(3, 59, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) })
+ * check(when (val tryResult = zdt.checkedAdd(Span.new().hours(1))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 3, 10).at(3, 59, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  *
  * Where time zones might have a more interesting effect is in the definition
@@ -255,11 +264,13 @@ public typealias Value = SignedDuration
  * tempted to just ask for the time that is `7 * 24` hours later:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SignedDuration
  * import jiff.civil.date
  *
- * val zdt = date(2024, 3, 8).at(17, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
- * check(zdt.checkedAdd(SignedDuration.fromHours(7 * 24)).getOrElse { return Result.failure(it) } == date(2024, 3, 15).at(18, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) })
+ * val zdt = when (val tryResult = date(2024, 3, 8).at(17, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = zdt.checkedAdd(SignedDuration.fromHours(7 * 24))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 3, 15).at(18, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  *
  * Notice that you get `18: 00` and not `17: 00`! That's because, as shown
@@ -269,11 +280,13 @@ public typealias Value = SignedDuration
  * `SignedDuration`, but a `Span` will handle this for you automatically:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.civil.date
  *
- * val zdt = date(2024, 3, 8).at(17, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) }
- * check(zdt.checkedAdd(1.week()).getOrElse { return Result.failure(it) } == date(2024, 3, 15).at(17, 0, 0, 0).inTz("US/Eastern").getOrElse { return Result.failure(it) })
+ * val zdt = when (val tryResult = date(2024, 3, 8).at(17, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = zdt.checkedAdd(1.week())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 3, 15).at(17, 0, 0, 0).inTz("US/Eastern")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  *
  * A `Span` achieves this by keeping track of individual units. Unlike a
@@ -291,7 +304,7 @@ public typealias Value = SignedDuration
 public open class SignedDuration(
     public var secs: Long,
     public var nanos: Int,
-) : FromStr<Error>, Neg<SignedDuration>, Add<SignedDuration, SignedDuration>, AddAssign<SignedDuration>, Sub<SignedDuration, SignedDuration>, SubAssign<SignedDuration>, Mul<Int, SignedDuration>, Sum, MulAssign<Int>, Div<Int, SignedDuration>, DivAssign<Int>, Serialize, Deserialize {
+) : Neg<SignedDuration>, Add<SignedDuration, SignedDuration>, AddAssign<SignedDuration>, Sub<SignedDuration, SignedDuration>, SubAssign<SignedDuration>, Mul<Int, SignedDuration>, Sum, MulAssign<Int>, Div<Int, SignedDuration>, DivAssign<Int> {
     public open fun clone(): SignedDuration = SignedDuration(secs, nanos)
 
     /**
@@ -1018,14 +1031,14 @@ public open class SignedDuration(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
-     * import std.time.Duration
      *
      * val duration = SignedDuration.MIN
      * check(duration.unsignedAbs() == Duration.new(Long.MIN_VALUE.unsignedAbs(), 999999999))
      * ```
      */
-    public open fun unsignedAbs(): Duration = Duration.new(this.secs.unsignedAbs(), this.nanos.unsignedAbs())
+    public open fun unsignedAbs(): Duration = Duration.new(this.secs.unsignedAbs().toLong(), this.nanos.unsignedAbs().toInt())
 
     /**
      * Returns this duration with its sign flipped.
@@ -1165,15 +1178,17 @@ public open class SignedDuration(
      * that depends on how close it is (or not) to the next second.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.Unit
      *
      * // rounds up
      * val dur = SignedDuration.new(4 * 60 * 60 + 50 * 60 + 32, 500000000)
-     * check(dur.round(Unit.Second).getOrElse { return Result.failure(it) } == SignedDuration.new(4 * 60 * 60 + 50 * 60 + 33, 0))
+     * check(when (val tryResult = dur.round(Unit.Second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == SignedDuration.new(4 * 60 * 60 + 50 * 60 + 33, 0))
      * // rounds down
      * val dur1 = SignedDuration.new(4 * 60 * 60 + 50 * 60 + 32, 499999999)
-     * check(dur1.round(Unit.Second).getOrElse { return Result.failure(it) } == SignedDuration.new(4 * 60 * 60 + 50 * 60 + 32, 0))
+     * check(when (val tryResult = dur1.round(Unit.Second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == SignedDuration.new(4 * 60 * 60 + 50 * 60 + 32, 0))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: round to the nearest half minute
@@ -1182,6 +1197,7 @@ public open class SignedDuration(
      * increment:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.SignedDurationRound
      * import jiff.Unit
@@ -1189,10 +1205,11 @@ public open class SignedDuration(
      * val options = SignedDurationRound.new().smallest(Unit.Second).increment(30)
      * // rounds up
      * val dur = SignedDuration.fromSecs(4 * 60 * 60 + 50 * 60 + 15)
-     * check(dur.round(options).getOrElse { return Result.failure(it) } == SignedDuration.fromSecs(4 * 60 * 60 + 50 * 60 + 30))
+     * check(when (val tryResult = dur.round(options)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == SignedDuration.fromSecs(4 * 60 * 60 + 50 * 60 + 30))
      * // rounds down
      * val dur1 = SignedDuration.fromSecs(4 * 60 * 60 + 50 * 60 + 14)
-     * check(dur1.round(options).getOrElse { return Result.failure(it) } == SignedDuration.fromSecs(4 * 60 * 60 + 50 * 60))
+     * check(when (val tryResult = dur1.round(options)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == SignedDuration.fromSecs(4 * 60 * 60 + 50 * 60))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: overflow results in an error
@@ -1222,51 +1239,52 @@ public open class SignedDuration(
         return options1.round(this)
     }
 
-    public open fun fmt(f: StringBuilder) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         if (f.alternate()) {
-            DEFAULT_SPAN_PRINTER.printDuration(this, StdFmtWrite(f)).mapErr({ Error })
+            DEFAULT_SPAN_PRINTER.printDuration(this, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
         } else {
-            io.github.kotlinmania.jiff.fmt.temporal.DEFAULT_SPAN_PRINTER.printDuration(this, StdFmtWrite(f)).mapErr({ Error })
+            io.github.kotlinmania.jiff.fmt.temporal.DEFAULT_SPAN_PRINTER.printDuration(this, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
         }
-    }
 
-    public open fun fmtDebug(f: StringBuilder) {
-        DEFAULT_SPAN_PRINTER.printDuration(this, StdFmtWrite(f)).mapErr({ Error })
-    }
+    public open fun fmtDebug(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = DEFAULT_SPAN_PRINTER.printDuration(this, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
 
     public override fun neg(): SignedDuration = (this.checkedNeg() ?: error("overflow when negating signed duration"))
 
     public override fun add(rhs: SignedDuration): SignedDuration = (this.checkedAdd(rhs) ?: error("overflow when adding signed durations"))
 
-    public open fun addAssign(rhs: SignedDuration) {
+    public override fun addAssign(rhs: SignedDuration) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
 
     public override fun sub(rhs: SignedDuration): SignedDuration = (this.checkedSub(rhs) ?: error("overflow when subtracting signed durations"))
 
-    public open fun subAssign(rhs: SignedDuration) {
+    public override fun subAssign(rhs: SignedDuration) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
 
     public override fun mul(rhs: Int): SignedDuration = (this.checkedMul(rhs) ?: error("overflow when multiplying signed duration by scalar"))
 
-    public open fun mulAssign(rhs: Int) {
+    public override fun mulAssign(rhs: Int) {
         var selfMut = this
         selfMut = selfMut * rhs
     }
 
     public override operator fun div(rhs: Int): SignedDuration = (this.checkedDiv(rhs) ?: error("overflow when dividing signed duration by scalar"))
 
-    public open fun divAssign(rhs: Int) {
+    public override fun divAssign(rhs: Int) {
         var selfMut = this
         selfMut = selfMut / rhs
     }
 
-    public open fun <S : Serializer> serialize(serializer: S): Result<Ok, Error> = serializer.collectStr(this)
+    public override operator fun plus(rhs: SignedDuration): SignedDuration = this.add(rhs)
+
+    public override operator fun minus(rhs: SignedDuration): SignedDuration = this.sub(rhs)
 
     public companion object {
+        public fun default(): SignedDuration = SignedDuration(0L, 0)
+
         /**
          * A duration of zero time.
          *
@@ -1691,12 +1709,13 @@ public open class SignedDuration(
          * # Example
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.SignedDuration
          *
-         * val duration = SignedDuration.tryFromSecsF64(12.123456789).getOrElse { return Result.failure(it) }
+         * val duration = when (val tryResult = SignedDuration.tryFromSecsF64(12.123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(duration.asSecs() == 12)
          * check(duration.subsecNanos() == 123456789)
-         * val duration1 = SignedDuration.tryFromSecsF64(-12.123456789).getOrElse { return Result.failure(it) }
+         * val duration1 = when (val tryResult = SignedDuration.tryFromSecsF64(-12.123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(duration1.asSecs() == -12)
          * check(duration1.subsecNanos() == -123456789)
          * check(SignedDuration.tryFromSecsF64(Double.NaN).isErr())
@@ -1704,17 +1723,18 @@ public open class SignedDuration(
          * check(SignedDuration.tryFromSecsF64(Double.NEGATIVE_INFINITY).isErr())
          * check(SignedDuration.tryFromSecsF64((-Double.MAX_VALUE)).isErr())
          * check(SignedDuration.tryFromSecsF64(Double.MAX_VALUE).isErr())
+         * return Result.Ok(Unit)
          * ```
          */
         public fun tryFromSecsF64(secs: Double): Result<SignedDuration, Error> {
             if (!secs.isFinite()) {
-                return Result.Err<SignedDuration, Error>(err("could not convert non-finite seconds {secs} to signed duration"))
+                return err(err("could not convert non-finite seconds {secs} to signed duration"))
             }
             if (secs < (Long.MIN_VALUE.toDouble())) {
-                return Result.Err<SignedDuration, Error>(err("floating point seconds {secs} overflows signed duration minimum value of {:?}", SignedDuration.MIN))
+                return err(err("floating point seconds {secs} overflows signed duration minimum value of {:?}", SignedDuration.MIN))
             }
             if (secs > (Long.MAX_VALUE.toDouble())) {
-                return Result.Err<SignedDuration, Error>(err("floating point seconds {secs} overflows signed duration maximum value of {:?}", SignedDuration.MAX))
+                return err(err("floating point seconds {secs} overflows signed duration maximum value of {:?}", SignedDuration.MAX))
             }
             val nanos = kmRoundf64((fract(secs) * (NANOS_PER_SEC.toDouble()))).toInt()
             val secs1 = kmTruncf64(secs).toLong()
@@ -1732,13 +1752,14 @@ public open class SignedDuration(
          * # Example
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.SignedDuration
          *
-         * val duration = SignedDuration.tryFromSecsF32(12.123456789).getOrElse { return Result.failure(it) }
+         * val duration = when (val tryResult = SignedDuration.tryFromSecsF32(12.123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(duration.asSecs() == 12)
          * // loss of precision!
          * check(duration.subsecNanos() == 123456952)
-         * val duration1 = SignedDuration.tryFromSecsF32(-12.123456789).getOrElse { return Result.failure(it) }
+         * val duration1 = when (val tryResult = SignedDuration.tryFromSecsF32(-12.123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(duration1.asSecs() == -12)
          * // loss of precision!
          * check(duration1.subsecNanos() == -123456952)
@@ -1747,17 +1768,18 @@ public open class SignedDuration(
          * check(SignedDuration.tryFromSecsF32(Float.NEGATIVE_INFINITY).isErr())
          * check(SignedDuration.tryFromSecsF32((-Float.MAX_VALUE)).isErr())
          * check(SignedDuration.tryFromSecsF32(Float.MAX_VALUE).isErr())
+         * return Result.Ok(Unit)
          * ```
          */
         public fun tryFromSecsF32(secs: kotlin.Float): Result<SignedDuration, Error> {
             if (!secs.isFinite()) {
-                return Result.Err<SignedDuration, Error>(err("could not convert non-finite seconds {secs} to signed duration"))
+                return err(err("could not convert non-finite seconds {secs} to signed duration"))
             }
             if (secs < (Long.MIN_VALUE.toFloat())) {
-                return Result.Err<SignedDuration, Error>(err("floating point seconds {secs} overflows signed duration minimum value of {:?}", SignedDuration.MIN))
+                return err(err("floating point seconds {secs} overflows signed duration minimum value of {:?}", SignedDuration.MIN))
             }
             if (secs > (Long.MAX_VALUE.toFloat())) {
-                return Result.Err<SignedDuration, Error>(err("floating point seconds {secs} overflows signed duration maximum value of {:?}", SignedDuration.MAX))
+                return err(err("floating point seconds {secs} overflows signed duration maximum value of {:?}", SignedDuration.MAX))
             }
             val nanos = kmRoundf32((fract(secs) * (NANOS_PER_SEC.toFloat()))).toInt()
             val secs1 = kmTruncf32(secs).toLong()
@@ -1787,7 +1809,7 @@ public open class SignedDuration(
             val days = date1.untilDaysRanged(date2)
             // OK because difference in days fits in an i32, and multiplying an
             // i32 by 24 will never overflow an i64.
-            val hours = 24 * Long.from(days.get())
+            val hours = 24L * days.get().toLong()
             return SignedDuration.fromHours(hours)
         }
 
@@ -1797,85 +1819,31 @@ public open class SignedDuration(
         }
 
         public fun offsetUntil(offset1: Offset, offset2: Offset): SignedDuration {
-            val secs1 = Long.from(offset1.seconds())
-            val secs2 = Long.from(offset2.seconds())
+            val secs1 = offset1.seconds().toLong()
+            val secs2 = offset2.seconds().toLong()
             // OK because subtracting any two i32 values will
             // never overflow an i64.
             val diff = secs2 - secs1
             return SignedDuration.fromSecs(diff)
         }
 
-        /**
-         * Returns the duration from `time1` until `time2` where the times are
-         * [std.time.SystemTime] values from the standard library.
-         *
-         * # Errors
-         *
-         * This returns an error if the difference between the two time values
-         * overflows the signed duration limits.
-         *
-         * # Example
-         *
-         * ```kotlin
-         * import jiff.SignedDuration
-         * import std.time.Duration
-         * import std.time.SystemTime
-         *
-         * val time1 = SystemTime.UNIX_EPOCH
-         * val time2 = time1.checkedAdd(Duration.fromSecs(86400))!!
-         * check(SignedDuration.systemUntil(time1, time2).getOrElse { return Result.failure(it) } == SignedDuration.fromHours(24))
-         * ```
-         */
-        public fun systemUntil(time1: SystemTime, time2: SystemTime): Result<SignedDuration, Error> {
-            return run {
-                val matchVal = time2.durationSince(time1)
-                when (matchVal) { is Result.Ok<*, *> -> {
-                    val dur = matchVal.okValue()
-                    SignedDuration.tryFrom(dur).withContext({
-                        err("unsigned duration {dur:?} for system time since Unix epoch overflowed signed duration")
-                    })
-                }; is Result.Err<*, *> -> {
-                    val err = matchVal.errValue()
-                    val dur1 = err.duration()
-                    val dur2 =
-                        when (val tryResult = SignedDuration.tryFrom(dur1).withContext({
-                            err("unsigned duration {dur:?} for system time before Unix epoch overflowed signed duration")
-                        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
-                    (dur2.checkedNeg()?.let { Result.Ok<SignedDuration, Error>(it) } ?: Result.Err<SignedDuration, Error>(err("negating duration {dur:?} from before the Unix epoch overflowed signed duration")))
-                } }
-            }
-        }
-
         public fun tryFrom(d: Duration): Result<SignedDuration, Error> {
             val secs =
                 when (val tryResult = Long.tryFrom(d.asSecs()).mapErr({
                     err("seconds in unsigned duration {d:?} overflowed i64")
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
             // Guaranteed to succeed since 0<=nanos<=999,999,999.
             val nanos = Int.tryFrom(d.subsecNanos()).unwrap()
             return Result.Ok<SignedDuration, Error>(SignedDuration.newUnchecked(secs, nanos))
         }
 
-        public fun from(offset: Offset): SignedDuration = SignedDuration.fromSecs(Long.from(offset.seconds()))
+        public fun from(offset: Offset): SignedDuration = SignedDuration.fromSecs(offset.seconds().toLong())
 
         public fun fromStr(string: String): Result<SignedDuration, Error> = parseIsoOrFriendly(string.encodeToByteArray().map { it.toUByte() })
 
         public fun <I : Iterator<SignedDuration>> sum(iter: I): SignedDuration = iter.fold(SignedDuration.new(0L, 0), { acc, d -> acc + d })
 
         public fun <I : Iterator<SignedDuration>> sumSelf(iter: I): SignedDuration = iter.fold(SignedDuration.new(0L, 0), { acc, d -> acc + d })
-
-        public fun <D : Deserializer> deserialize(deserializer: D): Result<SignedDuration, Error> {
-            open class SignedDurationVisitor : de.Visitor {
-                public open fun expecting(f: StringBuilder) {
-                    f.append("a signed duration string")
-                }
-
-                public open fun <E : de.Error> visitBytes(value: List<UByte>): Result<SignedDuration, E> = parseIsoOrFriendly(value).mapErr(de.Error::custom)
-
-                public open fun <E : de.Error> visitStr(value: String): Result<SignedDuration, E> = this.visitBytes(value.encodeToByteArray().map { it.toUByte() })
-            }
-            return deserializer.deserializeStr(SignedDurationVisitor())
-        }
     }
 }
 
@@ -1896,17 +1864,17 @@ public val MINS_PER_HOUR: Long = 60L
 public fun tryFromDuration(sd: SignedDuration): Result<Duration, Error> {
     // This isn't needed, but improves error messages.
     if (sd.isNegative()) {
-        return Result.Err<Duration, Error>(err("cannot convert negative duration `{sd:?}` to unsigned `std::time::Duration`"))
+        return err(err("cannot convert negative duration `{sd:?}` to unsigned `std::time::Duration`"))
     }
     val secs =
         when (val tryResult = ULong.tryFrom(sd.asSecs()).mapErr({
             err("seconds in signed duration {sd:?} overflowed u64")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Duration, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Duration, Error>(tryResult.errValue()) }
     // Guaranteed to succeed because the above only succeeds
     // when `sd` is non-negative. And when `sd` is non-negative,
     // we are guaranteed that 0<=nanos<=999,999,999.
     val nanos = UInt.tryFrom(sd.subsecNanos()).unwrap()
-    return Result.Ok<Duration, Error>(Duration.new(secs, nanos))
+    return Result.Ok<Duration, Error>(Duration.new(secs.toLong(), nanos.toInt()))
 }
 
 public fun Int.mul(rhs: SignedDuration): SignedDuration = rhs * this
@@ -1936,20 +1904,22 @@ public fun Int.mul(rhs: SignedDuration): SignedDuration = rhs * this
  * This example shows how to always round up to the nearest half-minute:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.SignedDuration
  * import jiff.SignedDurationRound
  * import jiff.Unit
  *
  * val dur = SignedDuration.new(4 * 60 * 60 + 17 * 60 + 1, 123456789)
- * val rounded = dur.round(SignedDurationRound.new().smallest(Unit.Second).increment(30).mode(RoundMode.Expand)).getOrElse { return Result.failure(it) }
+ * val rounded = when (val tryResult = dur.round(SignedDurationRound.new().smallest(Unit.Second).increment(30).mode(RoundMode.Expand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(rounded == SignedDuration.fromSecs(4 * 60 * 60 + 17 * 60 + 30))
+ * return Result.Ok(Unit)
  * ```
  */
 public open class SignedDurationRound(
-    public var smallest: Unit,
-    public var mode: RoundMode,
-    public var increment: Long,
+    internal var smallest: Unit,
+    internal var mode: RoundMode,
+    internal var increment: Long,
 ) {
     public open fun clone(): SignedDurationRound = SignedDurationRound(smallest, mode, increment)
 
@@ -1966,14 +1936,16 @@ public open class SignedDurationRound(
      * A basic example that rounds to the nearest minute:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.Unit
      *
      * val duration = SignedDuration.new(15 * 60 + 46, 0)
-     * check(duration.round(Unit.Minute).getOrElse { return Result.failure(it) } == SignedDuration.fromMins(16))
+     * check(when (val tryResult = duration.round(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == SignedDuration.fromMins(16))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun smallest(unit: Unit): SignedDurationRound = this.copy(smallest = unit)
+    public open fun smallest(unit: Unit): SignedDurationRound = this.let { structBase0 -> SignedDurationRound(smallest = unit, mode = structBase0.mode, increment = structBase0.increment) }
 
     /**
      * Set the rounding mode.
@@ -1987,16 +1959,18 @@ public open class SignedDurationRound(
      * rounding mode to truncation:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.SignedDuration
      * import jiff.SignedDurationRound
      * import jiff.Unit
      *
      * val duration = SignedDuration.new(15 * 60 + 46, 0)
-     * check(duration.round(SignedDurationRound.new().smallest(Unit.Minute).mode(RoundMode.Trunc)).getOrElse { return Result.failure(it) } == SignedDuration.fromMins(15))
+     * check(when (val tryResult = duration.round(SignedDurationRound.new().smallest(Unit.Minute).mode(RoundMode.Trunc))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == SignedDuration.fromMins(15))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun mode(mode: RoundMode): SignedDurationRound = this.copy(mode = mode)
+    public open fun mode(mode: RoundMode): SignedDurationRound = this.let { structBase1 -> SignedDurationRound(smallest = structBase1.smallest, mode = mode, increment = structBase1.increment) }
 
     /**
      * Set the rounding increment for the smallest unit.
@@ -2022,14 +1996,16 @@ public open class SignedDurationRound(
      * This shows how to round a duration to the nearest 5 minute increment:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.Unit
      *
      * val duration = SignedDuration.new(4 * 60 * 60 + 2 * 60 + 30, 0)
-     * check(duration.round(Pair(Unit.Minute, 5)).getOrElse { return Result.failure(it) } == SignedDuration.new(4 * 60 * 60 + 5 * 60, 0))
+     * check(when (val tryResult = duration.round(Pair(Unit.Minute, 5))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == SignedDuration.new(4 * 60 * 60 + 5 * 60, 0))
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun increment(increment: Long): SignedDurationRound = this.copy(increment = increment)
+    public open fun increment(increment: Long): SignedDurationRound = this.let { structBase2 -> SignedDurationRound(smallest = structBase2.smallest, mode = structBase2.mode, increment = increment) }
 
     /**
      * Returns the `smallest` unit configuration.
@@ -2043,7 +2019,7 @@ public open class SignedDurationRound(
      */
     public open fun round(dur: SignedDuration): Result<SignedDuration, Error> {
         if (this.smallest > Unit.Hour) {
-            return Result.Err<SignedDuration, Error>(err("rounding `SignedDuration` failed because a calendar unit of {plural} was provided (to round by calendar units, you must use a `Span`)", plural = this.smallest.plural()))
+            return err(err("rounding `SignedDuration` failed because a calendar unit of {plural} was provided (to round by calendar units, you must use a `Span`)", plural = this.smallest.plural()))
         }
         val nanos = NoUnits128.newUnchecked(dur.asNanos())
         val increment = NoUnits.newUnchecked(this.increment)
@@ -2052,7 +2028,7 @@ public open class SignedDurationRound(
         val seconds1 =
             when (val tryResult = NoUnits.tryRfrom("seconds", seconds).mapErr({
                 err("rounding `{dur:#}` to nearest {singular} in increments of {increment} resulted in {seconds} seconds, which does not fit into an i64 and thus overflows `SignedDuration`", singular = this.smallest.singular())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
         val subsecNanos = rounded % NANOS_PER_SECOND
         // OK because % 1_000_000_000 above guarantees that the result fits
         // in a i32.
@@ -2096,14 +2072,14 @@ public open class SignedDurationRound(
  *
  * (We do the same thing for `Span`.)
  */
-public fun parseIsoOrFriendly(bytes: List<UByte>): Result<SignedDuration, Error> {
+internal fun parseIsoOrFriendly(bytes: List<UByte>): Result<SignedDuration, Error> {
     if (bytes.isEmpty()) {
-        return Result.Err<SignedDuration, Error>(err("an empty string is not a valid `SignedDuration`, expected either a ISO 8601 or Jiff's 'friendly' format"))
+        return err(err("an empty string is not a valid `SignedDuration`, expected either a ISO 8601 or Jiff's 'friendly' format"))
     }
     var first = bytes[0]
     if (first == 43u.toUByte() || first == 45u.toUByte()) {
         if (bytes.size == 1) {
-            return Result.Err<SignedDuration, Error>(err("found nothing after sign `{sign}`, which is not a valid `SignedDuration`, expected either a ISO 8601 or Jiff's 'friendly' format", sign = io.github.kotlinmania.jiff.util.escape.Byte(first)))
+            return err(err("found nothing after sign `{sign}`, which is not a valid `SignedDuration`, expected either a ISO 8601 or Jiff's 'friendly' format", sign = io.github.kotlinmania.jiff.shared.util.escape.Byte(first)))
         }
         first = bytes[1]
     }

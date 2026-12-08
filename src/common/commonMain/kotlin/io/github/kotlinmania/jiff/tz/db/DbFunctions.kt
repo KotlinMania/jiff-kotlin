@@ -1,7 +1,5 @@
 package io.github.kotlinmania.jiff.tz.db
 
-import io.github.kotlinmania.rustlang.std.sync.oncelock.OnceLock
-
 /**
  * Returns a copy of the global [TimeZoneDatabase].
  *
@@ -20,21 +18,12 @@ import io.github.kotlinmania.rustlang.std.sync.oncelock.OnceLock
  * ```kotlin
  * import jiff.tz
  *
- * check(tz.db().get("Antarctica/Troll").isOk())
- * check(tz.db().get("does-not-exist").isErr())
+ * check(jiff.tz.db().get("Antarctica/Troll").isOk())
+ * check(jiff.tz.db().get("does-not-exist").isErr())
  * ```
  */
-public fun db(): TimeZoneDatabase {
+public fun db(): TimeZoneDatabase =
     run {
         val NONE: TimeZoneDatabase = TimeZoneDatabase.none()
         NONE
     }
-    return run {
-        val DB: OnceLock<TimeZoneDatabase> = OnceLock.new()
-        DB.getOrInit({
-            val db = TimeZoneDatabase.fromEnv()
-            debug("initialized global time zone database: {db:?}")
-            db
-        })
-    }
-}

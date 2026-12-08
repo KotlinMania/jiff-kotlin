@@ -1,22 +1,26 @@
 // port-lint: source fmt/strtime/parse.rs
+@file:OptIn(ExperimentalUnsignedTypes::class)
+
 package io.github.kotlinmania.jiff.fmt.strtime.parse
 
 import io.github.kotlinmania.jiff.civil.weekday.Weekday
 import io.github.kotlinmania.jiff.error.Error
+import io.github.kotlinmania.jiff.error.context
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.fmt.strtime.BrokenDownTime
 import io.github.kotlinmania.jiff.fmt.strtime.Extension
 import io.github.kotlinmania.jiff.fmt.strtime.Flag
 import io.github.kotlinmania.jiff.fmt.strtime.Meridiem
+import io.github.kotlinmania.jiff.shared.posix.toDatetime
+import io.github.kotlinmania.jiff.shared.util.escape.Bytes
 import io.github.kotlinmania.jiff.timestamp.Timestamp
 import io.github.kotlinmania.jiff.tz.offset.Offset
-import io.github.kotlinmania.jiff.util.escape.Bytes
 import io.github.kotlinmania.jiff.util.parse.fraction
 import io.github.kotlinmania.jiff.util.parse.i64
 import io.github.kotlinmania.jiff.util.parse.slicer
 import io.github.kotlinmania.jiff.util.parse.split
 import io.github.kotlinmania.jiff.util.rangeint.Ri8
-import io.github.kotlinmania.jiff.util.t.C
 import io.github.kotlinmania.jiff.util.t.Day
 import io.github.kotlinmania.jiff.util.t.DayOfYear
 import io.github.kotlinmania.jiff.util.t.Hour
@@ -30,19 +34,20 @@ import io.github.kotlinmania.jiff.util.t.SpanZoneOffset
 import io.github.kotlinmania.jiff.util.t.SubsecNanosecond
 import io.github.kotlinmania.jiff.util.t.WeekNum
 import io.github.kotlinmania.jiff.util.t.Year
+import io.github.kotlinmania.jiff.util.t.c
+import io.github.kotlinmania.rustlang.core.char.methods.eqIgnoreAsciiCase
 import io.github.kotlinmania.rustlang.core.char.methods.isAsciiDigit
 import io.github.kotlinmania.rustlang.core.char.methods.isAsciiWhitespace
 import io.github.kotlinmania.rustlang.core.char.methods.toAsciiLowercase
 import io.github.kotlinmania.rustlang.core.cmp.max
-import io.github.kotlinmania.rustlang.core.convert.num.from
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.num.checkedMul
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.slice.len
 import io.github.kotlinmania.rustlang.core.slice.splitAt
+import io.github.kotlinmania.rustlang.core.str.fromUtf8
 import io.github.kotlinmania.rustlang.core.str.len
-import io.github.kotlinmania.rustlang.core.str.splitAt
 
 public typealias Hour12 = Ri8
 
@@ -65,98 +70,98 @@ public open class Parser(
     public open fun parse(): Result<Unit, Error> {
         while (!this.fmt.isEmpty()) {
             if (this.f() != 37u.toUByte()) {
-                when (val tryResult = this.parseLiteral()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                when (val tryResult = this.parseLiteral()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 continue
             }
             if (!this.bumpFmt()) {
-                return Result.Err<Unit, Error>(err("invalid format string, expected byte after '%', but found end of format string"))
+                return err(err("invalid format string, expected byte after '%', but found end of format string"))
             }
             // We don't check this for `%.` since that currently always
             // must lead to `%.f` which can actually parse the empty string!
             if (this.inp.isEmpty() && this.f() != 46u.toUByte()) {
-                return Result.Err<Unit, Error>(err("expected non-empty input for directive %{directive}, but found end of input", directive = io.github.kotlinmania.jiff.util.escape.Byte(this.f())))
+                return err(err("expected non-empty input for directive %{directive}, but found end of input", directive = io.github.kotlinmania.jiff.shared.util.escape.Byte(this.f())))
             }
             // Parse extensions like padding/case options and padding width.
-            val ext = when (val tryResult = this.parseExtension()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            val ext = when (val tryResult = this.parseExtension()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
             when (val matchVal = this.f()) {
-                37u.toUByte() -> when (val tryResult = this.parsePercent().context("%% failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                65u.toUByte() -> when (val tryResult = this.parseWeekdayFull().context("%A failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                97u.toUByte() -> when (val tryResult = this.parseWeekdayAbbrev().context("%a failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                66u.toUByte() -> when (val tryResult = this.parseMonthNameFull().context("%B failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                98u.toUByte() -> when (val tryResult = this.parseMonthNameAbbrev().context("%b failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                67u.toUByte() -> when (val tryResult = this.parseCentury(ext).context("%C failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                68u.toUByte() -> when (val tryResult = this.parseAmericanDate().context("%D failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                100u.toUByte() -> when (val tryResult = this.parseDay(ext).context("%d failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                101u.toUByte() -> when (val tryResult = this.parseDay(ext).context("%e failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                70u.toUByte() -> when (val tryResult = this.parseIsoDate().context("%F failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                102u.toUByte() -> when (val tryResult = this.parseFractional(ext).context("%f failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                71u.toUByte() -> when (val tryResult = this.parseIsoWeekYear(ext).context("%G failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                103u.toUByte() -> when (val tryResult = this.parseIsoWeekYear2(ext).context("%g failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                72u.toUByte() -> when (val tryResult = this.parseHour24(ext).context("%H failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                104u.toUByte() -> when (val tryResult = this.parseMonthNameAbbrev().context("%h failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                73u.toUByte() -> when (val tryResult = this.parseHour12(ext).context("%I failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                106u.toUByte() -> when (val tryResult = this.parseDayOfYear(ext).context("%j failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                107u.toUByte() -> when (val tryResult = this.parseHour24(ext).context("%k failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                108u.toUByte() -> when (val tryResult = this.parseHour12(ext).context("%l failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                77u.toUByte() -> when (val tryResult = this.parseMinute(ext).context("%M failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                109u.toUByte() -> when (val tryResult = this.parseMonth(ext).context("%m failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                110u.toUByte() -> when (val tryResult = this.parseWhitespace().context("%n failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                80u.toUByte() -> when (val tryResult = this.parseAmpm().context("%P failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                112u.toUByte() -> when (val tryResult = this.parseAmpm().context("%p failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                81u.toUByte() -> when (val tryResult = this.parseIanaNocolon().context("%Q failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                82u.toUByte() -> when (val tryResult = this.parseClockNosecs().context("%R failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                83u.toUByte() -> when (val tryResult = this.parseSecond(ext).context("%S failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                115u.toUByte() -> when (val tryResult = this.parseTimestamp(ext).context("%s failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                84u.toUByte() -> when (val tryResult = this.parseClockSecs().context("%T failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                116u.toUByte() -> when (val tryResult = this.parseWhitespace().context("%t failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                85u.toUByte() -> when (val tryResult = this.parseWeekSun(ext).context("%U failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                117u.toUByte() -> when (val tryResult = this.parseWeekdayMon(ext).context("%u failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                86u.toUByte() -> when (val tryResult = this.parseWeekIso(ext).context("%V failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                87u.toUByte() -> when (val tryResult = this.parseWeekMon(ext).context("%W failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                119u.toUByte() -> when (val tryResult = this.parseWeekdaySun(ext).context("%w failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                89u.toUByte() -> when (val tryResult = this.parseYear(ext).context("%Y failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                121u.toUByte() -> when (val tryResult = this.parseYear2(ext).context("%y failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                122u.toUByte() -> when (val tryResult = this.parseOffsetNocolon().context("%z failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                37u.toUByte() -> when (val tryResult = this.parsePercent().context("%% failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                65u.toUByte() -> when (val tryResult = this.parseWeekdayFull().context("%A failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                97u.toUByte() -> when (val tryResult = this.parseWeekdayAbbrev().context("%a failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                66u.toUByte() -> when (val tryResult = this.parseMonthNameFull().context("%B failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                98u.toUByte() -> when (val tryResult = this.parseMonthNameAbbrev().context("%b failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                67u.toUByte() -> when (val tryResult = this.parseCentury(ext).context("%C failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                68u.toUByte() -> when (val tryResult = this.parseAmericanDate().context("%D failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                100u.toUByte() -> when (val tryResult = this.parseDay(ext).context("%d failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                101u.toUByte() -> when (val tryResult = this.parseDay(ext).context("%e failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                70u.toUByte() -> when (val tryResult = this.parseIsoDate().context("%F failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                102u.toUByte() -> when (val tryResult = this.parseFractional(ext).context("%f failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                71u.toUByte() -> when (val tryResult = this.parseIsoWeekYear(ext).context("%G failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                103u.toUByte() -> when (val tryResult = this.parseIsoWeekYear2(ext).context("%g failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                72u.toUByte() -> when (val tryResult = this.parseHour24(ext).context("%H failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                104u.toUByte() -> when (val tryResult = this.parseMonthNameAbbrev().context("%h failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                73u.toUByte() -> when (val tryResult = this.parseHour12(ext).context("%I failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                106u.toUByte() -> when (val tryResult = this.parseDayOfYear(ext).context("%j failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                107u.toUByte() -> when (val tryResult = this.parseHour24(ext).context("%k failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                108u.toUByte() -> when (val tryResult = this.parseHour12(ext).context("%l failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                77u.toUByte() -> when (val tryResult = this.parseMinute(ext).context("%M failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                109u.toUByte() -> when (val tryResult = this.parseMonth(ext).context("%m failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                110u.toUByte() -> when (val tryResult = this.parseWhitespace().context("%n failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                80u.toUByte() -> when (val tryResult = this.parseAmpm().context("%P failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                112u.toUByte() -> when (val tryResult = this.parseAmpm().context("%p failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                81u.toUByte() -> when (val tryResult = this.parseIanaNocolon().context("%Q failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                82u.toUByte() -> when (val tryResult = this.parseClockNosecs().context("%R failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                83u.toUByte() -> when (val tryResult = this.parseSecond(ext).context("%S failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                115u.toUByte() -> when (val tryResult = this.parseTimestamp(ext).context("%s failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                84u.toUByte() -> when (val tryResult = this.parseClockSecs().context("%T failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                116u.toUByte() -> when (val tryResult = this.parseWhitespace().context("%t failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                85u.toUByte() -> when (val tryResult = this.parseWeekSun(ext).context("%U failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                117u.toUByte() -> when (val tryResult = this.parseWeekdayMon(ext).context("%u failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                86u.toUByte() -> when (val tryResult = this.parseWeekIso(ext).context("%V failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                87u.toUByte() -> when (val tryResult = this.parseWeekMon(ext).context("%W failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                119u.toUByte() -> when (val tryResult = this.parseWeekdaySun(ext).context("%w failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                89u.toUByte() -> when (val tryResult = this.parseYear(ext).context("%Y failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                121u.toUByte() -> when (val tryResult = this.parseYear2(ext).context("%y failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                122u.toUByte() -> when (val tryResult = this.parseOffsetNocolon().context("%z failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 58u.toUByte() -> {
                     if (!this.bumpFmt()) {
-                        return Result.Err<Unit, Error>(err("invalid format string, expected directive after '%:'"))
+                        return err(err("invalid format string, expected directive after '%:'"))
                     }
                     when (val matchVal1 = this.f()) {
                         81u.toUByte() -> {
-                            when (val tryResult = this.parseIanaColon().context("%:Q failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                            when (val tryResult = this.parseIanaColon().context("%:Q failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                         }
                         122u.toUByte() -> {
-                            when (val tryResult = this.parseOffsetColon().context("%:z failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                            when (val tryResult = this.parseOffsetColon().context("%:z failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                         }
                         else -> {
                             val unk = matchVal1
-                            return Result.Err<Unit, Error>(err("found unrecognized directive %{unk} following %:", unk = io.github.kotlinmania.jiff.util.escape.Byte(unk)))
+                            return err(err("found unrecognized directive %{unk} following %:", unk = io.github.kotlinmania.jiff.shared.util.escape.Byte(unk)))
                         }
                     }
                 }
                 90u.toUByte() -> {
-                    return Result.Err<Unit, Error>(err("cannot parse time zone abbreviations"))
+                    return err(err("cannot parse time zone abbreviations"))
                 }
                 46u.toUByte() -> {
                     if (!this.bumpFmt()) {
-                        return Result.Err<Unit, Error>(err("invalid format string, expected directive after '%.'"))
+                        return err(err("invalid format string, expected directive after '%.'"))
                     }
                     // Skip over any precision settings that might be here.
                     // This is a specific special format supported by `%.f`.
-                    val (width, fmt) = when (val tryResult = Extension.parseWidth(this.fmt)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                    val ext1 = ext.copy(width = width)
+                    val (width, fmt) = when (val tryResult = Extension.parseWidth(this.fmt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                    val ext1 = ext.let { structBase0 -> Extension(flag = structBase0.flag, width = width) }
                     this.fmt = fmt
                     when (val matchVal2 = this.f()) {
-                        102u.toUByte() -> when (val tryResult = this.parseDotFractional(ext1).context("%.f failed")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                        102u.toUByte() -> when (val tryResult = this.parseDotFractional(ext1).context("%.f failed")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                         else -> {
                             val unk1 = matchVal2
-                            return Result.Err<Unit, Error>(err("found unrecognized directive %{unk} following %.", unk1 = io.github.kotlinmania.jiff.util.escape.Byte(unk1)))
+                            return err(err("found unrecognized directive %{unk} following %.", unk1 = io.github.kotlinmania.jiff.shared.util.escape.Byte(unk1)))
                         }
                     }
                 }
                 else -> {
                     val unk2 = matchVal
-                    return Result.Err<Unit, Error>(err("found unrecognized directive %{unk}", unk2 = io.github.kotlinmania.jiff.util.escape.Byte(unk2)))
+                    return err(err("found unrecognized directive %{unk}", unk2 = io.github.kotlinmania.jiff.shared.util.escape.Byte(unk2)))
                 }
             }
         }
@@ -209,8 +214,8 @@ public open class Parser(
      * to the next byte. (If no next byte exists, then an error is returned.)
      */
     public open fun parseExtension(): Result<Extension, Error> {
-        val (flag, fmt) = when (val tryResult = Extension.parseFlag(this.fmt)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Extension, Error>(tryResult.errValue()) }
-        val (width, fmt1) = when (val tryResult = Extension.parseWidth(fmt)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Extension, Error>(tryResult.errValue()) }
+        val (flag, fmt) = when (val tryResult = Extension.parseFlag(this.fmt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Extension, Error>(tryResult.errValue()) }
+        val (width, fmt1) = when (val tryResult = Extension.parseWidth(fmt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Extension, Error>(tryResult.errValue()) }
         this.fmt = fmt1
         return Result.Ok<Extension, Error>(Extension(flag = flag, width = width))
     }
@@ -234,9 +239,9 @@ public open class Parser(
                 while (this.i().isAsciiWhitespace() && this.bumpInput()) {}
             }
         } else if (this.inp.isEmpty()) {
-            return Result.Err<Unit, Error>(err("expected to match literal byte {byte:?} from format string, but found end of input", byte = io.github.kotlinmania.jiff.util.escape.Byte(this.fmt[0])))
+            return err(err("expected to match literal byte {byte:?} from format string, but found end of input", byte = io.github.kotlinmania.jiff.shared.util.escape.Byte(this.fmt[0])))
         } else if (this.f() != this.i()) {
-            return Result.Err<Unit, Error>(err("expected to match literal byte {expect:?} from format string, but found byte {found:?} in input", expect = io.github.kotlinmania.jiff.util.escape.Byte(this.f()), found = io.github.kotlinmania.jiff.util.escape.Byte(this.i())))
+            return err(err("expected to match literal byte {expect:?} from format string, but found byte {found:?} in input", expect = io.github.kotlinmania.jiff.shared.util.escape.Byte(this.f()), found = io.github.kotlinmania.jiff.shared.util.escape.Byte(this.i())))
         } else {
             this.bumpInput()
         }
@@ -262,7 +267,7 @@ public open class Parser(
      */
     public open fun parsePercent(): Result<Unit, Error> {
         if (this.i() != 37u.toUByte()) {
-            return Result.Err<Unit, Error>(err("expected '%' due to '%%' in format string, but found {byte:?} in input", byte = io.github.kotlinmania.jiff.util.escape.Byte(this.inp[0])))
+            return err(err("expected '%' due to '%%' in format string, but found {byte:?} in input", byte = io.github.kotlinmania.jiff.shared.util.escape.Byte(this.inp[0])))
         }
         this.bumpFmt()
         this.bumpInput()
@@ -274,7 +279,7 @@ public open class Parser(
      */
     public open fun parseAmericanDate(): Result<Unit, Error> {
         val p = Parser(fmt = "%m/%d/%y".encodeToByteArray().map { it.toUByte() }, inp = this.inp, tm = this.tm)
-        when (val tryResult = p.parse()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = p.parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = p.inp
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -288,7 +293,7 @@ public open class Parser(
      * the clock time.
      */
     public open fun parseAmpm(): Result<Unit, Error> {
-        val (index, inp) = when (val tryResult = parseAmpm(this.inp)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (index, inp) = when (val tryResult = io.github.kotlinmania.jiff.fmt.strtime.parse.parseAmpm(this.inp)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
         this.tm.meridiem = when (index) {
             0 -> Meridiem.AM
@@ -296,7 +301,7 @@ public open class Parser(
             // OK because 0 <= index <= 1.
             else -> {
                 val index1 = index
-                error("unknown AM/PM index $index")
+                error("unknown AM/PM index $index1")
             }
         }
         this.bumpFmt()
@@ -308,7 +313,7 @@ public open class Parser(
      */
     public open fun parseClockSecs(): Result<Unit, Error> {
         val p = Parser(fmt = "%H:%M:%S".encodeToByteArray().map { it.toUByte() }, inp = this.inp, tm = this.tm)
-        when (val tryResult = p.parse()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = p.parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = p.inp
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -319,7 +324,7 @@ public open class Parser(
      */
     public open fun parseClockNosecs(): Result<Unit, Error> {
         val p = Parser(fmt = "%H:%M".encodeToByteArray().map { it.toUByte() }, inp = this.inp, tm = this.tm)
-        when (val tryResult = p.parse()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = p.parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = p.inp
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -331,9 +336,9 @@ public open class Parser(
      * We merely require that it is in the range 1-31 here.
      */
     public open fun parseDay(ext: Extension): Result<Unit, Error> {
-        val (day, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse day")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (day, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse day")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
-        val day1 = when (val tryResult = Day.tryNew("day", day).context("day number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val day1 = when (val tryResult = Day.tryNew("day", day).context("day number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.day = day1
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -345,9 +350,9 @@ public open class Parser(
      * We merely require that it is in the range 1-366 here.
      */
     public open fun parseDayOfYear(ext: Extension): Result<Unit, Error> {
-        val (day, inp) = when (val tryResult = ext.parseNumber(3, Flag.PadZero, this.inp).context("failed to parse day of year")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (day, inp) = when (val tryResult = ext.parseNumber(3, Flag.PadZero, this.inp).context("failed to parse day of year")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
-        val day1 = when (val tryResult = DayOfYear.tryNew("day-of-year", day).context("day of year number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val day1 = when (val tryResult = DayOfYear.tryNew("day-of-year", day).context("day of year number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.dayOfYear = day1
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -357,9 +362,9 @@ public open class Parser(
      * Parses `% H`, which is equivalent to the hour.
      */
     public open fun parseHour24(ext: Extension): Result<Unit, Error> {
-        val (hour, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse hour")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (hour, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse hour")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
-        val hour1 = when (val tryResult = Hour.tryNew("hour", hour).context("hour number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val hour1 = when (val tryResult = Hour.tryNew("hour", hour).context("hour number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.hour = hour1
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -369,9 +374,9 @@ public open class Parser(
      * Parses `% I`, which is equivalent to the hour on a 12-hour clock.
      */
     public open fun parseHour12(ext: Extension): Result<Unit, Error> {
-        val (hour, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse hour")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (hour, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse hour")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
-        val hour1 = when (val tryResult = Ri8.tryNew("hour", hour).context("hour number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val hour1 = when (val tryResult = Ri8.tryNew("hour", hour).context("hour number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.hour = Hour.rfrom(hour1)
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -382,7 +387,7 @@ public open class Parser(
      */
     public open fun parseIsoDate(): Result<Unit, Error> {
         val p = Parser(fmt = "%Y-%m-%d".encodeToByteArray().map { it.toUByte() }, inp = this.inp, tm = this.tm)
-        when (val tryResult = p.parse()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = p.parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = p.inp
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -392,9 +397,9 @@ public open class Parser(
      * Parses `% M`, which is equivalent to the minute.
      */
     public open fun parseMinute(ext: Extension): Result<Unit, Error> {
-        val (minute, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse minute")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (minute, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse minute")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
-        val minute1 = when (val tryResult = Minute.tryNew("minute", minute).context("minute number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val minute1 = when (val tryResult = Minute.tryNew("minute", minute).context("minute number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.minute = minute1
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -404,85 +409,52 @@ public open class Parser(
      * Parse `% Q`, which is the IANA time zone identifier or an offset without
      * colons.
      */
-    public open fun parseIanaNocolon(): Result<Unit, Error> {
-        return run {
-            if (!this.inp.isEmpty() &&
-                when (this.inp[0]) {
-                    43u.toUByte(), 45u.toUByte() -> true
-                    else -> false
-                }) {
-                return this.parseOffsetNocolon()
-            }
-            val (iana, inp) = when (val tryResult = parseIana(this.inp)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-            this.inp = inp
-            this.tm.iana = iana.toString()
-            this.bumpFmt()
-            Result.Ok<Unit, Error>(Unit)
-        }
-    }
+    public open fun parseIanaNocolon(): Result<Unit, Error> = err(err("cannot parse `%Q` without Jiff's `alloc` feature enabled"))
 
     /**
      * Parse `%: Q`, which is the IANA time zone identifier or an offset with
      * colons.
      */
-    public open fun parseIanaColon(): Result<Unit, Error> {
-        return run {
-            if (!this.inp.isEmpty() &&
-                when (this.inp[0]) {
-                    43u.toUByte(), 45u.toUByte() -> true
-                    else -> false
-                }) {
-                return this.parseOffsetColon()
-            }
-            val (iana, inp) = when (val tryResult = parseIana(this.inp)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-            this.inp = inp
-            this.tm.iana = iana.toString()
-            this.bumpFmt()
-            Result.Ok<Unit, Error>(Unit)
-        }
-    }
+    public open fun parseIanaColon(): Result<Unit, Error> = err(err("cannot parse `%:Q` without Jiff's `alloc` feature enabled"))
 
     /**
      * Parse `% z`, which is a time zone offset without colons.
      */
     public open fun parseOffsetNocolon(): Result<Unit, Error> {
-        val (sign, inp) = when (val tryResult = parseRequiredSign(this.inp).context("sign is required for time zone offset")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        val (hhmm, inp1) =
-            when (val tryResult = split(inp, 4).okOrElse({
-                err("expected at least 4 digits for time zone offset after sign, but found only {len} bytes remaining", len = inp.len())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (sign, inp) = when (val tryResult = parseRequiredSign(this.inp).context("sign is required for time zone offset")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (hhmm, inp1) = when (val tryResult = (split(inp, 4)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected at least 4 digits for time zone offset after sign, but found only {len} bytes remaining", len = inp.len())))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         val hh =
-            when (val tryResult = i64(hhmm[0 until 2]).withContext({
+            when (val tryResult = i64(((hhmm).subList(0, 2))).withContext({
                 err("failed to parse hours from time zone offset {hhmm}", hhmm = Bytes(hhmm))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        val hh1 = when (val tryResult = Ri8.tryNew("zone-offset-hours", hh).context("time zone offset hours are not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val hh1 = when (val tryResult = Ri8.tryNew("zone-offset-hours", hh).context("time zone offset hours are not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         val hh2 = SpanZoneOffset.rfrom(hh1)
         val mm =
-            when (val tryResult = i64(hhmm[2 until 4]).withContext({
+            when (val tryResult = i64(((hhmm).subList(2, 4))).withContext({
                 err("failed to parse minutes from time zone offset {hhmm}", hhmm = Bytes(hhmm))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        val mm1 = when (val tryResult = Ri8.tryNew("zone-offset-minutes", mm).context("time zone offset minutes are not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val mm1 = when (val tryResult = Ri8.tryNew("zone-offset-minutes", mm).context("time zone offset minutes are not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         val mm2 = SpanZoneOffset.rfrom(mm1)
         val (ss3, inp3) =
-            if (inp1.len() < 2 || !inp1[0 until 2].all(UByte::isAsciiDigit)) {
+            if (inp1.size < 2 || !((inp1).subList(0, 2)).all(UByte::isAsciiDigit)) {
                 Pair(SpanZoneOffset.N(0), inp1)
             } else {
-                val (ss, inp2) = split(inp1, 2).unwrap()
+                val (ss, inp2) = split(inp1, 2)!!
                 val ss1 =
                     when (val tryResult = i64(ss).withContext({
                         err("failed to parse seconds from time zone offset {ss}", ss = Bytes(ss))
-                    })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                val ss2 = when (val tryResult = Ri8.tryNew("zone-offset-seconds", ss1).context("time zone offset seconds are not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                    })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                val ss2 = when (val tryResult = Ri8.tryNew("zone-offset-seconds", ss1).context("time zone offset seconds are not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 if (inp2.startsWith(".".encodeToByteArray())) {
                     // I suppose we could parse them and then round, but meh...
                     // (At time of writing, the precision of tz.Offset is
                     // seconds. If that improves to nanoseconds, then yes, let's
                     // parse fractional seconds here.)
-                    return Result.Err<Unit, Error>(err("parsing fractional seconds in time zone offset is not supported"))
+                    return err(err("parsing fractional seconds in time zone offset is not supported"))
                 }
                 Pair(SpanZoneOffset.rfrom(ss2), inp2)
             }
-        val seconds = hh2 * C(3600) + mm2 * C(60) + ss3
+        val seconds = hh2 * c(3600L) + mm2 * c(60L) + ss3
         val offset = Offset.fromSecondsRanged(seconds * sign)
         this.tm.offset = offset
         this.inp = inp3
@@ -494,46 +466,43 @@ public open class Parser(
      * Parse `%: z`, which is a time zone offset with colons.
      */
     public open fun parseOffsetColon(): Result<Unit, Error> {
-        val (sign, inp) = when (val tryResult = parseRequiredSign(this.inp).context("sign is required for time zone offset")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        val (hhmm, inp1) =
-            when (val tryResult = split(inp, 5).okOrElse({
-                err("expected at least HH:MM digits for time zone offset after sign, but found only {len} bytes remaining", len = inp.len())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (sign, inp) = when (val tryResult = parseRequiredSign(this.inp).context("sign is required for time zone offset")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (hhmm, inp1) = when (val tryResult = (split(inp, 5)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected at least HH:MM digits for time zone offset after sign, but found only {len} bytes remaining", len = inp.len())))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         if (hhmm[2] != 58u.toUByte()) {
-            return Result.Err<Unit, Error>(err("expected colon after between HH and MM in time zone offset, but found {found:?} instead", found = io.github.kotlinmania.jiff.util.escape.Byte(hhmm[2])))
+            return err(err("expected colon after between HH and MM in time zone offset, but found {found:?} instead", found = io.github.kotlinmania.jiff.shared.util.escape.Byte(hhmm[2])))
         }
         val hh =
-            when (val tryResult = i64(hhmm[0 until 2]).withContext({
+            when (val tryResult = i64(((hhmm).subList(0, 2))).withContext({
                 err("failed to parse hours from time zone offset {hhmm}", hhmm = Bytes(hhmm))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        val hh1 = when (val tryResult = Ri8.tryNew("zone-offset-hours", hh).context("time zone offset hours are not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val hh1 = when (val tryResult = Ri8.tryNew("zone-offset-hours", hh).context("time zone offset hours are not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         val hh2 = SpanZoneOffset.rfrom(hh1)
         val mm =
-            when (val tryResult = i64(hhmm[3 until 5]).withContext({
+            when (val tryResult = i64(((hhmm).subList(3, 5))).withContext({
                 err("failed to parse minutes from time zone offset {hhmm}", hhmm = Bytes(hhmm))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        val mm1 = when (val tryResult = Ri8.tryNew("zone-offset-minutes", mm).context("time zone offset minutes are not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val mm1 = when (val tryResult = Ri8.tryNew("zone-offset-minutes", mm).context("time zone offset minutes are not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         val mm2 = SpanZoneOffset.rfrom(mm1)
         val (ss3, inp3) =
-            if (inp1.len() < 3 || inp1[0] != 58u.toUByte() || !inp1[1 until 3].all(UByte::isAsciiDigit)) {
+            if (inp1.size < 3 || inp1[0] != 58u.toUByte() || !((inp1).subList(1, 3)).all(UByte::isAsciiDigit)) {
                 Pair(SpanZoneOffset.N(0), inp1)
             } else {
-                val (ss, inp2) = split(inp1[1 until inp1.size], 2).unwrap()
+                val (ss, inp2) = split(((inp1).subList(1, (inp1).size)), 2)!!
                 val ss1 =
                     when (val tryResult = i64(ss).withContext({
                         err("failed to parse seconds from time zone offset {ss}", ss = Bytes(ss))
-                    })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                val ss2 = when (val tryResult = Ri8.tryNew("zone-offset-seconds", ss1).context("time zone offset seconds are not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                    })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+                val ss2 = when (val tryResult = Ri8.tryNew("zone-offset-seconds", ss1).context("time zone offset seconds are not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
                 if (inp2.startsWith(".".encodeToByteArray())) {
                     // I suppose we could parse them and then round, but meh...
                     // (At time of writing, the precision of tz.Offset is
                     // seconds. If that improves to nanoseconds, then yes, let's
                     // parse fractional seconds here.)
-                    return Result.Err<Unit, Error>(err("parsing fractional seconds in time zone offset is not supported"))
+                    return err(err("parsing fractional seconds in time zone offset is not supported"))
                 }
                 Pair(SpanZoneOffset.rfrom(ss2), inp2)
             }
-        val seconds = hh2 * C(3600) + mm2 * C(60) + ss3
+        val seconds = hh2 * c(3600L) + mm2 * c(60L) + ss3
         val offset = Offset.fromSecondsRanged(seconds * sign)
         this.tm.offset = offset
         this.inp = inp3
@@ -545,7 +514,7 @@ public open class Parser(
      * Parses `% S`, which is equivalent to the second.
      */
     public open fun parseSecond(ext: Extension): Result<Unit, Error> {
-        var (second, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse second")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        var (second, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse second")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
         // As with other parses in Jiff, and like Temporal,
         // we constrain `60` seconds to `59` because we don't
@@ -553,7 +522,7 @@ public open class Parser(
         if (second == 60) {
             second = 59
         }
-        val second1 = when (val tryResult = Second.tryNew("second", second).context("second number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val second1 = when (val tryResult = Second.tryNew("second", second).context("second number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.second = second1
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -564,15 +533,15 @@ public open class Parser(
      */
     public open fun parseTimestamp(ext: Extension): Result<Unit, Error> {
         val (sign, inp) = parseOptionalSign(this.inp)
-        val (timestamp, inp1) = when (val tryResult = ext.parseNumber(19, Flag.PadSpace, inp).context("failed to parse Unix timestamp (in seconds)")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (timestamp, inp1) = when (val tryResult = ext.parseNumber(19, Flag.PadSpace, inp).context("failed to parse Unix timestamp (in seconds)")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         // I believe this error case is actually impossible. Since `timestamp`
         // is guaranteed to be positive, and negating any positive `Long` will
         // always result in a valid `Long`.
-        val timestamp1 = when (val tryResult = (timestamp.checkedMul(sign)?.let { Result.Ok<Unit, Error>(it) } ?: Result.Err<Unit, Error>(err("parsed Unix timestamp `{timestamp}` with a leading `-` sign, which causes overflow")))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val timestamp1 = when (val tryResult = (timestamp.checkedMul(sign)?.let { Result.Ok<Unit, Error>(it) } ?: Result.Err<Unit, Error>(err("parsed Unix timestamp `{timestamp}` with a leading `-` sign, which causes overflow")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         val timestamp2 =
             when (val tryResult = Timestamp.fromSecond(timestamp1).withContext({
                 err("parsed Unix timestamp `{timestamp}`, but out of range of valid Jiff `Timestamp`")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp1
         // This is basically just repeating the
         // `From<Timestamp> for BrokenDownTime`
@@ -608,7 +577,7 @@ public open class Parser(
         }
         val digits = mkdigits(this.inp)
         if (digits.isEmpty()) {
-            return Result.Err<Unit, Error>(err("expected at least one fractional decimal digit, but did not find any"))
+            return err(err("expected at least one fractional decimal digit, but did not find any"))
         }
         // I believe this error can never happen, since we know we have no more
         // than 9 ASCII digits. Any sequence of 9 ASCII digits can be parsed
@@ -616,12 +585,12 @@ public open class Parser(
         val nanoseconds =
             when (val tryResult = fraction(digits, 9).mapErr({ err ->
                 err("failed to parse {digits:?} as fractional second component (up to 9 digits, nanosecond precision): {err}", digits = Bytes(digits))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         // I believe this is also impossible to fail, since the maximal
         // fractional nanosecond is 999_999_999, and which also corresponds
         // to the maximal expressible number with 9 ASCII digits. So every
         // possible expressible value here is in range.
-        val nanoseconds1 = when (val tryResult = SubsecNanosecond.tryNew("nanoseconds", nanoseconds).mapErr({ err -> err("fractional nanoseconds are not valid: {err}") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val nanoseconds1 = when (val tryResult = SubsecNanosecond.tryNew("nanoseconds", nanoseconds).mapErr({ err -> err("fractional nanoseconds are not valid: {err}") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.subsec = nanoseconds1
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -645,9 +614,9 @@ public open class Parser(
      * Parses `% m`, which is equivalent to the month.
      */
     public open fun parseMonth(ext: Extension): Result<Unit, Error> {
-        val (month, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse month")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (month, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse month")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
-        val month1 = when (val tryResult = Month.tryNew("month", month).context("month number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val month1 = when (val tryResult = Month.tryNew("month", month).context("month number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.month = month1
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -657,11 +626,11 @@ public open class Parser(
      * Parse `% b` or `% h`, which is an abbreviated month name.
      */
     public open fun parseMonthNameAbbrev(): Result<Unit, Error> {
-        val (index, inp) = when (val tryResult = parseMonthNameAbbrev(this.inp)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (index, inp) = when (val tryResult = io.github.kotlinmania.jiff.fmt.strtime.parse.parseMonthNameAbbrev(this.inp)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
         // Both are OK because 0 <= index <= 11.
         val index1 = Byte.tryFrom(index).unwrap()
-        this.tm.month = Month.new(index1 + 1).unwrap()
+        this.tm.month = Month.new(index1 + 1.toByte())!!
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
     }
@@ -671,11 +640,11 @@ public open class Parser(
      */
     public open fun parseMonthNameFull(): Result<Unit, Error> {
         val CHOICES: List<List<UByte>> = listOf("January".encodeToByteArray().map { it.toUByte() }, "February".encodeToByteArray().map { it.toUByte() }, "March".encodeToByteArray().map { it.toUByte() }, "April".encodeToByteArray().map { it.toUByte() }, "May".encodeToByteArray().map { it.toUByte() }, "June".encodeToByteArray().map { it.toUByte() }, "July".encodeToByteArray().map { it.toUByte() }, "August".encodeToByteArray().map { it.toUByte() }, "September".encodeToByteArray().map { it.toUByte() }, "October".encodeToByteArray().map { it.toUByte() }, "November".encodeToByteArray().map { it.toUByte() }, "December".encodeToByteArray().map { it.toUByte() })
-        val (index, inp) = when (val tryResult = parseChoice(this.inp, CHOICES).context("unrecognized month name")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (index, inp) = when (val tryResult = parseChoice(this.inp, CHOICES).context("unrecognized month name")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
         // Both are OK because 0 <= index <= 11.
         val index1 = Byte.tryFrom(index).unwrap()
-        this.tm.month = Month.new(index1 + 1).unwrap()
+        this.tm.month = Month.new(index1 + 1.toByte())!!
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
     }
@@ -684,7 +653,7 @@ public open class Parser(
      * Parse `% a`, which is an abbreviated weekday.
      */
     public open fun parseWeekdayAbbrev(): Result<Unit, Error> {
-        val (index, inp) = when (val tryResult = parseWeekdayAbbrev(this.inp)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (index, inp) = when (val tryResult = io.github.kotlinmania.jiff.fmt.strtime.parse.parseWeekdayAbbrev(this.inp)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
         // Both are OK because 0 <= index <= 6.
         val index1 = Byte.tryFrom(index).unwrap()
@@ -698,7 +667,7 @@ public open class Parser(
      */
     public open fun parseWeekdayFull(): Result<Unit, Error> {
         val CHOICES: List<List<UByte>> = listOf("Sunday".encodeToByteArray().map { it.toUByte() }, "Monday".encodeToByteArray().map { it.toUByte() }, "Tueday".encodeToByteArray().map { it.toUByte() }, "Wednesday".encodeToByteArray().map { it.toUByte() }, "Thursday".encodeToByteArray().map { it.toUByte() }, "Friday".encodeToByteArray().map { it.toUByte() }, "Saturday".encodeToByteArray().map { it.toUByte() })
-        val (index, inp) = when (val tryResult = parseChoice(this.inp, CHOICES).context("unrecognized weekday abbreviation")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (index, inp) = when (val tryResult = parseChoice(this.inp, CHOICES).context("unrecognized weekday abbreviation")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
         // Both are OK because 0 <= index <= 6.
         val index1 = Byte.tryFrom(index).unwrap()
@@ -712,13 +681,13 @@ public open class Parser(
      * Sunday being `7`.
      */
     public open fun parseWeekdayMon(ext: Extension): Result<Unit, Error> {
-        val (weekday, inp) = when (val tryResult = ext.parseNumber(1, Flag.NoPad, this.inp).context("failed to parse weekday number")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (weekday, inp) = when (val tryResult = ext.parseNumber(1, Flag.NoPad, this.inp).context("failed to parse weekday number")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
         val weekday1 =
             when (val tryResult = Byte.tryFrom(weekday).mapErr({
                 err("parsed weekday number `{weekday}` is invalid")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        val weekday2 = when (val tryResult = Weekday.fromMondayOneOffset(weekday1).context("weekday number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val weekday2 = when (val tryResult = Weekday.fromMondayOneOffset(weekday1).context("weekday number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.weekday = weekday2
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -728,13 +697,13 @@ public open class Parser(
      * Parse `% w`, which is a weekday number with Sunday being `0`.
      */
     public open fun parseWeekdaySun(ext: Extension): Result<Unit, Error> {
-        val (weekday, inp) = when (val tryResult = ext.parseNumber(1, Flag.NoPad, this.inp).context("failed to parse weekday number")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (weekday, inp) = when (val tryResult = ext.parseNumber(1, Flag.NoPad, this.inp).context("failed to parse weekday number")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
         val weekday1 =
             when (val tryResult = Byte.tryFrom(weekday).mapErr({
                 err("parsed weekday number `{weekday}` is invalid")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        val weekday2 = when (val tryResult = Weekday.fromSundayZeroOffset(weekday1).context("weekday number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val weekday2 = when (val tryResult = Weekday.fromSundayZeroOffset(weekday1).context("weekday number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.weekday = weekday2
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -745,9 +714,9 @@ public open class Parser(
      * in the first week numbered `01`.
      */
     public open fun parseWeekSun(ext: Extension): Result<Unit, Error> {
-        val (week, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse Sunday-based week number")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (week, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse Sunday-based week number")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
-        val week1 = when (val tryResult = WeekNum.tryNew("week", week).context("Sunday-based week number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val week1 = when (val tryResult = WeekNum.tryNew("week", week).context("Sunday-based week number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.weekSun = week1
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -757,9 +726,9 @@ public open class Parser(
      * Parse `% V`, which is an ISO 8601 week number.
      */
     public open fun parseWeekIso(ext: Extension): Result<Unit, Error> {
-        val (week, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse ISO 8601 week number")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (week, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse ISO 8601 week number")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
-        val week1 = when (val tryResult = ISOWeek.tryNew("week", week).context("ISO 8601 week number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val week1 = when (val tryResult = ISOWeek.tryNew("week", week).context("ISO 8601 week number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.isoWeek = week1
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -770,9 +739,9 @@ public open class Parser(
      * in the first week numbered `01`.
      */
     public open fun parseWeekMon(ext: Extension): Result<Unit, Error> {
-        val (week, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse Monday-based week number")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (week, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse Monday-based week number")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
-        val week1 = when (val tryResult = WeekNum.tryNew("week", week).context("Monday-based week number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val week1 = when (val tryResult = WeekNum.tryNew("week", week).context("Monday-based week number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.weekMon = week1
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -783,12 +752,12 @@ public open class Parser(
      */
     public open fun parseYear(ext: Extension): Result<Unit, Error> {
         val (sign, inp) = parseOptionalSign(this.inp)
-        val (year, inp1) = when (val tryResult = ext.parseNumber(4, Flag.PadZero, inp).context("failed to parse year")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (year, inp1) = when (val tryResult = ext.parseNumber(4, Flag.PadZero, inp).context("failed to parse year")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp1
         // OK because sign==(1,-1) and year can't be bigger than 4 digits
         // so overflow isn't possible.
-        val year1 = sign.checkedMul(year)!!
-        val year2 = when (val tryResult = Year.tryNew("year", year1).context("year number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val year1 = sign.checkedMul(year.toLong())!!
+        val year2 = when (val tryResult = Year.tryNew("year", year1).context("year number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.year = year2
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -800,14 +769,14 @@ public open class Parser(
      * The numbers 69-99 refer to 1969-1999, while 00-68 refer to 2000-2068.
      */
     public open fun parseYear2(ext: Extension): Result<Unit, Error> {
-        val (year, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse 2-digit year")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (year, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse 2-digit year")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
-        val year1 = when (val tryResult = Ri8.tryNew("year (2 digits)", year).context("year number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val year1 = when (val tryResult = Ri8.tryNew("year (2 digits)", year).context("year number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         var year2 = Year.rfrom(year1)
         if (year2 <= 68) {
-            year2 += C(2000)
+            year2 += c(2000L)
         } else {
-            year2 += C(1900)
+            year2 += c(1900L)
         }
         this.tm.year = year2
         this.bumpFmt()
@@ -820,16 +789,16 @@ public open class Parser(
      */
     public open fun parseCentury(ext: Extension): Result<Unit, Error> {
         val (sign, inp) = parseOptionalSign(this.inp)
-        val (century, inp1) = when (val tryResult = ext.parseNumber(2, Flag.NoPad, inp).context("failed to parse century")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (century, inp1) = when (val tryResult = ext.parseNumber(2, Flag.NoPad, inp).context("failed to parse century")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp1
         // OK because sign==(1,-1) and century can't be bigger than 2 digits
         // so overflow isn't possible.
-        val century1 = sign.checkedMul(century)!!
+        val century1 = sign.checkedMul(century.toLong())!!
         // Similarly, we have 64-bit integers here. Two digits multiplied by
         // 100 will never overflow.
-        val year = century1.checkedMul(100)!!
+        val year = century1.checkedMul(100L)!!
         // I believe the error condition here is impossible.
-        val year1 = when (val tryResult = Year.tryNew("year", year).context("year number (from century) is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val year1 = when (val tryResult = Year.tryNew("year", year).context("year number (from century) is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.year = year1
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -840,12 +809,12 @@ public open class Parser(
      */
     public open fun parseIsoWeekYear(ext: Extension): Result<Unit, Error> {
         val (sign, inp) = parseOptionalSign(this.inp)
-        val (year, inp1) = when (val tryResult = ext.parseNumber(4, Flag.PadZero, inp).context("failed to parse ISO 8601 week-based year")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (year, inp1) = when (val tryResult = ext.parseNumber(4, Flag.PadZero, inp).context("failed to parse ISO 8601 week-based year")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp1
         // OK because sign==(1,-1) and year can't be bigger than 4 digits
         // so overflow isn't possible.
-        val year1 = sign.checkedMul(year)!!
-        val year2 = when (val tryResult = ISOYear.tryNew("year", year1).context("ISO 8601 week-based year number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val year1 = sign.checkedMul(year.toLong())!!
+        val year2 = when (val tryResult = ISOYear.tryNew("year", year1).context("ISO 8601 week-based year number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.tm.isoWeekYear = year2
         this.bumpFmt()
         return Result.Ok<Unit, Error>(Unit)
@@ -857,14 +826,14 @@ public open class Parser(
      * The numbers 69-99 refer to 1969-1999, while 00-68 refer to 2000-2068.
      */
     public open fun parseIsoWeekYear2(ext: Extension): Result<Unit, Error> {
-        val (year, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse 2-digit ISO 8601 week-based year")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val (year, inp) = when (val tryResult = ext.parseNumber(2, Flag.PadZero, this.inp).context("failed to parse 2-digit ISO 8601 week-based year")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         this.inp = inp
-        val year1 = when (val tryResult = Ri8.tryNew("year (2 digits)", year).context("ISO 8601 week-based year number is invalid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        val year1 = when (val tryResult = Ri8.tryNew("year (2 digits)", year).context("ISO 8601 week-based year number is invalid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         var year2 = ISOYear.rfrom(year1)
         if (year2 <= 68) {
-            year2 += C(2000)
+            year2 += c(2000L)
         } else {
-            year2 += C(1900)
+            year2 += c(1900L)
         }
         this.tm.isoWeekYear = year2
         this.bumpFmt()
@@ -893,13 +862,13 @@ public open class Parser(
  */
 public fun Extension.parseNumber(defaultPadWidth: Int, defaultFlag: Flag, inp: List<UByte>): Result<Pair<Long, List<UByte>>, Error> {
     var inp1 = inp
-    val flag = this.flag.unwrapOr(defaultFlag)
+    val flag = (this.flag ?: defaultFlag)
     val zeroPadWidth =
         when (flag) {
             Flag.PadSpace, Flag.NoPad -> 0
-            else -> this.width.map(Int::from).unwrapOr(defaultPadWidth)
+            else -> (this.width?.let({ Int.from(it) }) ?: defaultPadWidth)
         }
-    val maxDigits = defaultPadWidth.max(zeroPadWidth)
+    val maxDigits = defaultPadWidth.max(zeroPadWidth.toInt())
     // Strip and ignore any whitespace we might see here.
     while ((inp1.getOrNull(0)?.let({ b -> b.isAsciiWhitespace() }) ?: false)) {
         inp1 = ((inp1).subList(1, (inp1).size))
@@ -915,11 +884,11 @@ public fun Extension.parseNumber(defaultPadWidth: Int, defaultFlag: Flag, inp: L
         // This is manually inlined from `util.parse.i64` to avoid
         // repeating this loop, and with some error cases removed since we
         // know that `byte` is an ASCII digit.
-        val digit = Long.from(byte - 48u.toUByte())
-        n = when (val tryResult = (n.checkedMul(10L)?.let({ n1 -> n1.checkedAdd(digit) })?.let { Result.Ok(it) } ?: Result.Err(err("number '{}' too big to parse into 64-bit integer", Bytes(((inp1).subList(0, digits))))))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<Long, List<UByte>>, Error>(tryResult.errValue()) }
+        val digit = ((byte - 48u.toUByte()).toUByte()).toLong()
+        n = when (val tryResult = (n.checkedMul(10L)?.let({ n1 -> n1.checkedAdd(digit) })?.let { Result.Ok<Long, Error>(it) } ?: Result.Err<Long, Error>(err("number '{}' too big to parse into 64-bit integer", Bytes(((inp1).subList(0, digits))))))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<Long, List<UByte>>, Error>(tryResult.errValue()) }
     }
     if (digits == 0) {
-        return Result.Err<Pair<Long, List<UByte>>, Error>(err("invalid number, no digits found"))
+        return err(err("invalid number, no digits found"))
     }
     return Result.Ok<Pair<Long, List<UByte>>, Error>(Pair(n, ((inp1).subList(digits, (inp1).size))))
 }
@@ -930,15 +899,15 @@ public fun Extension.parseNumber(defaultPadWidth: Int, defaultFlag: Flag, inp: L
  *
  * This also returns the remaining unparsed input.
  */
-public fun parseOptionalSign(input: List<UByte>): Pair<Long, List<UByte>> =
+internal fun parseOptionalSign(input: List<UByte>): Pair<Long, List<UByte>> =
     if (input.isEmpty()) {
-        Pair(1, input)
+        Pair(1L, input)
     } else if (input[0] == 45u.toUByte()) {
         Pair(-1, ((input).subList(1, (input).size)))
     } else if (input[0] == 43u.toUByte()) {
-        Pair(1, ((input).subList(1, (input).size)))
+        Pair(1L, ((input).subList(1, (input).size)))
     } else {
-        Pair(1, input)
+        Pair(1L, input)
     }
 
 /**
@@ -947,15 +916,15 @@ public fun parseOptionalSign(input: List<UByte>): Pair<Long, List<UByte>> =
  *
  * This also returns the remaining unparsed input.
  */
-public fun parseRequiredSign(input: List<UByte>): Result<Pair<Sign, List<UByte>>, Error> =
+internal fun parseRequiredSign(input: List<UByte>): Result<Pair<Sign, List<UByte>>, Error> =
     if (input.isEmpty()) {
-        Result.Err<Pair<Sign, List<UByte>>, Error>(err("expected +/- sign, but found end of input"))
+        err(err("expected +/- sign, but found end of input"))
     } else if (input[0] == 45u.toUByte()) {
-        Result.Ok<Pair<Sign, List<UByte>>, Error>(Pair(Sign.N(-1), ((input).subList(1, (input).size))))
+        Result.Ok<Pair<Ri8, List<UByte>>, Error>(Pair(Sign.N(-1), ((input).subList(1, (input).size))))
     } else if (input[0] == 43u.toUByte()) {
-        Result.Ok<Pair<Sign, List<UByte>>, Error>(Pair(Sign.N(1), ((input).subList(1, (input).size))))
+        Result.Ok<Pair<Ri8, List<UByte>>, Error>(Pair(Sign.N(1), ((input).subList(1, (input).size))))
     } else {
-        Result.Err<Pair<Sign, List<UByte>>, Error>(err("expected +/- sign, but found {found:?} instead", found = io.github.kotlinmania.jiff.util.escape.Byte(input[0])))
+        err(err("expected +/- sign, but found {found:?} instead", found = io.github.kotlinmania.jiff.shared.util.escape.Byte(input[0])))
     }
 
 /**
@@ -966,26 +935,17 @@ public fun parseRequiredSign(input: List<UByte>): Result<Pair<Sign, List<UByte>>
  * If no choice given is a prefix of the input, then an error is returned.
  * The error includes the possible allowed choices.
  */
-public fun parseChoice(input: List<UByte>, choices: List<List<UByte>>): Result<Pair<Int, List<UByte>>, Error> {
+internal fun parseChoice(input: List<UByte>, choices: List<List<UByte>>): Result<Pair<Int, List<UByte>>, Error> {
     for ((i, choice) in choices.mapIndexed { index, item -> Pair(index, item) }) {
-        if (input.size < choice.len()) {
+        if (input.size < choice.size) {
             continue
         }
-        val (candidate, input1) = input.splitAt(choice.len())
+        val (candidate, input1) = input.splitAt(choice.size)
         if (candidate.eqIgnoreAsciiCase(choice)) {
             return Result.Ok<Pair<Int, List<UByte>>, Error>(Pair(i, input1))
         }
     }
-    return run {
-        val err = "failed to find expected choice at beginning of ${Bytes(input)}, available choices are: "
-        for ((i1, choice1) in choices.mapIndexed { index, item -> Pair(index, item) }) {
-            if (i1 > 0) {
-                err.append(", ").unwrap()
-            }
-            err.append("${Bytes(choice1)}").unwrap()
-        }
-        Result.Err<Pair<Int, List<UByte>>, Error>(Error.adhoc(err))
-    }
+    return err(err("failed to find expected value from a set of allowed choices"))
 }
 
 /**
@@ -994,18 +954,18 @@ public fun parseChoice(input: List<UByte>, choices: List<List<UByte>>): Result<P
  * This exists because AM/PM is common and we can take advantage of the fact
  * that they are both exactly two bytes.
  */
-public fun parseAmpm(input: List<UByte>): Result<Pair<Int, List<UByte>>, Error> {
+internal fun parseAmpm(input: List<UByte>): Result<Pair<Int, List<UByte>>, Error> {
     if (input.size < 2) {
-        return Result.Err<Pair<Int, List<UByte>>, Error>(err("expected to find AM or PM, but the remaining input, {input:?}, is too short to contain one", input = Bytes(input)))
+        return err(err("expected to find AM or PM, but the remaining input, {input:?}, is too short to contain one", input = Bytes(input)))
     }
     val (x, input1) = input.splitAt(2)
-    val candidate = listOf(x[0].toAsciiLowercase(), x[1].toAsciiLowercase())
+    val candidate = ubyteArrayOf(x[0].toAsciiLowercase(), x[1].toAsciiLowercase())
     val index =
         when (candidate) {
             "am".encodeToByteArray() -> 0
             "pm".encodeToByteArray() -> 1
             else -> {
-                return Result.Err<Pair<Int, List<UByte>>, Error>(err("expected to find AM or PM, but found {candidate:?} instead", candidate = Bytes(x)))
+                return err(err("expected to find AM or PM, but found {candidate:?} instead", candidate = Bytes(x)))
             }
         }
     return Result.Ok<Pair<Int, List<UByte>>, Error>(Pair(index, input1))
@@ -1017,12 +977,12 @@ public fun parseAmpm(input: List<UByte>): Result<Pair<Int, List<UByte>>, Error> 
  * This exists because weekday abbreviations are common and we can take
  * advantage of the fact that they are all exactly three bytes.
  */
-public fun parseWeekdayAbbrev(input: List<UByte>): Result<Pair<Int, List<UByte>>, Error> {
+internal fun parseWeekdayAbbrev(input: List<UByte>): Result<Pair<Int, List<UByte>>, Error> {
     if (input.size < 3) {
-        return Result.Err<Pair<Int, List<UByte>>, Error>(err("expected to find a weekday abbreviation, but the remaining input, {input:?}, is too short to contain one", input = Bytes(input)))
+        return err(err("expected to find a weekday abbreviation, but the remaining input, {input:?}, is too short to contain one", input = Bytes(input)))
     }
     val (x, input1) = input.splitAt(3)
-    val candidate = listOf(x[0].toAsciiLowercase(), x[1].toAsciiLowercase(), x[2].toAsciiLowercase())
+    val candidate = ubyteArrayOf(x[0].toAsciiLowercase(), x[1].toAsciiLowercase(), x[2].toAsciiLowercase())
     val index =
         when (candidate) {
             "sun".encodeToByteArray() -> 0
@@ -1033,7 +993,7 @@ public fun parseWeekdayAbbrev(input: List<UByte>): Result<Pair<Int, List<UByte>>
             "fri".encodeToByteArray() -> 5
             "sat".encodeToByteArray() -> 6
             else -> {
-                return Result.Err<Pair<Int, List<UByte>>, Error>(err("expected to find weekday abbreviation, but found {candidate:?} instead", candidate = Bytes(x)))
+                return err(err("expected to find weekday abbreviation, but found {candidate:?} instead", candidate = Bytes(x)))
             }
         }
     return Result.Ok<Pair<Int, List<UByte>>, Error>(Pair(index, input1))
@@ -1045,12 +1005,12 @@ public fun parseWeekdayAbbrev(input: List<UByte>): Result<Pair<Int, List<UByte>>
  * This exists because month name abbreviations are common and we can take
  * advantage of the fact that they are all exactly three bytes.
  */
-public fun parseMonthNameAbbrev(input: List<UByte>): Result<Pair<Int, List<UByte>>, Error> {
+internal fun parseMonthNameAbbrev(input: List<UByte>): Result<Pair<Int, List<UByte>>, Error> {
     if (input.size < 3) {
-        return Result.Err<Pair<Int, List<UByte>>, Error>(err("expected to find a month name abbreviation, but the remaining input, {input:?}, is too short to contain one", input = Bytes(input)))
+        return err(err("expected to find a month name abbreviation, but the remaining input, {input:?}, is too short to contain one", input = Bytes(input)))
     }
     val (x, input1) = input.splitAt(3)
-    val candidate = listOf(x[0].toAsciiLowercase(), x[1].toAsciiLowercase(), x[2].toAsciiLowercase())
+    val candidate = ubyteArrayOf(x[0].toAsciiLowercase(), x[1].toAsciiLowercase(), x[2].toAsciiLowercase())
     val index =
         when (candidate) {
             "jan".encodeToByteArray() -> 0
@@ -1066,26 +1026,26 @@ public fun parseMonthNameAbbrev(input: List<UByte>): Result<Pair<Int, List<UByte
             "nov".encodeToByteArray() -> 10
             "dec".encodeToByteArray() -> 11
             else -> {
-                return Result.Err<Pair<Int, List<UByte>>, Error>(err("expected to find month name abbreviation, but found {candidate:?} instead", candidate = Bytes(x)))
+                return err(err("expected to find month name abbreviation, but found {candidate:?} instead", candidate = Bytes(x)))
             }
         }
     return Result.Ok<Pair<Int, List<UByte>>, Error>(Pair(index, input1))
 }
 
-public fun parseIana(input: List<UByte>): Result<Pair<String, List<UByte>>, Error> {
+internal fun parseIana(input: List<UByte>): Result<Pair<String, List<UByte>>, Error> {
     val input1 = input
     val mkiana = slicer(input1)
-    var (_, input2) = when (val tryResult = parseIanaComponent(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<String, List<UByte>>, Error>(tryResult.errValue()) }
+    var (_, input2) = when (val tryResult = parseIanaComponent(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<String, List<UByte>>, Error>(tryResult.errValue()) }
     while (input2.startsWith("/".encodeToByteArray())) {
-        input2 = input2[1 until input2.size]
-        val (_, unconsumed) = when (val tryResult = parseIanaComponent(input2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<String, List<UByte>>, Error>(tryResult.errValue()) }
+        input2 = ((input2).subList(1, (input2).size))
+        val (_, unconsumed) = when (val tryResult = parseIanaComponent(input2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<String, List<UByte>>, Error>(tryResult.errValue()) }
         input2 = unconsumed
     }
     // This is OK because all bytes in a IANA TZ annotation are guaranteed
     // to be ASCII, or else we wouldn't be here. If this turns out to be
     // a perf issue, we can do an unchecked conversion here. But I figured
     // it would be better to start conservative.
-    val iana = String.fromUtf8(mkiana(input2)).expect("ASCII")
+    val iana = fromUtf8(mkiana(input2)).expect("ASCII")
     return Result.Ok<Pair<String, List<UByte>>, Error>(Pair(iana, input2))
 }
 
@@ -1094,21 +1054,21 @@ public fun parseIana(input: List<UByte>): Result<Pair<String, List<UByte>>, Erro
  * time zone identifiers and the thing that must always come after a `/`. This
  * returns an error if no component could be found.
  */
-public fun parseIanaComponent(input: List<UByte>): Result<Pair<List<UByte>, List<UByte>>, Error> {
+internal fun parseIanaComponent(input: List<UByte>): Result<Pair<List<UByte>, List<UByte>>, Error> {
     var input1 = input
     val mkname = slicer(input1)
     if (input1.isEmpty()) {
-        return Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected the start of an IANA time zone identifier name or component, but found end of input instead"))
+        return err(err("expected the start of an IANA time zone identifier name or component, but found end of input instead"))
     }
     if (!when (input1[0]) {
         95u.toUByte(), 46u.toUByte(), in 65u.toUByte()..90u.toUByte(), in 97u.toUByte()..122u.toUByte() -> true
         else -> false
     }) {
-        return Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected the start of an IANA time zone identifier name or component, but found {:?} instead", io.github.kotlinmania.jiff.util.escape.Byte(input1[0])))
+        return err(err("expected the start of an IANA time zone identifier name or component, but found {:?} instead", io.github.kotlinmania.jiff.shared.util.escape.Byte(input1[0])))
     }
     input1 = ((input1).subList(1, (input1).size))
     val isIanaChar =
-        { byte ->
+        { byte: UByte ->
             when (byte) {
                 95u.toUByte(), 46u.toUByte(), 43u.toUByte(), 45u.toUByte(), in 48u.toUByte()..57u.toUByte(), in 65u.toUByte()..90u.toUByte(), in 97u.toUByte()..122u.toUByte() -> true
                 else -> false

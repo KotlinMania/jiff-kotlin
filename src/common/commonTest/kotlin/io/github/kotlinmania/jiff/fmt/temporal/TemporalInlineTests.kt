@@ -1,8 +1,8 @@
 package io.github.kotlinmania.jiff.fmt.temporal
 
+import io.github.kotlinmania.insta.runtime.assertSnapshot
 import io.github.kotlinmania.jiff.span.Span
 import io.github.kotlinmania.jiff.span.Unit
-import io.github.kotlinmania.rustlang.core.result.Result
 
 // A hybrid format derived from [RFC 3339], [RFC 9557] and [ISO 8601].
 //
@@ -91,13 +91,15 @@ import io.github.kotlinmania.rustlang.core.result.Result
 //
 // ```kotlin
 // import Unit
+// import io.github.kotlinmania.rustlang.core.result.Result
 // import span.Span
 //
 // val spans = listOf(Pair("P40D", 40.days()), Pair("P1y1d", 1.year().days(1)), Pair("P3dT4h59m", 3.days().hours(4).minutes(59)), Pair("PT2H30M", 2.hours().minutes(30)), Pair("P1m", 1.month()), Pair("P1w", 1.week()), Pair("P1w4d", 1.week().days(4)), Pair("PT1m", 1.minute()), Pair("PT0.0021s", 2.milliseconds().microseconds(100)), Pair("PT0s", 0.seconds()), Pair("P0d", 0.seconds()), Pair("P1y1m1dT1h1m1.1s", 1.year().months(1).days(1).hours(1).minutes(1).seconds(1).milliseconds(100)))
 // for ((string, span) in spans) {
-//     val parsed: Span = string.parse(Span.parse).getOrElse { return Result.failure(it) }
+//     val parsed: Span = when (val tryResult = string.parse(Span.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
 //     check(span.fieldwise() == parsed.fieldwise())
 // }
+// return Result.Ok(Unit)
 // ```
 //
 // One can also parse ISO 8601 durations into a [SignedDuration], but units are
@@ -106,12 +108,14 @@ import io.github.kotlinmania.rustlang.core.result.Result
 // ```kotlin
 // import SignedDuration
 // import Unit
+// import io.github.kotlinmania.rustlang.core.result.Result
 //
 // val durations = listOf(Pair("PT2H30M", SignedDuration.fromSecs(2 * 60 * 60 + 30 * 60)), Pair("PT2.5h", SignedDuration.fromSecs(2 * 60 * 60 + 30 * 60)), Pair("PT1m", SignedDuration.fromMins(1)), Pair("PT1.5m", SignedDuration.fromSecs(90)), Pair("PT0.0021s", SignedDuration.new(0, 2100000)), Pair("PT0s", SignedDuration.ZERO), Pair("PT0.000000001s", SignedDuration.fromNanos(1)))
 // for ((string, duration) in durations) {
-//     val parsed: SignedDuration = string.parse(SignedDuration.parse).getOrElse { return Result.failure(it) }
+//     val parsed: SignedDuration = when (val tryResult = string.parse(SignedDuration.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
 //     check(duration == parsed)
 // }
+// return Result.Ok(Unit)
 // ```
 //
 // The complete span format supported is described by the [Temporal ISO 8601

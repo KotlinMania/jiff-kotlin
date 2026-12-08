@@ -1,4 +1,6 @@
 // port-lint: source fmt/rfc2822.rs
+@file:OptIn(ExperimentalUnsignedTypes::class)
+
 package io.github.kotlinmania.jiff.fmt.rfc2822
 
 import io.github.kotlinmania.jiff.civil.date.Date
@@ -6,16 +8,27 @@ import io.github.kotlinmania.jiff.civil.datetime.DateTime
 import io.github.kotlinmania.jiff.civil.time.Time
 import io.github.kotlinmania.jiff.civil.weekday.Weekday
 import io.github.kotlinmania.jiff.error.Error
+import io.github.kotlinmania.jiff.error.context
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.fmt.Parsed
 import io.github.kotlinmania.jiff.fmt.Write
 import io.github.kotlinmania.jiff.fmt.util.DecimalFormatter
+import io.github.kotlinmania.jiff.shared.posix.toDatetime
+import io.github.kotlinmania.jiff.shared.util.escape.Bytes
+import io.github.kotlinmania.jiff.span.day
+import io.github.kotlinmania.jiff.span.hour
+import io.github.kotlinmania.jiff.span.minute
+import io.github.kotlinmania.jiff.span.month
+import io.github.kotlinmania.jiff.span.second
+import io.github.kotlinmania.jiff.span.year
 import io.github.kotlinmania.jiff.timestamp.Timestamp
 import io.github.kotlinmania.jiff.tz.offset.Offset
 import io.github.kotlinmania.jiff.tz.timezone.TimeZone
-import io.github.kotlinmania.jiff.util.escape.Bytes
+import io.github.kotlinmania.jiff.util.libm.abs
+import io.github.kotlinmania.jiff.util.parse.i64
+import io.github.kotlinmania.jiff.util.parse.split
 import io.github.kotlinmania.jiff.util.rangeint.Ri8
-import io.github.kotlinmania.jiff.util.t.C
 import io.github.kotlinmania.jiff.util.t.Day
 import io.github.kotlinmania.jiff.util.t.Hour
 import io.github.kotlinmania.jiff.util.t.Minute
@@ -25,6 +38,7 @@ import io.github.kotlinmania.jiff.util.t.Sign
 import io.github.kotlinmania.jiff.util.t.SpanZoneOffset
 import io.github.kotlinmania.jiff.util.t.SubsecNanosecond
 import io.github.kotlinmania.jiff.util.t.Year
+import io.github.kotlinmania.jiff.util.t.c
 import io.github.kotlinmania.jiff.zoned.Zoned
 import io.github.kotlinmania.rustlang.core.char.methods.isAsciiWhitespace
 import io.github.kotlinmania.rustlang.core.char.methods.toAsciiLowercase
@@ -36,7 +50,6 @@ import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.slice.len
 import io.github.kotlinmania.rustlang.core.slice.splitAt
 import io.github.kotlinmania.rustlang.core.str.len
-import io.github.kotlinmania.rustlang.core.str.splitAt
 
 // Support for printing and parsing instants using the [RFC 2822] datetime format.
 //
@@ -94,53 +107,6 @@ public var DEFAULT_DATETIME_PARSER: DateTimeParser = DateTimeParser.new()
 public var DEFAULT_DATETIME_PRINTER: DateTimePrinter = DateTimePrinter.new()
 
 /**
- * Convert a [Zoned] to an [RFC 2822] datetime string.
- *
- * This is a convenience function for using [DateTimePrinter]. In
- * particular, this always creates and allocates a new `String`. For writing
- * to an existing string, or converting a [Timestamp] to an RFC 2822
- * datetime string, you'll need to use `DateTimePrinter`.
- *
- * [RFC 2822]: https://datatracker.ietf.org/doc/html/rfc2822
- *
- * # Warning
- *
- * The RFC 2822 format only supports writing a precise instant in time
- * expressed via a time zone offset. It does *not* support serializing
- * the time zone itself. This means that if you format a zoned datetime
- * in a time zone like `America / NewYork` and then deserialize it, the
- * zoned datetime you get back will be a "fixed offset" zoned datetime.
- * This in turn means it will not perform daylight saving time safe
- * arithmetic.
- *
- * Basically, you should use the RFC 2822 format if it's required (for
- * example, when dealing with email). But you should not choose it as a
- * general interchange format for new applications.
- *
- * # Errors
- *
- * This returns an error if the year corresponding to this timestamp cannot be
- * represented in the RFC 2822 format. For example, a negative year.
- *
- * # Example
- *
- * This example shows how to convert a zoned datetime to the RFC 2822 format:
- *
- * ```kotlin
- * import jiff.civil.date
- * import jiff.fmt.rfc2822
- *
- * val zdt = date(2024, 6, 15).at(7, 0, 0, 0).inTz("Australia/Tasmania").getOrElse { return Result.failure(it) }
- * check(rfc2822.toString(zdt).getOrElse { return Result.failure(it) } == "Sat, 15 Jun 2024 07:00:00 +1000")
- * ```
- */
-public fun toString(zdt: Zoned): Result<String, Error> {
-    val buf = ""
-    when (val tryResult = DEFAULT_DATETIME_PRINTER.printZoned(zdt, buf)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<String, Error>(tryResult.errValue()) }
-    return Result.Ok<String, Error>(buf)
-}
-
-/**
  * Parse an [RFC 2822] datetime string into a [Zoned].
  *
  * This is a convenience function for using [DateTimeParser]. In particular,
@@ -179,20 +145,24 @@ public fun toString(zdt: Zoned): Result<String, Error> {
  * and then deserializing will drop information:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  * import jiff.fmt.rfc2822
+ * import jiff.fmt.rfc2822.parse
+ * import jiff.fmt.rfc2822.toString
  *
- * val zdt = date(2024, 7, 13).at(15, 9, 59, 789000000).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = date(2024, 7, 13).at(15, 9, 59, 789000000).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // The default format (i.e., Temporal) guarantees lossless
  * // serialization.
  * check(zdt.toString() == "2024-07-13T15:09:59.789-04:00[America/NewYork]")
- * val rfc2822 = rfc2822.toString(zdt).getOrElse { return Result.failure(it) }
+ * val rfc2822 = when (val tryResult = toString(zdt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // Notice that the time zone name and fractional seconds have been dropped!
  * check(rfc2822 == "Sat, 13 Jul 2024 15:09:59 -0400")
  * // And of course, if we parse it back, all that info is still lost.
  * // Which means this `zdt` cannot do DST safe arithmetic!
- * val zdt1 = rfc2822.parse(rfc2822).getOrElse { return Result.failure(it) }
+ * val zdt1 = when (val tryResult = parse(rfc2822)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt1.toString() == "2024-07-13T15:09:59-04:00[-04:00]")
+ * return Result.Ok(Unit)
  * ```
  */
 public fun parse(string: String): Result<Zoned, Error> = DEFAULT_DATETIME_PARSER.parseZoned(string)
@@ -222,24 +192,28 @@ public fun parse(string: String): Result<Zoned, Error> = DEFAULT_DATETIME_PARSER
  * and then deserializing will drop information:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  * import jiff.fmt.rfc2822
+ * import jiff.fmt.rfc2822.parse
+ * import jiff.fmt.rfc2822.toString
  *
- * val zdt = date(2024, 7, 13).at(15, 9, 59, 789000000).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = date(2024, 7, 13).at(15, 9, 59, 789000000).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // The default format (i.e., Temporal) guarantees lossless
  * // serialization.
  * check(zdt.toString() == "2024-07-13T15:09:59.789-04:00[America/NewYork]")
- * val rfc2822 = rfc2822.toString(zdt).getOrElse { return Result.failure(it) }
+ * val rfc2822 = when (val tryResult = toString(zdt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // Notice that the time zone name and fractional seconds have been dropped!
  * check(rfc2822 == "Sat, 13 Jul 2024 15:09:59 -0400")
  * // And of course, if we parse it back, all that info is still lost.
  * // Which means this `zdt` cannot do DST safe arithmetic!
- * val zdt1 = rfc2822.parse(rfc2822).getOrElse { return Result.failure(it) }
+ * val zdt1 = when (val tryResult = parse(rfc2822)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(zdt1.toString() == "2024-07-13T15:09:59-04:00[-04:00]")
+ * return Result.Ok(Unit)
  * ```
  */
 public open class DateTimeParser(
-    public var relaxedWeekday: Boolean,
+    internal var relaxedWeekday: Boolean,
 ) {
     /**
      * When enabled, parsing will permit the weekday to be inconsistent with
@@ -256,22 +230,26 @@ public open class DateTimeParser(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.fmt.rfc2822
+     * import jiff.fmt.rfc2822.DateTimeParser
+     * import jiff.fmt.rfc2822.parse
      *
      * // But we can relax the error checking:
-     * var P: rfc2822.DateTimeParser = rfc2822.DateTimeParser.new().relaxedWeekday(true)
+     * var P: DateTimeParser = DateTimeParser.new().relaxedWeekday(true)
      * val string = "Sun, 13 Jul 2024 15:09:59 -0400"
      * // The above normally results in an error, since 2024-07-13 is a
      * // Saturday:
-     * check(rfc2822.parse(string).isErr())
-     * check(P.parseZoned(string).getOrElse { return Result.failure(it) } == date(2024, 7, 13).at(15, 9, 59, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) })
+     * check(parse(string).isErr())
+     * check(when (val tryResult = P.parseZoned(string)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = date(2024, 7, 13).at(15, 9, 59, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
      * // But note that something that isn't recognized as a valid weekday
      * // will still result in an error:
      * check(P.parseZoned("Wat, 13 Jul 2024 15:09:59 -0400").isErr())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun relaxedWeekday(yes: Boolean): DateTimeParser = this.copy(relaxedWeekday = yes)
+    public open fun relaxedWeekday(yes: Boolean): DateTimeParser = this.let { structBase0 -> DateTimeParser(relaxedWeekday = yes) }
 
     /**
      * Parse a datetime string into a [Zoned] value.
@@ -306,16 +284,18 @@ public open class DateTimeParser(
      * datetime string.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.rfc2822.DateTimeParser
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
-     * val zdt = PARSER.parseZoned("Thu, 29 Feb 2024 05:34 -0500").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = PARSER.parseZoned("Thu, 29 Feb 2024 05:34 -0500")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.toString() == "2024-02-29T05:34:00-05:00[-05:00]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun parseZoned(input: List<UByte>): Result<Zoned, Error> {
         val input1 = input
-        val zdt = when (val tryResult = when (val tryResult = this.parseZonedInternal(input1).context("failed to parse RFC 2822 datetime into Jiff zoned datetime")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }.intoFull()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val zdt = when (val tryResult = when (val tryResult = this.parseZonedInternal(input1).context("failed to parse RFC 2822 datetime into Jiff zoned datetime")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }.intoFull()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return Result.Ok<Zoned, Error>(zdt)
     }
 
@@ -335,16 +315,18 @@ public open class DateTimeParser(
      * datetime string.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.fmt.rfc2822.DateTimeParser
      *
      * var PARSER: DateTimeParser = DateTimeParser.new()
-     * val timestamp = PARSER.parseTimestamp("Thu, 29 Feb 2024 05:34 -0500").getOrElse { return Result.failure(it) }
+     * val timestamp = when (val tryResult = PARSER.parseTimestamp("Thu, 29 Feb 2024 05:34 -0500")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(timestamp.toString() == "2024-02-29T10:34:00Z")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun parseTimestamp(input: List<UByte>): Result<Timestamp, Error> {
         val input1 = input
-        val ts = when (val tryResult = when (val tryResult = this.parseTimestampInternal(input1).context("failed to parse RFC 2822 datetime into Jiff timestamp")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }.intoFull()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+        val ts = when (val tryResult = when (val tryResult = this.parseTimestampInternal(input1).context("failed to parse RFC 2822 datetime into Jiff timestamp")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }.intoFull()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
         return Result.Ok<Timestamp, Error>(ts)
     }
 
@@ -355,11 +337,11 @@ public open class DateTimeParser(
      * consumed.
      */
     public open fun parseZonedInternal(input: List<UByte>): Result<Parsed<Zoned>, Error> {
-        val structVal = when (val tryResult = this.parseDatetimeOffset(input)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Zoned>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parseDatetimeOffset(input)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Zoned>, Error>(tryResult.errValue()) }
         val dt = structVal.value.first
         val offset = structVal.value.second
         val input1 = structVal.input
-        val ts = when (val tryResult = offset.toTimestamp(dt).context("RFC 2822 datetime out of Jiff's range")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Zoned>, Error>(tryResult.errValue()) }
+        val ts = when (val tryResult = offset.toTimestamp(dt).context("RFC 2822 datetime out of Jiff's range")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Zoned>, Error>(tryResult.errValue()) }
         val zdt = ts.toZoned(TimeZone.fixed(offset))
         return Result.Ok<Parsed<Zoned>, Error>(Parsed(value = zdt, input = input1))
     }
@@ -371,11 +353,11 @@ public open class DateTimeParser(
      * consumed.
      */
     public open fun parseTimestampInternal(input: List<UByte>): Result<Parsed<Timestamp>, Error> {
-        val structVal = when (val tryResult = this.parseDatetimeOffset(input)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Timestamp>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parseDatetimeOffset(input)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Timestamp>, Error>(tryResult.errValue()) }
         val dt = structVal.value.first
         val offset = structVal.value.second
         val input1 = structVal.input
-        val ts = when (val tryResult = offset.toTimestamp(dt).context("RFC 2822 datetime out of Jiff's range")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Timestamp>, Error>(tryResult.errValue()) }
+        val ts = when (val tryResult = offset.toTimestamp(dt).context("RFC 2822 datetime out of Jiff's range")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Timestamp>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<Timestamp>, Error>(Parsed(value = ts, input = input1))
     }
 
@@ -387,10 +369,10 @@ public open class DateTimeParser(
      */
     public open fun parseDatetimeOffset(input: List<UByte>): Result<Parsed<Pair<DateTime, Offset>>, Error> {
         val input1 = input
-        val structVal = when (val tryResult = this.parseDatetime(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Pair<DateTime, Offset>>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parseDatetime(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Pair<DateTime, Offset>>, Error>(tryResult.errValue()) }
         val dt = structVal.value
         val input2 = structVal.input
-        val structVal1 = when (val tryResult = this.parseOffset(input2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Pair<DateTime, Offset>>, Error>(tryResult.errValue()) }
+        val structVal1 = when (val tryResult = this.parseOffset(input2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Pair<DateTime, Offset>>, Error>(tryResult.errValue()) }
         val offset = structVal1.value
         val input3 = structVal1.input
         val structVal2 = this.skipWhitespace(input3)
@@ -399,7 +381,7 @@ public open class DateTimeParser(
             if (input4.isEmpty()) {
                 input4
             } else {
-                when (val tryResult = this.skipComment(input4)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Pair<DateTime, Offset>>, Error>(tryResult.errValue()) }.input
+                when (val tryResult = this.skipComment(input4)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Pair<DateTime, Offset>>, Error>(tryResult.errValue()) }.input
             }
         return Result.Ok<Parsed<Pair<DateTime, Offset>>, Error>(Parsed(value = Pair(dt, offset), input = input5))
     }
@@ -415,53 +397,53 @@ public open class DateTimeParser(
      */
     public open fun parseDatetime(input: List<UByte>): Result<Parsed<DateTime>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<DateTime>, Error>(err("expected RFC 2822 datetime, but got empty string"))
+            return err(err("expected RFC 2822 datetime, but got empty string"))
         }
         val structVal = this.skipWhitespace(input)
         val input1 = structVal.input
         if (input1.isEmpty()) {
-            return Result.Err<Parsed<DateTime>, Error>(err("expected RFC 2822 datetime, but got empty string after trimming whitespace"))
+            return err(err("expected RFC 2822 datetime, but got empty string after trimming whitespace"))
         }
-        val structVal1 = when (val tryResult = this.parseWeekday(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
+        val structVal1 = when (val tryResult = this.parseWeekday(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
         val wd = structVal1.value
         val input2 = structVal1.input
-        val structVal2 = when (val tryResult = this.parseDay(input2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
+        val structVal2 = when (val tryResult = this.parseDay(input2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
         val day = structVal2.value
         val input3 = structVal2.input
-        val structVal3 = when (val tryResult = this.parseMonth(input3)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
+        val structVal3 = when (val tryResult = this.parseMonth(input3)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
         val month = structVal3.value
         val input4 = structVal3.input
-        val structVal4 = when (val tryResult = this.parseYear(input4)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
+        val structVal4 = when (val tryResult = this.parseYear(input4)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
         val year = structVal4.value
         val input5 = structVal4.input
-        val structVal5 = when (val tryResult = this.parseHour(input5)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
+        val structVal5 = when (val tryResult = this.parseHour(input5)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
         val hour = structVal5.value
         val input6 = structVal5.input
-        val structVal6 = when (val tryResult = this.parseTimeSeparator(input6)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
+        val structVal6 = when (val tryResult = this.parseTimeSeparator(input6)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
         val input7 = structVal6.input
-        val structVal7 = when (val tryResult = this.parseMinute(input7)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
+        val structVal7 = when (val tryResult = this.parseMinute(input7)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
         val minute = structVal7.value
         val input8 = structVal7.input
         val (second1, input11) =
             if (!input8.startsWith(":".encodeToByteArray())) {
                 Pair(Second.N(0), input8)
             } else {
-                val structVal8 = when (val tryResult = this.parseTimeSeparator(input8)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
+                val structVal8 = when (val tryResult = this.parseTimeSeparator(input8)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
                 val input9 = structVal8.input
-                val structVal9 = when (val tryResult = this.parseSecond(input9)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
+                val structVal9 = when (val tryResult = this.parseSecond(input9)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
                 val second = structVal9.value
                 val input10 = structVal9.input
                 Pair(second, input10)
             }
-        val structVal10 = when (val tryResult = this.parseWhitespace(input11).withContext({ err("expected whitespace after parsing time") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
+        val structVal10 = when (val tryResult = this.parseWhitespace(input11).withContext({ err("expected whitespace after parsing time") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
         val input12 = structVal10.input
-        val date = when (val tryResult = Date.newRanged(year, month, day).context("invalid date")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
+        val date = when (val tryResult = Date.newRanged(year, month, day).context("invalid date")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<DateTime>, Error>(tryResult.errValue()) }
         val time = Time.newRanged(hour, minute, second1, SubsecNanosecond.N(0))
         val dt = DateTime.fromParts(date, time)
         if (wd != null) {
             val wd1 = wd
             if (!this.relaxedWeekday && wd1 != dt.weekday()) {
-                return Result.Err<Parsed<DateTime>, Error>(err("found parsed weekday of {parsed}, but parsed datetime of {dt} has weekday {has}", parsed = weekdayAbbrev(wd1), has = weekdayAbbrev(dt.weekday())))
+                return err(err("found parsed weekday of {parsed}, but parsed datetime of {dt} has weekday {has}", parsed = weekdayAbbrev(wd1), has = weekdayAbbrev(dt.weekday())))
             }
         }
         return Result.Ok<Parsed<DateTime>, Error>(Parsed(value = dt, input = input12))
@@ -494,13 +476,13 @@ public open class DateTimeParser(
             return Result.Ok<Parsed<Weekday?>, Error>(Parsed(value = null, input = input))
         }
         if (input.size < 4) {
-            return Result.Err<Parsed<Weekday?>, Error>(err("expected day at beginning of RFC 2822 datetime since first non-whitespace byte, {first:?}, is not a digit, but given string is too short (length is {length})", first = io.github.kotlinmania.jiff.util.escape.Byte(input[0]), length = input.size))
+            return err(err("expected day at beginning of RFC 2822 datetime since first non-whitespace byte, {first:?}, is not a digit, but given string is too short (length is {length})", first = io.github.kotlinmania.jiff.shared.util.escape.Byte(input[0]), length = input.size))
         }
         val b1 = input[0].toAsciiLowercase()
         val b2 = input[1].toAsciiLowercase()
         val b3 = input[2].toAsciiLowercase()
         val wd =
-            when (listOf(b1, b2, b3)) {
+            when (ubyteArrayOf(b1, b2, b3)) {
                 "sun".encodeToByteArray() -> Weekday.Sunday
                 "mon".encodeToByteArray() -> Weekday.Monday
                 "tue".encodeToByteArray() -> Weekday.Tuesday
@@ -509,15 +491,15 @@ public open class DateTimeParser(
                 "fri".encodeToByteArray() -> Weekday.Friday
                 "sat".encodeToByteArray() -> Weekday.Saturday
                 else -> {
-                    return Result.Err<Parsed<Weekday?>, Error>(err("expected day at beginning of RFC 2822 datetime since first non-whitespace byte, {first:?}, is not a digit, but did not recognize {got:?} as a valid weekday abbreviation", first = io.github.kotlinmania.jiff.util.escape.Byte(input[0]), got = Bytes(((input).subList(0, 3)))))
+                    return err(err("expected day at beginning of RFC 2822 datetime since first non-whitespace byte, {first:?}, is not a digit, but did not recognize {got:?} as a valid weekday abbreviation", first = io.github.kotlinmania.jiff.shared.util.escape.Byte(input[0]), got = Bytes(((input).subList(0, 3)))))
                 }
             }
         if (input[3] != 44u.toUByte()) {
-            return Result.Err<Parsed<Weekday?>, Error>(err("expected day at beginning of RFC 2822 datetime since first non-whitespace byte, {first:?}, is not a digit, but found {got:?} after parsed weekday {wd:?} and expected a comma", first = io.github.kotlinmania.jiff.util.escape.Byte(input[0]), got = io.github.kotlinmania.jiff.util.escape.Byte(input[3]), wd = Bytes(((input).subList(0, 3)))))
+            return err(err("expected day at beginning of RFC 2822 datetime since first non-whitespace byte, {first:?}, is not a digit, but found {got:?} after parsed weekday {wd:?} and expected a comma", first = io.github.kotlinmania.jiff.shared.util.escape.Byte(input[0]), got = io.github.kotlinmania.jiff.shared.util.escape.Byte(input[3]), wd = Bytes(((input).subList(0, 3)))))
         }
         val structVal = when (val tryResult = this.parseWhitespace(((input).subList(4, (input).size))).withContext({
             err("expected whitespace after parsing {got:?}", got = Bytes(((input).subList(0, 4))))
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Weekday?>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Weekday?>, Error>(tryResult.errValue()) }
         val input1 = structVal.input
         return Result.Ok<Parsed<Weekday?>, Error>(Parsed(value = wd, input = input1))
     }
@@ -533,7 +515,7 @@ public open class DateTimeParser(
      */
     public open fun parseDay(input: List<UByte>): Result<Parsed<Day>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<Day>, Error>(err("expected day, but found end of input"))
+            return err(err("expected day, but found end of input"))
         }
         var digits = 1
         if (input.size >= 2 &&
@@ -547,11 +529,11 @@ public open class DateTimeParser(
         val day1 =
             when (val tryResult = i64(day).withContext({
                 err("failed to parse {day:?} as day", day = Bytes(day))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Day>, Error>(tryResult.errValue()) }
-        val day2 = when (val tryResult = Day.tryNew("day", day1).context("day is not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Day>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Day>, Error>(tryResult.errValue()) }
+        val day2 = when (val tryResult = Day.tryNew("day", day1).context("day is not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Day>, Error>(tryResult.errValue()) }
         val structVal = when (val tryResult = this.parseWhitespace(input1).withContext({
             err("expected whitespace after parsing day {day}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Day>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Day>, Error>(tryResult.errValue()) }
         val input2 = structVal.input
         return Result.Ok<Parsed<Day>, Error>(Parsed(value = day2, input = input2))
     }
@@ -567,16 +549,16 @@ public open class DateTimeParser(
      */
     public open fun parseMonth(input: List<UByte>): Result<Parsed<Month>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<Month>, Error>(err("expected abbreviated month name, but found end of input"))
+            return err(err("expected abbreviated month name, but found end of input"))
         }
         if (input.size < 3) {
-            return Result.Err<Parsed<Month>, Error>(err("expected abbreviated month name, but remaining input is too short (remaining bytes is {length})", length = input.size))
+            return err(err("expected abbreviated month name, but remaining input is too short (remaining bytes is {length})", length = input.size))
         }
         val b1 = input[0].toAsciiLowercase()
         val b2 = input[1].toAsciiLowercase()
         val b3 = input[2].toAsciiLowercase()
         val month =
-            when (listOf(b1, b2, b3)) {
+            when (ubyteArrayOf(b1, b2, b3)) {
                 "jan".encodeToByteArray() -> 1
                 "feb".encodeToByteArray() -> 2
                 "mar".encodeToByteArray() -> 3
@@ -590,15 +572,15 @@ public open class DateTimeParser(
                 "nov".encodeToByteArray() -> 11
                 "dec".encodeToByteArray() -> 12
                 else -> {
-                    return Result.Err<Parsed<Month>, Error>(err("expected abbreviated month name, but did not recognize {got:?} as a valid month", got = Bytes(((input).subList(0, 3)))))
+                    return err(err("expected abbreviated month name, but did not recognize {got:?} as a valid month", got = Bytes(((input).subList(0, 3)))))
                 }
             }
         // OK because we just assigned a numeric value ourselves
         // above, and all values are valid months.
-        val month1 = Month.new(month).unwrap()
+        val month1 = Month.new(month)!!
         val structVal = when (val tryResult = this.parseWhitespace(((input).subList(3, (input).size))).withContext({
             err("expected whitespace after parsing month name")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Month>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Month>, Error>(tryResult.errValue()) }
         val input1 = structVal.input
         return Result.Ok<Parsed<Month>, Error>(Parsed(value = month1, input = input1))
     }
@@ -632,13 +614,13 @@ public open class DateTimeParser(
             digits += 1
         }
         if (digits <= 1) {
-            return Result.Err<Parsed<Year>, Error>(err("expected at least two ASCII digits for parsing a year, but only found {digits}"))
+            return err(err("expected at least two ASCII digits for parsing a year, but only found {digits}"))
         }
         val (year, input1) = input.splitAt(digits)
         val year1 =
             when (val tryResult = i64(year).withContext({
                 err("failed to parse {year:?} as year (a two, three or four digit integer)", year = Bytes(year))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
         val year2 =
             when {
                 digits == 2 && year1 <= 49 -> year1 + 2000
@@ -646,8 +628,8 @@ public open class DateTimeParser(
                 digits == 4 -> year1
                 else -> error("digits=$digits must be 2, 3 or 4")
             }
-        val year3 = when (val tryResult = Year.tryNew("year", year2).context("year is not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
-        val structVal = when (val tryResult = this.parseWhitespace(input1).withContext({ err("expected whitespace after parsing year") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
+        val year3 = when (val tryResult = Year.tryNew("year", year2).context("year is not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parseWhitespace(input1).withContext({ err("expected whitespace after parsing year") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Year>, Error>(tryResult.errValue()) }
         val input2 = structVal.input
         return Result.Ok<Parsed<Year>, Error>(Parsed(value = year3, input = input2))
     }
@@ -660,15 +642,12 @@ public open class DateTimeParser(
      * immediately after it.
      */
     public open fun parseHour(input: List<UByte>): Result<Parsed<Hour>, Error> {
-        val (hour, input1) =
-            when (val tryResult = split(input, 2).okOrElse({
-                err("expected two digit hour, but found end of input")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Hour>, Error>(tryResult.errValue()) }
+        val (hour, input1) = when (val tryResult = (split(input, 2)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected two digit hour, but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Hour>, Error>(tryResult.errValue()) }
         val hour1 =
             when (val tryResult = i64(hour).withContext({
                 err("failed to parse {hour:?} as hour (a two digit integer)", hour = Bytes(hour))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Hour>, Error>(tryResult.errValue()) }
-        val hour2 = when (val tryResult = Hour.tryNew("hour", hour1).context("hour is not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Hour>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Hour>, Error>(tryResult.errValue()) }
+        val hour2 = when (val tryResult = Hour.tryNew("hour", hour1).context("hour is not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Hour>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<Hour>, Error>(Parsed(value = hour2, input = input1))
     }
 
@@ -677,15 +656,12 @@ public open class DateTimeParser(
      * be an ASCII digit. (i.e., It doesn't trim leading whitespace.)
      */
     public open fun parseMinute(input: List<UByte>): Result<Parsed<Minute>, Error> {
-        val (minute, input1) =
-            when (val tryResult = split(input, 2).okOrElse({
-                err("expected two digit minute, but found end of input")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Minute>, Error>(tryResult.errValue()) }
+        val (minute, input1) = when (val tryResult = (split(input, 2)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected two digit minute, but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Minute>, Error>(tryResult.errValue()) }
         val minute1 =
             when (val tryResult = i64(minute).withContext({
                 err("failed to parse {minute:?} as minute (a two digit integer)", minute = Bytes(minute))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Minute>, Error>(tryResult.errValue()) }
-        val minute2 = when (val tryResult = Minute.tryNew("minute", minute1).context("minute is not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Minute>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Minute>, Error>(tryResult.errValue()) }
+        val minute2 = when (val tryResult = Minute.tryNew("minute", minute1).context("minute is not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Minute>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<Minute>, Error>(Parsed(value = minute2, input = input1))
     }
 
@@ -694,18 +670,15 @@ public open class DateTimeParser(
      * be an ASCII digit. (i.e., It doesn't trim leading whitespace.)
      */
     public open fun parseSecond(input: List<UByte>): Result<Parsed<Second>, Error> {
-        val (second, input1) =
-            when (val tryResult = split(input, 2).okOrElse({
-                err("expected two digit second, but found end of input")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Second>, Error>(tryResult.errValue()) }
+        val (second, input1) = when (val tryResult = (split(input, 2)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected two digit second, but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Second>, Error>(tryResult.errValue()) }
         var second1 =
             when (val tryResult = i64(second).withContext({
                 err("failed to parse {second:?} as second (a two digit integer)", second = Bytes(second))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Second>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Second>, Error>(tryResult.errValue()) }
         if (second1 == 60) {
             second1 = 59
         }
-        val second2 = when (val tryResult = Second.tryNew("second", second1).context("second is not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Second>, Error>(tryResult.errValue()) }
+        val second2 = when (val tryResult = Second.tryNew("second", second1).context("second is not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Second>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<Second>, Error>(Parsed(value = second2, input = input1))
     }
 
@@ -716,7 +689,7 @@ public open class DateTimeParser(
      * is, any leading whitespace should already have been trimmed.
      */
     public open fun parseOffset(input: List<UByte>): Result<Parsed<Offset>, Error> {
-        val sign = when (val tryResult = (input.getOrNull(0)?.let { Result.Ok<Any, Error>(it) } ?: Result.Err<Any, Error>(err("expected sign for time zone offset, (or a legacy time zone name abbreviation), but found end of input")))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Offset>, Error>(tryResult.errValue()) }
+        val sign = when (val tryResult = (input.getOrNull(0)?.let { Result.Ok<UByte, Error>(it) } ?: Result.Err<UByte, Error>(err("expected sign for time zone offset, (or a legacy time zone name abbreviation), but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Offset>, Error>(tryResult.errValue()) }
         val sign1 =
             if (sign == 43u.toUByte()) {
                 Sign.N(1)
@@ -726,23 +699,20 @@ public open class DateTimeParser(
                 return this.parseOffsetObsolete(input)
             }
         val input1 = ((input).subList(1, (input).size))
-        val (hhmm, input2) =
-            when (val tryResult = split(input1, 4).okOrElse({
-                err("expected at least 4 digits for time zone offset after sign, but found only {len} bytes remaining", len = input1.len())
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Offset>, Error>(tryResult.errValue()) }
+        val (hhmm, input2) = when (val tryResult = (split(input1, 4)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected at least 4 digits for time zone offset after sign, but found only {len} bytes remaining", len = input1.size)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Offset>, Error>(tryResult.errValue()) }
         val hh =
-            when (val tryResult = i64(hhmm[0 until 2]).withContext({
+            when (val tryResult = i64(((hhmm).subList(0, 2))).withContext({
                 err("failed to parse hours from time zone offset {hhmm}", hhmm = Bytes(hhmm))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Offset>, Error>(tryResult.errValue()) }
-        val hh1 = when (val tryResult = Ri8.tryNew("zone-offset-hours", hh).context("time zone offset hours are not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Offset>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Offset>, Error>(tryResult.errValue()) }
+        val hh1 = when (val tryResult = Ri8.tryNew("zone-offset-hours", hh).context("time zone offset hours are not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Offset>, Error>(tryResult.errValue()) }
         val hh2 = SpanZoneOffset.rfrom(hh1)
         val mm =
-            when (val tryResult = i64(hhmm[2 until 4]).withContext({
+            when (val tryResult = i64(((hhmm).subList(2, 4))).withContext({
                 err("failed to parse minutes from time zone offset {hhmm}", hhmm = Bytes(hhmm))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Offset>, Error>(tryResult.errValue()) }
-        val mm1 = when (val tryResult = Ri8.tryNew("zone-offset-minutes", mm).context("time zone offset minutes are not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Offset>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Offset>, Error>(tryResult.errValue()) }
+        val mm1 = when (val tryResult = Ri8.tryNew("zone-offset-minutes", mm).context("time zone offset minutes are not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Offset>, Error>(tryResult.errValue()) }
         val mm2 = SpanZoneOffset.rfrom(mm1)
-        val seconds = hh2 * C(3600) + mm2 * C(60)
+        val seconds = hh2 * c(3600L) + mm2 * c(60L)
         val offset = Offset.fromSecondsRanged(seconds * sign1)
         return Result.Ok<Parsed<Offset>, Error>(Parsed(value = offset, input = input2))
     }
@@ -758,7 +728,7 @@ public open class DateTimeParser(
             len += 1
         }
         if (len == 0) {
-            return Result.Err<Parsed<Offset>, Error>(err("expected obsolete RFC 2822 time zone abbreviation, but found no remaining non-whitespace characters after time"))
+            return err(err("expected obsolete RFC 2822 time zone abbreviation, but found no remaining non-whitespace characters after time"))
         }
         val offset =
             when (val matchVal = letters[0 until len]) {
@@ -812,7 +782,7 @@ public open class DateTimeParser(
                         Offset.UTC
                     } else {
                         // But anything else we throw our hands up I guess.
-                        return Result.Err<Parsed<Offset>, Error>(err("expected obsolete RFC 2822 time zone abbreviation, but found {found:?}", found = Bytes(((input).subList(0, len)))))
+                        return err(err("expected obsolete RFC 2822 time zone abbreviation, but found {found:?}", found = Bytes(((input).subList(0, len)))))
                     }
                 }
             }
@@ -825,10 +795,10 @@ public open class DateTimeParser(
      */
     public open fun parseTimeSeparator(input: List<UByte>): Result<Parsed<Unit>, Error> {
         if (input.isEmpty()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected time separator of ':', but found end of input"))
+            return err(err("expected time separator of ':', but found end of input"))
         }
         if (input[0] != 58u.toUByte()) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected time separator of ':', but found {got}", got = io.github.kotlinmania.jiff.util.escape.Byte(input[0])))
+            return err(err("expected time separator of ':', but found {got}", got = io.github.kotlinmania.jiff.shared.util.escape.Byte(input[0])))
         }
         return Result.Ok<Parsed<Unit>, Error>(Parsed(value = Unit, input = ((input).subList(1, (input).size))))
     }
@@ -840,9 +810,9 @@ public open class DateTimeParser(
     public open fun parseWhitespace(input: List<UByte>): Result<Parsed<Unit>, Error> {
         val oldlen = input.size
         val parsed = this.skipWhitespace(input)
-        val newlen = parsed.input.len()
+        val newlen = parsed.input.size
         if (oldlen == newlen) {
-            return Result.Err<Parsed<Unit>, Error>(err("expected at least one whitespace character (space or tab), but found none"))
+            return err(err("expected at least one whitespace character (space or tab), but found none"))
         }
         return Result.Ok<Parsed<Unit>, Error>(parsed)
     }
@@ -879,7 +849,7 @@ public open class DateTimeParser(
         input1 = ((input1).subList(1, (input1).size))
         var depth: UByte = 1u.toUByte()
         var escape = false
-        for (byte in input1.iter().copied()) {
+        for (byte in ArrayDeque(input1)) {
             input1 = ((input1).subList(1, (input1).size))
             if (escape) {
                 escape = false
@@ -889,16 +859,16 @@ public open class DateTimeParser(
                 // I believe this error case is actually impossible, since as
                 // soon as we hit 0, we break out. If there is more "comment,"
                 // then it will flag an error as unparsed input.
-                depth = when (val tryResult = (depth.checkedSub(1u.toUByte())?.let { Result.Ok(it) } ?: Result.Err(err("found closing parenthesis in comment with no matching opening parenthesis")))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
+                depth = when (val tryResult = (depth.checkedSub(1u.toUByte())?.let { Result.Ok<UByte, Error>(it) } ?: Result.Err<UByte, Error>(err("found closing parenthesis in comment with no matching opening parenthesis")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
                 if (depth == 0u.toUByte()) {
                     break
                 }
             } else if (byte == 40u.toUByte()) {
-                depth = when (val tryResult = (depth.checkedAdd(1u.toUByte())?.let { Result.Ok(it) } ?: Result.Err(err("found too many nested parenthesis in comment")))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
+                depth = when (val tryResult = (depth.checkedAdd(1u.toUByte())?.let { Result.Ok<UByte, Error>(it) } ?: Result.Err<UByte, Error>(err("found too many nested parenthesis in comment")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Unit>, Error>(tryResult.errValue()) }
             }
         }
         if (depth > 0u.toUByte()) {
-            return Result.Err<Parsed<Unit>, Error>(err("found opening parenthesis in comment with no matching closing parenthesis"))
+            return err(err("found opening parenthesis in comment with no matching closing parenthesis"))
         }
         return Result.Ok<Parsed<Unit>, Error>(this.skipWhitespace(input1))
     }
@@ -939,14 +909,17 @@ public open class DateTimeParser(
  * This example shows how to convert a zoned datetime to the RFC 2822 format:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  * import jiff.fmt.rfc2822.DateTimePrinter
  *
  * val PRINTER: DateTimePrinter = DateTimePrinter.new()
- * val zdt = date(2024, 6, 15).at(7, 0, 0, 0).inTz("Australia/Tasmania").getOrElse { return Result.failure(it) }
- * var buf = ""
- * PRINTER.printZoned(zdt, buf).getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = date(2024, 6, 15).at(7, 0, 0, 0).inTz("Australia/Tasmania")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * var buf = RustAllocString.new()
+ * when (val tryResult = PRINTER.printZoned(zdt, buf)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(buf == "Sat, 15 Jun 2024 07:00:00 +1000")
+ * return Result.Ok(Unit)
  * ```
  *
  * # Example: using adapters with `std.io.Write` and `std.fmt.Write`
@@ -959,151 +932,29 @@ public open class DateTimeParser(
  * `std.fmt.Write`.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.io.buffered.bufwriter.BufWriter
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.std.fs.File
+ * import io.github.kotlinmania.rustlang.std.fs.readToString
+ * import io.github.kotlinmania.rustlang.std.io.Write
+ * import io.github.kotlinmania.rustlang.std.path.Path
  * import jiff.civil.date
  * import jiff.fmt.StdIoWrite
  * import jiff.fmt.rfc2822.DateTimePrinter
- * import std.fs.File
- * import std.io.BufWriter
- * import std.io.Write
- * import std.path.Path
  *
- * val zdt = date(2024, 6, 15).at(7, 0, 0, 0).inTz("Asia/Kolkata").getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = date(2024, 6, 15).at(7, 0, 0, 0).inTz("Asia/Kolkata")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val path = Path.new("/tmp/output")
- * var file = BufWriter.new(File.create(path).getOrElse { return Result.failure(it) })
+ * var file = BufWriter.new(when (val tryResult = File.create(path)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
  * DateTimePrinter.new().printZoned(zdt, StdIoWrite(file)).unwrap()
- * file.flush().getOrElse { return Result.failure(it) }
- * check(readToString(path).getOrElse { return Result.failure(it) } == "Sat, 15 Jun 2024 07:00:00 +0530")
+ * when (val tryResult = file.flush()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = readToString(path)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == "Sat, 15 Jun 2024 07:00:00 +0530")
+ * return Result.Ok(Unit)
  * ```
  */
 public open class DateTimePrinter(
     // The RFC 2822 printer has no configuration at present.
     public var private: Unit,
 ) {
-    /**
-     * Format a `Zoned` datetime into a string.
-     *
-     * This never emits `- 0000` as the offset in the RFC 2822 format. If you
-     * desire a `- 0000` offset, use [DateTimePrinter.printTimestamp] via
-     * [Zoned.timestamp].
-     *
-     * Moreover, since RFC 2822 does not support fractional seconds, this
-     * routine prints the zoned datetime as if truncating any fractional
-     * seconds.
-     *
-     * This is a convenience routine for [DateTimePrinter.printZoned]
-     * with a `String`.
-     *
-     * # Warning
-     *
-     * The RFC 2822 format only supports writing a precise instant in time
-     * expressed via a time zone offset. It does *not* support serializing
-     * the time zone itself. This means that if you format a zoned datetime
-     * in a time zone like `America / NewYork` and then deserialize it, the
-     * zoned datetime you get back will be a "fixed offset" zoned datetime.
-     * This in turn means it will not perform daylight saving time safe
-     * arithmetic.
-     *
-     * Basically, you should use the RFC 2822 format if it's required (for
-     * example, when dealing with email). But you should not choose it as a
-     * general interchange format for new applications.
-     *
-     * # Errors
-     *
-     * This can return an error if the year corresponding to this timestamp
-     * cannot be represented in the RFC 2822 format. For example, a negative
-     * year.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import jiff.civil.date
-     * import jiff.fmt.rfc2822.DateTimePrinter
-     *
-     * val PRINTER: DateTimePrinter = DateTimePrinter.new()
-     * val zdt = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * check(PRINTER.zonedToString(zdt).getOrElse { return Result.failure(it) } == "Sat, 15 Jun 2024 07:00:00 -0400")
-     * ```
-     */
-    public open fun zonedToString(zdt: Zoned): Result<String, Error> {
-        val buf = ""
-        when (val tryResult = this.printZoned(zdt, buf)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<String, Error>(tryResult.errValue()) }
-        return Result.Ok<String, Error>(buf)
-    }
-
-    /**
-     * Format a `Timestamp` datetime into a string.
-     *
-     * This always emits `- 0000` as the offset in the RFC 2822 format. If you
-     * desire a `+ 0000` offset, use [DateTimePrinter.printZoned] with a
-     * zoned datetime with [TimeZone.Utc].
-     *
-     * Moreover, since RFC 2822 does not support fractional seconds, this
-     * routine prints the timestamp as if truncating any fractional seconds.
-     *
-     * This is a convenience routine for [DateTimePrinter.printTimestamp]
-     * with a `String`.
-     *
-     * # Errors
-     *
-     * This returns an error if the year corresponding to this
-     * timestamp cannot be represented in the RFC 2822 format. For example, a
-     * negative year.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import jiff.Timestamp
-     * import jiff.fmt.rfc2822.DateTimePrinter
-     *
-     * val timestamp = Timestamp.fromSecond(1).expect("one second after Unix epoch is always valid")
-     * check(DateTimePrinter.new().timestampToString(timestamp).getOrElse { return Result.failure(it) } == "Thu, 1 Jan 1970 00:00:01 -0000")
-     * ```
-     */
-    public open fun timestampToString(timestamp: Timestamp): Result<String, Error> {
-        val buf = ""
-        when (val tryResult = this.printTimestamp(timestamp, buf)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<String, Error>(tryResult.errValue()) }
-        return Result.Ok<String, Error>(buf)
-    }
-
-    /**
-     * Format a `Timestamp` datetime into a string in a way that is explicitly
-     * compatible with [RFC 9110]. This is typically useful in contexts where
-     * strict compatibility with HTTP is desired.
-     *
-     * This always emits `GMT` as the offset and always uses two digits for
-     * the day. This results in a fixed length format that always uses 29
-     * characters.
-     *
-     * Since neither RFC 2822 nor RFC 9110 supports fractional seconds, this
-     * routine prints the timestamp as if truncating any fractional seconds.
-     *
-     * This is a convenience routine for
-     * [DateTimePrinter.printTimestampRfc9110] with a `String`.
-     *
-     * # Errors
-     *
-     * This returns an error if the year corresponding to this timestamp
-     * cannot be represented in the RFC 2822 or RFC 9110 format. For example,
-     * a negative year.
-     *
-     * # Example
-     *
-     * ```kotlin
-     * import jiff.Timestamp
-     * import jiff.fmt.rfc2822.DateTimePrinter
-     *
-     * val timestamp = Timestamp.fromSecond(1).expect("one second after Unix epoch is always valid")
-     * check(DateTimePrinter.new().timestampToRfc9110String(timestamp).getOrElse { return Result.failure(it) } == "Thu, 01 Jan 1970 00:00:01 GMT")
-     * ```
-     *
-     * [RFC 9110]: https://datatracker.ietf.org/doc/html/rfc9110#section-5.6.7-15
-     */
-    public open fun timestampToRfc9110String(timestamp: Timestamp): Result<String, Error> {
-        val buf = ""
-        when (val tryResult = this.printTimestampRfc9110(timestamp, buf)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<String, Error>(tryResult.errValue()) }
-        return Result.Ok<String, Error>(buf)
-    }
-
     /**
      * Print a `Zoned` datetime to the given writer.
      *
@@ -1133,7 +984,7 @@ public open class DateTimePrinter(
      *
      * This returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails).
+     * and `Vec<UByte>`, never fail (unless memory allocation fails).
      *
      * This can also return an error if the year corresponding to this
      * timestamp cannot be represented in the RFC 2822 format. For example, a
@@ -1142,17 +993,20 @@ public open class DateTimePrinter(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.date
      * import jiff.fmt.rfc2822.DateTimePrinter
      *
      * val PRINTER: DateTimePrinter = DateTimePrinter.new()
-     * val zdt = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
-     * var buf = ""
-     * PRINTER.printZoned(zdt, buf).getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = date(2024, 6, 15).at(7, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * var buf = RustAllocString.new()
+     * when (val tryResult = PRINTER.printZoned(zdt, buf)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(buf == "Sat, 15 Jun 2024 07:00:00 -0400")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun <W : Write<W>> printZoned(zdt: Zoned, wtr: W): Result<Unit, Error> = this.printCivilWithOffset(zdt.datetime(), zdt.offset(), wtr)
+    public open fun <W : Write> printZoned(zdt: Zoned, wtr: W): Result<Unit, Error> = this.printCivilWithOffset(zdt.datetime(), zdt.offset(), wtr)
 
     /**
      * Print a `Timestamp` datetime to the given writer.
@@ -1168,7 +1022,7 @@ public open class DateTimePrinter(
      *
      * This returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails).
+     * and `Vec<UByte>`, never fail (unless memory allocation fails).
      *
      * This can also return an error if the year corresponding to this
      * timestamp cannot be represented in the RFC 2822 format. For example, a
@@ -1177,16 +1031,19 @@ public open class DateTimePrinter(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.fmt.rfc2822.DateTimePrinter
      *
      * val timestamp = Timestamp.fromSecond(1).expect("one second after Unix epoch is always valid")
-     * var buf = ""
-     * DateTimePrinter.new().printTimestamp(timestamp, buf).getOrElse { return Result.failure(it) }
+     * var buf = RustAllocString.new()
+     * when (val tryResult = DateTimePrinter.new().printTimestamp(timestamp, buf)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(buf == "Thu, 1 Jan 1970 00:00:01 -0000")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun <W : Write<W>> printTimestamp(timestamp: Timestamp, wtr: W): Result<Unit, Error> {
+    public open fun <W : Write> printTimestamp(timestamp: Timestamp, wtr: W): Result<Unit, Error> {
         val dt = TimeZone.UTC.toDatetime(timestamp)
         return this.printCivilWithOffset(dt, null, wtr)
     }
@@ -1207,7 +1064,7 @@ public open class DateTimePrinter(
      *
      * This returns an error when writing to the given [Write]
      * implementation would fail. Some such implementations, like for `String`
-     * and `List<UByte>`, never fail (unless memory allocation fails).
+     * and `Vec<UByte>`, never fail (unless memory allocation fails).
      *
      * This can also return an error if the year corresponding to this
      * timestamp cannot be represented in the RFC 2822 or RFC 9110 format. For
@@ -1216,42 +1073,45 @@ public open class DateTimePrinter(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.fmt.rfc2822.DateTimePrinter
      *
      * val timestamp = Timestamp.fromSecond(1).expect("one second after Unix epoch is always valid")
-     * var buf = ""
-     * DateTimePrinter.new().printTimestampRfc9110(timestamp, buf).getOrElse { return Result.failure(it) }
+     * var buf = RustAllocString.new()
+     * when (val tryResult = DateTimePrinter.new().printTimestampRfc9110(timestamp, buf)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(buf == "Thu, 01 Jan 1970 00:00:01 GMT")
+     * return Result.Ok(Unit)
      * ```
      *
      * [RFC 9110]: https://datatracker.ietf.org/doc/html/rfc9110#section-5.6.7-15
      */
-    public open fun <W : Write<W>> printTimestampRfc9110(timestamp: Timestamp, wtr: W): Result<Unit, Error> = this.printCivilAlwaysUtc(timestamp, wtr)
+    public open fun <W : Write> printTimestampRfc9110(timestamp: Timestamp, wtr: W): Result<Unit, Error> = this.printCivilAlwaysUtc(timestamp, wtr)
 
-    public open fun <W : Write<W>> printCivilWithOffset(dt: DateTime, offset: Offset?, wtr: W): Result<Unit, Error> {
+    public open fun <W : Write> printCivilWithOffset(dt: DateTime, offset: Offset?, wtr: W): Result<Unit, Error> {
         val FMT_DAY: DecimalFormatter = DecimalFormatter.new()
-        val FMT_YEAR: DecimalFormatter = DecimalFormatter.new().padding(4)
-        val FMT_TIME_UNIT: DecimalFormatter = DecimalFormatter.new().padding(2)
+        val FMT_YEAR: DecimalFormatter = DecimalFormatter.new().padding(4u.toUByte())
+        val FMT_TIME_UNIT: DecimalFormatter = DecimalFormatter.new().padding(2u.toUByte())
         if (dt.year() < 0.toShort()) {
             // RFC 2822 actually says the year must be at least 1900, but
             // other implementations (like Chrono) allow any positive 4-digit
             // year.
-            return Result.Err<Unit, Error>(err("datetime {dt} has negative year, which cannot be formatted with RFC 2822"))
+            return err(err("datetime {dt} has negative year, which cannot be formatted with RFC 2822"))
         }
         wtr.writeStr(weekdayAbbrev(dt.weekday()))
         wtr.writeStr(", ")
-        when (val tryResult = wtr.writeInt(FMT_DAY, dt.day())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(FMT_DAY, dt.day())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr.writeStr(" ")
         wtr.writeStr(monthName(dt.month()))
         wtr.writeStr(" ")
-        when (val tryResult = wtr.writeInt(FMT_YEAR, dt.year())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(FMT_YEAR, dt.year())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr.writeStr(" ")
-        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, dt.hour())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, dt.hour())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr.writeStr(":")
-        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, dt.minute())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, dt.minute())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr.writeStr(":")
-        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, dt.second())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, dt.second())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr.writeStr(" ")
         val offset1 = offset ?: run {
             wtr.writeStr("-0000")
@@ -1277,35 +1137,35 @@ public open class DateTimePrinter(
                 minutes = minutes.saturatingAdd(1)
             }
         }
-        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, hours)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, minutes)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, hours)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, minutes)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         return Result.Ok<Unit, Error>(Unit)
     }
 
-    public open fun <W : Write<W>> printCivilAlwaysUtc(timestamp: Timestamp, wtr: W): Result<Unit, Error> {
-        val FMT_DAY: DecimalFormatter = DecimalFormatter.new().padding(2)
-        val FMT_YEAR: DecimalFormatter = DecimalFormatter.new().padding(4)
-        val FMT_TIME_UNIT: DecimalFormatter = DecimalFormatter.new().padding(2)
+    public open fun <W : Write> printCivilAlwaysUtc(timestamp: Timestamp, wtr: W): Result<Unit, Error> {
+        val FMT_DAY: DecimalFormatter = DecimalFormatter.new().padding(2u.toUByte())
+        val FMT_YEAR: DecimalFormatter = DecimalFormatter.new().padding(4u.toUByte())
+        val FMT_TIME_UNIT: DecimalFormatter = DecimalFormatter.new().padding(2u.toUByte())
         val dt = TimeZone.UTC.toDatetime(timestamp)
         if (dt.year() < 0) {
             // RFC 2822 actually says the year must be at least 1900, but
             // other implementations (like Chrono) allow any positive 4-digit
             // year.
-            return Result.Err<Unit, Error>(err("datetime {dt} has negative year, which cannot be formatted with RFC 2822"))
+            return err(err("datetime {dt} has negative year, which cannot be formatted with RFC 2822"))
         }
         wtr.writeStr(weekdayAbbrev(dt.weekday()))
         wtr.writeStr(", ")
-        when (val tryResult = wtr.writeInt(FMT_DAY, dt.day())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(FMT_DAY, dt.day())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr.writeStr(" ")
         wtr.writeStr(monthName(dt.month()))
         wtr.writeStr(" ")
-        when (val tryResult = wtr.writeInt(FMT_YEAR, dt.year())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(FMT_YEAR, dt.year())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr.writeStr(" ")
-        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, dt.hour())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, dt.hour())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr.writeStr(":")
-        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, dt.minute())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, dt.minute())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr.writeStr(":")
-        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, dt.second())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
+        when (val tryResult = wtr.writeInt(FMT_TIME_UNIT, dt.second())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Unit, Error>(tryResult.errValue()) }
         wtr.writeStr(" ")
         wtr.writeStr("GMT")
         return Result.Ok<Unit, Error>(Unit)
@@ -1319,7 +1179,7 @@ public open class DateTimePrinter(
     }
 }
 
-public fun weekdayAbbrev(wd: Weekday): String =
+internal fun weekdayAbbrev(wd: Weekday): String =
     when (wd) {
         Weekday.Sunday -> "Sun"
         Weekday.Monday -> "Mon"
@@ -1330,7 +1190,7 @@ public fun weekdayAbbrev(wd: Weekday): String =
         Weekday.Saturday -> "Sat"
     }
 
-public fun monthName(month: Byte): String =
+internal fun monthName(month: Byte): String =
     when (month) {
         1.toByte() -> "Jan"
         2.toByte() -> "Feb"
@@ -1366,4 +1226,4 @@ public fun monthName(month: Byte): String =
  * handles, I believe, most cases of "folding" whitespace. (By treating `\r`
  * and `\n` as whitespace.)
  */
-public fun isWhitespace(byte: UByte): Boolean = byte.isAsciiWhitespace()
+internal fun isWhitespace(byte: UByte): Boolean = byte.isAsciiWhitespace()

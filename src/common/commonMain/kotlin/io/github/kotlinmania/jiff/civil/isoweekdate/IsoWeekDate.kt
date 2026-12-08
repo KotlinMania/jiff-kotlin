@@ -7,12 +7,18 @@ import io.github.kotlinmania.jiff.civil.weekday.Weekday
 import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.error.err
 import io.github.kotlinmania.jiff.util.rangeint.RInto
-import io.github.kotlinmania.jiff.util.t.C
+import io.github.kotlinmania.jiff.util.rangeint.Ri16
+import io.github.kotlinmania.jiff.util.rangeint.Ri8
 import io.github.kotlinmania.jiff.util.t.ISOWeek
 import io.github.kotlinmania.jiff.util.t.ISOYear
 import io.github.kotlinmania.jiff.util.t.Year
+import io.github.kotlinmania.jiff.util.t.c
 import io.github.kotlinmania.jiff.zoned.Zoned
 import io.github.kotlinmania.rustlang.core.cmp.Ordering
+import io.github.kotlinmania.rustlang.core.cmp.Ordering.Equal
+import io.github.kotlinmania.rustlang.core.cmp.Ordering.Greater
+import io.github.kotlinmania.rustlang.core.cmp.Ordering.Less
+import io.github.kotlinmania.rustlang.core.cmp.cmp
 import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
 import io.github.kotlinmania.rustlang.core.result.Result
 
@@ -76,14 +82,14 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * ```kotlin
  * import jiff.civil.date
  *
- * var overlapping = mutableListOf()
+ * val overlapping = Vec.new()
  * for (year in 1900..1999) {
  *     val date = date(year, 1, 1)
  *     if (date.inLeapYear() && date.isoWeekDate().inLongYear()) {
- *         overlapping.add(year)
+ *         overlapping.push(year)
  *     }
  * }
- * check(overlapping == mutableListOf(1904, 1908, 1920, 1932, 1936, 1948, 1960, 1964, 1976, 1988, 1992))
+ * check(overlapping == Vec.from(listOf(1904, 1908, 1920, 1932, 1936, 1948, 1960, 1964, 1976, 1988, 1992)))
  * ```
  *
  * # Example: printing all weeks in a year
@@ -94,26 +100,28 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * that prints all of the ISO 8601 weeks in one ISO 8601 week year:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.civil.ISOWeekDate
  * import jiff.civil.Weekday
  *
  * val targetYear = 2024
- * val isoWeekDate = ISOWeekDate.new(targetYear, 1, Weekday.Monday).getOrElse { return Result.failure(it) }
+ * val isoWeekDate = when (val tryResult = ISOWeekDate.new(targetYear, 1, Weekday.Monday)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // Create a series of dates via the Gregorian calendar. But since a
  * // Gregorian week and an ISO 8601 week calendar week are both 7 days,
  * // this works fine.
  * val weeks = isoWeekDate.date().series(1.week()).map({ d -> d.isoWeekDate() }).takeWhile({ wd -> wd.year() == targetYear })
  * for (startOfWeek in weeks) {
- *     val endOfWeek = startOfWeek.lastOfWeek().getOrElse { return Result.failure(it) }
+ *     val endOfWeek = when (val tryResult = startOfWeek.lastOfWeek()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  *     println("ISO week ${startOfWeek.week()}: ${startOfWeek.date()} - ${endOfWeek.date()}")
  * }
+ * return Result.Ok(Unit)
  * ```
  */
 public open class ISOWeekDate(
-    public var year: ISOYear,
-    public var week: ISOWeek,
-    public var weekday: Weekday,
+    internal var year: ISOYear,
+    internal var week: ISOWeek,
+    internal var weekday: Weekday,
 ) {
     public open fun clone(): ISOWeekDate = ISOWeekDate(year, week, weekday)
 
@@ -204,15 +212,17 @@ public open class ISOWeekDate(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.ISOWeekDate
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * val wd = ISOWeekDate.new(2025, 5, Weekday.Wednesday).unwrap()
      * check(wd.date() == date(2025, 1, 29))
-     * check(wd.firstOfWeek().getOrElse { return Result.failure(it) } == ISOWeekDate.new(2025, 5, Weekday.Monday).unwrap())
+     * check(when (val tryResult = wd.firstOfWeek()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == ISOWeekDate.new(2025, 5, Weekday.Monday).unwrap())
      * // Works even for the minimum date.
-     * check(ISOWeekDate.MIN.firstOfWeek().getOrElse { return Result.failure(it) } == ISOWeekDate.new(-9999, 1, Weekday.Monday).unwrap())
+     * check(when (val tryResult = ISOWeekDate.MIN.firstOfWeek()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == ISOWeekDate.new(-9999, 1, Weekday.Monday).unwrap())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun firstOfWeek(): Result<ISOWeekDate, Error> {
@@ -238,16 +248,18 @@ public open class ISOWeekDate(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.ISOWeekDate
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * val wd = ISOWeekDate.new(2025, 5, Weekday.Wednesday).unwrap()
      * check(wd.date() == date(2025, 1, 29))
-     * check(wd.lastOfWeek().getOrElse { return Result.failure(it) } == ISOWeekDate.new(2025, 5, Weekday.Sunday).unwrap())
+     * check(when (val tryResult = wd.lastOfWeek()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == ISOWeekDate.new(2025, 5, Weekday.Sunday).unwrap())
      * // Unlike `firstOfWeek`, this routine can actually fail on real
      * // values, although, only when close to the maximum supported date.
      * check(ISOWeekDate.MAX.lastOfWeek().unwrapErr().toString() == "parameter `weekday` with value 7 is not in the required range of 1..=5")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun lastOfWeek(): Result<ISOWeekDate, Error> {
@@ -274,15 +286,17 @@ public open class ISOWeekDate(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.ISOWeekDate
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * val wd = ISOWeekDate.new(2025, 5, Weekday.Wednesday).unwrap()
      * check(wd.date() == date(2025, 1, 29))
-     * check(wd.firstOfYear().getOrElse { return Result.failure(it) } == ISOWeekDate.new(2025, 1, Weekday.Monday).unwrap())
+     * check(when (val tryResult = wd.firstOfYear()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == ISOWeekDate.new(2025, 1, Weekday.Monday).unwrap())
      * // Works even for the minimum date.
-     * check(ISOWeekDate.MIN.firstOfYear().getOrElse { return Result.failure(it) } == ISOWeekDate.new(-9999, 1, Weekday.Monday).unwrap())
+     * check(when (val tryResult = ISOWeekDate.MIN.firstOfYear()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == ISOWeekDate.new(-9999, 1, Weekday.Monday).unwrap())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun firstOfYear(): Result<ISOWeekDate, Error> {
@@ -290,7 +304,7 @@ public open class ISOWeekDate(
         // bounds for all possible years. This is *only* because -9999-01-01
         // corresponds to -9999-W01-Monday. Which is kinda lucky. And I guess
         // if we ever change the ranges, this could become fallible.
-        return ISOWeekDate.newRanged(this.yearRanged(), C(1), Weekday.Monday)
+        return ISOWeekDate.newRanged(this.yearRanged(), c(1L), Weekday.Monday)
     }
 
     /**
@@ -307,20 +321,22 @@ public open class ISOWeekDate(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.ISOWeekDate
      * import jiff.civil.Weekday
      * import jiff.civil.date
      *
      * val wd = ISOWeekDate.new(2025, 5, Weekday.Wednesday).unwrap()
      * check(wd.date() == date(2025, 1, 29))
-     * check(wd.lastOfYear().getOrElse { return Result.failure(it) } == ISOWeekDate.new(2025, 52, Weekday.Sunday).unwrap())
+     * check(when (val tryResult = wd.lastOfYear()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == ISOWeekDate.new(2025, 52, Weekday.Sunday).unwrap())
      * // Works correctly for "long" years.
      * val wd1 = ISOWeekDate.new(2026, 5, Weekday.Wednesday).unwrap()
      * check(wd1.date() == date(2026, 1, 28))
-     * check(wd1.lastOfYear().getOrElse { return Result.failure(it) } == ISOWeekDate.new(2026, 53, Weekday.Sunday).unwrap())
+     * check(when (val tryResult = wd1.lastOfYear()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == ISOWeekDate.new(2026, 53, Weekday.Sunday).unwrap())
      * // Unlike `firstOfYear`, this routine can actually fail on real
      * // values, although, only when close to the maximum supported date.
      * check(ISOWeekDate.MAX.lastOfYear().unwrapErr().toString() == "parameter `weekday` with value 7 is not in the required range of 1..=5")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun lastOfYear(): Result<ISOWeekDate, Error> {
@@ -329,9 +345,9 @@ public open class ISOWeekDate(
         // actually in Gregorian year 10,000.
         val week =
             if (this.inLongYear()) {
-                ISOWeek.V(53, 52, 53)
+                Ri8.V(53, 52, 53)
             } else {
-                ISOWeek.V(52, 52, 53)
+                Ri8.V(52, 52, 53)
             }
         return ISOWeekDate.newRanged(this.yearRanged(), week, Weekday.Sunday)
     }
@@ -421,13 +437,15 @@ public open class ISOWeekDate(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.ISOWeekDate
      * import jiff.civil.Weekday
      *
      * val wd = ISOWeekDate.new(2025, 5, Weekday.Wednesday).unwrap()
-     * check(wd.tomorrow().getOrElse { return Result.failure(it) } == ISOWeekDate.new(2025, 5, Weekday.Thursday).unwrap())
+     * check(when (val tryResult = wd.tomorrow()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == ISOWeekDate.new(2025, 5, Weekday.Thursday).unwrap())
      * // The max doesn't have a tomorrow.
      * check(ISOWeekDate.MAX.tomorrow().isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun tomorrow(): Result<ISOWeekDate, Error> {
@@ -446,13 +464,15 @@ public open class ISOWeekDate(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.civil.ISOWeekDate
      * import jiff.civil.Weekday
      *
      * val wd = ISOWeekDate.new(2025, 5, Weekday.Wednesday).unwrap()
-     * check(wd.yesterday().getOrElse { return Result.failure(it) } == ISOWeekDate.new(2025, 5, Weekday.Tuesday).unwrap())
+     * check(when (val tryResult = wd.yesterday()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == ISOWeekDate.new(2025, 5, Weekday.Tuesday).unwrap())
      * // The min doesn't have a yesterday.
      * check(ISOWeekDate.MIN.yesterday().isErr())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun yesterday(): Result<ISOWeekDate, Error> {
@@ -487,9 +507,7 @@ public open class ISOWeekDate(
 
     public open fun weekRanged(): ISOWeek = this.week
 
-    public open fun fmt(f: StringBuilder) {
-        DebugStruct(f, "ISOWeekDate").field("year", this.yearRanged().debug()).field("week", this.weekRanged().debug()).field("weekday", this.weekday).finish()
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { DebugStruct(f, "ISOWeekDate").field("year", this.yearRanged().debug()).field("week", this.weekRanged().debug()).field("weekday", this.weekday).finish(); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     public open fun eq(other: ISOWeekDate): Boolean {
         // We roll our own so that we can call `get` on our ranged integers
@@ -502,6 +520,8 @@ public open class ISOWeekDate(
 
     public open fun partialCmp(other: ISOWeekDate): Ordering? = this.cmp(other)
 
+    public open operator fun compareTo(other: ISOWeekDate): Int = when (this.cmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; Ordering.Equal -> 0 }
+
     public companion object {
         /**
          * The maximum representable ISO week date.
@@ -509,7 +529,7 @@ public open class ISOWeekDate(
          * The maximum corresponds to the ISO week date of the maximum [Date]
          * value. That is, `- 9999 - 01 - 01`.
          */
-        public val MIN: ISOWeekDate = ISOWeekDate(year = ISOYear.newUnchecked(-9999), week = ISOWeek.newUnchecked(1), weekday = Weekday.Monday)
+        public val MIN: ISOWeekDate = ISOWeekDate(year = Ri16.newUnchecked(-9999), week = Ri8.newUnchecked(1), weekday = Weekday.Monday)
 
         /**
          * The minimum representable ISO week date.
@@ -517,7 +537,7 @@ public open class ISOWeekDate(
          * The minimum corresponds to the ISO week date of the minimum [Date]
          * value. That is, `9999 - 12 - 31`.
          */
-        public val MAX: ISOWeekDate = ISOWeekDate(year = ISOYear.newUnchecked(9999), week = ISOWeek.newUnchecked(52), weekday = Weekday.Friday)
+        public val MAX: ISOWeekDate = ISOWeekDate(year = Ri16.newUnchecked(9999), week = Ri8.newUnchecked(52), weekday = Weekday.Friday)
 
         /**
          * The first day of the zeroth year.
@@ -537,7 +557,7 @@ public open class ISOWeekDate(
          * check(ISOWeekDate.default().date() == date(0, 1, 3))
          * ```
          */
-        public val ZERO: ISOWeekDate = ISOWeekDate(year = ISOYear.newUnchecked(0), week = ISOWeek.newUnchecked(1), weekday = Weekday.Monday)
+        public val ZERO: ISOWeekDate = ISOWeekDate(year = Ri16.newUnchecked(0), week = Ri8.newUnchecked(1), weekday = Weekday.Monday)
 
         /**
          * Create a new ISO week date from it constituent parts.
@@ -573,8 +593,8 @@ public open class ISOWeekDate(
          * ```
          */
         public fun new(year: Short, week: Byte, weekday: Weekday): Result<ISOWeekDate, Error> {
-            val year1 = when (val tryResult = ISOYear.tryNew("year", year)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<ISOWeekDate, Error>(tryResult.errValue()) }
-            val week1 = when (val tryResult = ISOWeek.tryNew("week", week)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<ISOWeekDate, Error>(tryResult.errValue()) }
+            val year1 = when (val tryResult = Ri16.tryNew("year", year)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<ISOWeekDate, Error>(tryResult.errValue()) }
+            val week1 = when (val tryResult = Ri8.tryNew("week", week)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<ISOWeekDate, Error>(tryResult.errValue()) }
             return ISOWeekDate.newRanged(year1, week1, weekday)
         }
 
@@ -622,10 +642,10 @@ public open class ISOWeekDate(
             //
             // Note that if the ranges in this crate are changed, this could be
             // a little trickier if the range of ISOYear is different from Year.
-            check(Year.MIN == ISOYear.MIN)
-            check(Year.MAX == ISOYear.MAX)
+            check(Year.MIN == Ri16.MIN)
+            check(Year.MAX == Ri16.MAX)
             if (week1 == 53 && !isLongYear(year1)) {
-                return Result.Err<ISOWeekDate, Error>(err("ISO week number `{week}` is invalid for year `{year}`"))
+                return err(err("ISO week number `{week}` is invalid for year `{year}`"))
             }
             // And also, the maximum Date constrains what we can utter with
             // ISOWeekDate so that we can preserve infallible conversions between
@@ -635,8 +655,8 @@ public open class ISOWeekDate(
             // We don't need to worry about the minimum because the minimum date
             // (-9999-01-01) corresponds also to the minimum possible combination
             // of an ISO week date's fields: -9999 W01 Monday. Nice.
-            if (year1 == ISOYear.MAX_SELF && week1 == 52 && weekday.toMondayZeroOffset() > Weekday.Friday.toMondayZeroOffset()) {
-                return Result.Err<ISOWeekDate, Error>(Error.range("weekday", weekday.toMondayOneOffset(), Weekday.Monday.toMondayOneOffset(), Weekday.Friday.toMondayOneOffset()))
+            if (year1 == Ri16.MAX_SELF && week1 == 52 && weekday.toMondayZeroOffset() > Weekday.Friday.toMondayZeroOffset()) {
+                return err(Error.range("weekday", weekday.toMondayOneOffset(), Weekday.Monday.toMondayOneOffset(), Weekday.Friday.toMondayOneOffset()))
             }
             return Result.Ok<ISOWeekDate, Error>(ISOWeekDate(year = year1, week = week1, weekday = weekday))
         }
@@ -659,9 +679,9 @@ public open class ISOWeekDate(
  * A "long" year is a year with 53 weeks. Otherwise, it's a "short" year
  * with 52 weeks.
  */
-public fun isLongYear(year: ISOYear): Boolean {
+internal fun isLongYear(year: ISOYear): Boolean {
     // Inspired by: https://en.wikipedia.org/wiki/IsoWeekDate#WeeksPerYear
-    val last = Date.newRanged(year, C(12), C(31)).expect("last day of year is always valid")
+    val last = Date.newRanged(year, c(12L), c(31L)).expect("last day of year is always valid")
     val weekday = last.weekday()
     return weekday == Weekday.Thursday || (last.inLeapYear() && weekday == Weekday.Friday)
 }

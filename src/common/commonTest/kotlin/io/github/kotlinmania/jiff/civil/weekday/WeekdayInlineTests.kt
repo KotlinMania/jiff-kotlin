@@ -1,6 +1,12 @@
 // port-lint: tests civil/weekday.rs
 package io.github.kotlinmania.jiff.civil.weekday
 
-// Omitted quickcheck/rand property test items pending quickcheck-kotlin / rand-kotlin port (Hermes Kanban card 19971811).
+import io.github.kotlinmania.jiff.util.t.WeekdayZero
+import io.github.kotlinmania.quickcheck.Gen
 
-// Omitted quickcheck/rand property test items pending quickcheck-kotlin / rand-kotlin port (Hermes Kanban card 19971811).
+public fun arbitraryWeekday(g: Gen): Weekday {
+    val offset = WeekdayZero.arbitrary(g)
+    return Weekday.fromMondayZeroOffsetRanged(offset)
+}
+
+public fun Weekday.shrink(): Iterator<Weekday> = this.toMondayZeroOffsetRanged().shrink().map({ Weekday.fromMondayZeroOffsetRanged(it) })

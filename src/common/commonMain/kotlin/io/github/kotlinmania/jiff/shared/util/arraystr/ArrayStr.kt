@@ -3,11 +3,13 @@
 
 package io.github.kotlinmania.jiff.shared.util.arraystr
 
-import io.github.kotlinmania.rustlang.core.convert.num.from
+import io.github.kotlinmania.jiff.shared.util.error.err
+import io.github.kotlinmania.rustlang.core.convert.AsRef
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
-import io.github.kotlinmania.rustlang.core.error.Error
+import io.github.kotlinmania.rustlang.core.fmt.Error
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.result.Result
+import io.github.kotlinmania.rustlang.core.str.fromUtf8
 
 // not part of Jiff's public API
 
@@ -44,6 +46,14 @@ public open class ArrayStr(
 
     public open fun clone(): ArrayStr = ArrayStr(bytes, len)
 
+    public override fun append(value: CharSequence?): Appendable { this.writeStr(value?.toString() ?: "null"); return this }
+
+    public override fun append(value: CharSequence?, startIndex: Int, endIndex: Int): Appendable { this.writeStr((value ?: "null").subSequence(startIndex, endIndex).toString()); return this }
+
+    public override fun append(value: Char): Appendable { this.writeStr(value.toString()); return this }
+
+    public open fun writeFmt(s: String) { this.writeStr(s) }
+
     /**
      * Append the bytes given to the end of this string.
      *
@@ -51,16 +61,16 @@ public open class ArrayStr(
      * is returned.
      */
     public open fun pushStr(s: String): Boolean {
-        val len = Int.from(this.len)
+        val len = this.len.toInt()
         val newLen = len.checkedAdd(s.length) ?: return false
-        if (newLen > N) {
+        if (newLen > n) {
             return false
         }
         run { val dstTmp0 = this.bytes; val srcTmp0 = (s.encodeToByteArray().map { it.toUByte() }); for (idxTmp0 in srcTmp0.indices) dstTmp0[(len) + idxTmp0] = srcTmp0[idxTmp0] }
         // OK because we don't ever use anything bigger than u8.Max for `N`.
         // And we probably shouldn't, because that would be a pretty chunky
         // array. If such a thing is needed, please file an issue to discuss.
-        check(N <= Int.from(UByte.MAX_VALUE)) { "size of ArrayStr is too big" }
+        check(n <= UByte.MAX_VALUE.toInt()) { "size of ArrayStr is too big" }
         this.len = UByte.tryFrom(newLen).unwrap()
         return true
     }
@@ -73,29 +83,25 @@ public open class ArrayStr(
         //
         // This is bullet proof enough to use unchecked `String` construction
         // here, but I can't dream up of a benchmark where it matters.
-        return String.fromUtf8(((this.bytes).sliceArray(0 until Int.from(this.len)))).unwrap()
+        return fromUtf8(((this.bytes).sliceArray(0 until this.len.toInt())).asList()).unwrap()
     }
 
     public open fun eq(rhs: String): Boolean = this.asStr() == rhs
 
     public open fun eqString(rhs: String): Boolean = this.asStr() == rhs
 
-    public open fun fmt(f: StringBuilder) {
-        f.append((this.asStr()).toString())
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, Error> = run { f.append(this.asStr()); Result.Ok<Unit, Error>(Unit) }
 
-    public open fun fmtDisplay(f: StringBuilder) {
-        f.append((this.asStr()).toString())
-    }
+    public open fun fmtDisplay(f: StringBuilder): Result<Unit, Error> = run { f.append(this.asStr()); Result.Ok<Unit, Error>(Unit) }
 
-    public open fun writeStr(s: String): Result<Unit, Unit> =
+    public open fun writeStr(s: String): Result<Unit, Error> =
         if (this.pushStr(s)) {
-            Result.Ok<Unit, Unit>(Unit)
+            Result.Ok<Unit, Error>(Unit)
         } else {
-            Result.Err<Unit, Unit>(Error)
+            err(Error())
         }
 
-    public open fun asRef(): String = this.asStr()
+    public override fun asRef(): String = this.asStr()
 
     public companion object {
         /**
@@ -109,7 +115,7 @@ public open class ArrayStr(
             if (len > n) {
                 return null
             }
-            var bytes = MutableList(n) { 0 }
+            var bytes = UByteArray(n) { 0u.toUByte() }
             var i = 0
             while (i < (s.encodeToByteArray().map { it.toUByte() }).size) {
                 bytes[i] = s.encodeToByteArray().map { it.toUByte() }[i]
@@ -125,7 +131,7 @@ public open class ArrayStr(
         /**
          * Returns the capacity of this array string.
          */
-        public fun capacity(n: Int): Int = n
+        public fun capacity(n: Int = 0): Int = n
 
         /**
          * Easy construction of `ArrayStr` from `String`.

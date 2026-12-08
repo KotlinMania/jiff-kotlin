@@ -3,20 +3,13 @@ package io.github.kotlinmania.jiff.shared.util.itime
 
 import io.github.kotlinmania.jiff.shared.util.error.Error
 import io.github.kotlinmania.jiff.shared.util.error.err
-import io.github.kotlinmania.jiff.span.day
-import io.github.kotlinmania.jiff.span.month
-import io.github.kotlinmania.jiff.span.year
-import io.github.kotlinmania.rustlang.core.cmp.max
-import io.github.kotlinmania.rustlang.core.cmp.min
-import io.github.kotlinmania.rustlang.core.convert.num.from
+import io.github.kotlinmania.jiff.util.libm.abs
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.num.divEuclid
 import io.github.kotlinmania.rustlang.core.num.remEuclid
 import io.github.kotlinmania.rustlang.core.num.wrappingAdd
 import io.github.kotlinmania.rustlang.core.num.wrappingSub
 import io.github.kotlinmania.rustlang.core.result.Result
-import kotlin.experimental.or
-import kotlin.experimental.xor
 
 // This module defines the internal core time data types.
 //
@@ -147,10 +140,10 @@ public open class IDateTime(
         })
 
     public open fun checkedAddSeconds(seconds: Int): Result<IDateTime, Error> {
-        val daySecond = when (val tryResult = ((this.time.toSecond().second).checkedAdd(seconds)?.let { Result.Ok<Int, Error>(it) } ?: Result.Err<Int, Error>(err("adding `{seconds}s` to datetime overflowed")))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<IDateTime, Error>(tryResult.errValue()) }
+        val daySecond = when (val tryResult = ((this.time.toSecond().second).checkedAdd(seconds)?.let { Result.Ok<Int, Error>(it) } ?: Result.Err<Int, Error>(err("adding `{seconds}s` to datetime overflowed")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<IDateTime, Error>(tryResult.errValue()) }
         val days = daySecond.divEuclid(86400)
         val second = daySecond.remEuclid(86400)
-        val date = when (val tryResult = this.date.checkedAddDays(days)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<IDateTime, Error>(tryResult.errValue()) }
+        val date = when (val tryResult = this.date.checkedAddDays(days)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<IDateTime, Error>(tryResult.errValue()) }
         val time = ITimeSecond(second = second).toTime()
         return Result.Ok<IDateTime, Error>(IDateTime(date = date, time = time))
     }
@@ -177,15 +170,31 @@ public open class IEpochDay(
      * Ref: <https://github.com/cassioneri/eaf/blob/684d3cc32d14eee371d0abe4f683d6d6a49ed5c1/algorithms/neriSchneider.hpp#L40C3-L40C34>
      */
     public open fun toDate(): IDate {
-        val L: UInt = 400u * s
-        val year = Y.wrappingSub(L.toUInt()).wrappingAdd(J.toUInt()).toShort()
+        val S: UInt = 82u
+        val K: UInt = 719468u + 146097u * S
+        val L: UInt = 400u * S
+        val nU = this.epochDay.toUInt()
+        val n = nU.wrappingAdd(K)
+        val n1 = 4u * n + 3u
+        val c = n1 / 146097u
+        val nC = (n1 % 146097u) / 4u
+        val n2 = 4u * nC + 3u
+        val p2 = 2939745uL * (n2.toULong())
+        val z = (p2 / 4294967296uL).toUInt()
+        val nY = (p2 % 4294967296uL).toUInt() / 2939745u / 4u
+        val y = 100u * c + z
+        val n3 = 2141u * nY + 197913u
+        val m = n3 / 65536u
+        val d = (n3 % 65536u) / 2141u
+        val j = nY >= 306u
+        val year = y.wrappingSub(L).wrappingAdd(j.toUInt()).toShort()
         val month =
-            (if (J) {
-                M - 12u
+            (if (j) {
+                m - 12u
             } else {
-                M
+                m
             }).toByte()
-        val day = (D + 1u).toByte()
+        val day = (d + 1u).toByte()
         return IDate(year = year, month = month, day = day)
     }
 
@@ -209,10 +218,10 @@ public open class IEpochDay(
      */
     public open fun checkedAdd(amount: Int): Result<IEpochDay, Error> {
         val epochDay = this.epochDay
-        val sum = when (val tryResult = (epochDay.checkedAdd(amount)?.let { Result.Ok<Int, Error>(it) } ?: Result.Err<Int, Error>(err("adding `{amount}` to epoch day `{epoch_day}` overflowed i32")))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<IEpochDay, Error>(tryResult.errValue()) }
+        val sum = when (val tryResult = (epochDay.checkedAdd(amount)?.let { Result.Ok<Int, Error>(it) } ?: Result.Err<Int, Error>(err("adding `{amount}` to epoch day `{epoch_day}` overflowed i32")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<IEpochDay, Error>(tryResult.errValue()) }
         val ret = IEpochDay(epochDay = sum)
         if (!(IEpochDay.MIN <= ret && ret <= IEpochDay.MAX)) {
-            return Result.Err<IEpochDay, Error>(err("adding `{amount}` to epoch day `{epoch_day}` resulted in `{sum}`, which is not in the required epoch day range of `{min}..={max}`", min = IEpochDay.MIN.epochDay, max = IEpochDay.MAX.epochDay))
+            return err(err("adding `{amount}` to epoch day `{epoch_day}` resulted in `{sum}`, which is not in the required epoch day range of `{min}..={max}`", min = IEpochDay.MIN.epochDay, max = IEpochDay.MAX.epochDay))
         }
         return Result.Ok<IEpochDay, Error>(ret)
     }
@@ -241,14 +250,27 @@ public open class IDate(
      * Ref: https://github.com/cassioneri/eaf/blob/684d3cc32d14eee371d0abe4f683d6d6a49ed5c1/algorithms/neriSchneider.hpp#L83
      */
     public open fun toEpochDay(): IEpochDay {
+        val S: UInt = 82u
+        val K: UInt = 719468u + 146097u * S
+        val L: UInt = 400u * S
+        val year = this.year.toUInt()
         val month = this.month.toUInt()
+        val day = this.day.toUInt()
+        val j = month <= 2u
+        val y = year.wrappingAdd(L).wrappingSub(j.toUInt())
         val m =
-            if (J) {
+            if (j) {
                 month + 12u
             } else {
                 month
             }
-        val epochDay = N_U.toInt()
+        val d = day - 1u
+        val c = y / 100u
+        val yStar = 1461u * y / 4u - c + c / 4u
+        val mStar = (979 * m - 2919) / 32
+        val n = yStar + mStar + d
+        val nU = n.wrappingSub(K)
+        val epochDay = nU.toInt()
         return IEpochDay(epochDay = epochDay)
     }
 
@@ -268,24 +290,24 @@ public open class IDate(
      */
     public open fun nthWeekdayOfMonth(nth: Byte, weekday: IWeekday): Result<IDate, Error> {
         if (nth == 0.toByte() || !((-5).toByte() <= nth && nth <= 5.toByte())) {
-            return Result.Err<IDate, Error>(err("got nth weekday of `{nth}`, but must be non-zero and in range `-5..=5`"))
+            return err(err("got nth weekday of `{nth}`, but must be non-zero and in range `-5..=5`"))
         }
         return if (nth > 0.toByte()) {
             val firstWeekday = this.firstOfMonth().weekday()
             val diff = weekday.since(firstWeekday)
-            val day = diff + 1 + (nth - 1) * 7
+            val day = (diff + 1.toByte() + (nth - 1.toByte()) * 7.toByte()).toByte()
             IDate.tryNew(this.year, this.month, day)
         } else {
             val last = this.lastOfMonth()
             val lastWeekday = last.weekday()
             val diff1 = lastWeekday.since(weekday)
-            val day1 = last.day - diff1 - (nth.abs() - 1) * 7
+            val day1 = ((last.day - diff1).toByte() - (nth.abs() - 1.toByte()) * 7.toByte()).toByte()
             // Our math can go below 1 when nth is -5 and there is no "5th from
             // last" weekday in this month. Since this is outside the bounds
             // of `Day`, we can't let this boundary condition escape. So we
             // check it here.
             if (day1 < 1.toByte()) {
-                return Result.Err<IDate, Error>(err("day={day} is out of range for year={year} and month={month}, must be in range 1..={max_day}", year = this.year, month = this.month, maxDay = daysInMonth(this.year, this.month)))
+                return err(err("day={day} is out of range for year={year} and month={month}, must be in range 1..={max_day}", year = this.year, month = this.month, maxDay = daysInMonth(this.year, this.month)))
             }
             IDate.tryNew(this.year, this.month, day1)
         }
@@ -297,17 +319,17 @@ public open class IDate(
     public open fun yesterday(): Result<IDate, Error> {
         if (this.day == 1.toByte()) {
             if (this.month == 1.toByte()) {
-                val year = this.year - 1
+                val year = this.year - 1.toShort()
                 if (year <= (-10000).toShort()) {
-                    return Result.Err<IDate, Error>(err("returning yesterday for -9999-01-01 is not possible because it is less than Jiff's supported\n                         minimum date"))
+                    return err(err("returning yesterday for -9999-01-01 is not possible because it is less than Jiff's supported\n                         minimum date"))
                 }
                 return Result.Ok<IDate, Error>(IDate(year = year, month = 12, day = 31))
             }
-            val month = this.month - 1
+            val month = this.month - 1.toByte()
             val day = daysInMonth(this.year, month)
-            return Result.Ok<IDate, Error>(this.copy(month = month, day = day))
+            return Result.Ok<IDate, Error>(this.let { structBase0 -> IDate(year = structBase0.year, month = month, day = day) })
         }
-        return Result.Ok<IDate, Error>(this.copy(day = (this.day - 1).toByte()))
+        return Result.Ok<IDate, Error>(this.let { structBase1 -> IDate(year = structBase1.year, month = structBase1.month, day = (this.day - 1.toByte()).toByte()) })
     }
 
     /**
@@ -316,25 +338,25 @@ public open class IDate(
     public open fun tomorrow(): Result<IDate, Error> {
         if (this.day >= 28.toByte() && this.day == daysInMonth(this.year, this.month)) {
             if (this.month == 12.toByte()) {
-                val year = this.year + 1
+                val year = this.year + 1.toShort()
                 if (year >= 10000.toShort()) {
-                    return Result.Err<IDate, Error>(err("returning tomorrow for 9999-12-31 is not possible because it is greater than Jiff's supported\n                         maximum date"))
+                    return err(err("returning tomorrow for 9999-12-31 is not possible because it is greater than Jiff's supported\n                         maximum date"))
                 }
                 return Result.Ok<IDate, Error>(IDate(year = year, month = 1, day = 1))
             }
-            val month = this.month + 1
-            return Result.Ok<IDate, Error>(this.copy(month = month, day = 1))
+            val month = this.month + 1.toByte()
+            return Result.Ok<IDate, Error>(this.let { structBase2 -> IDate(year = structBase2.year, month = month, day = 1) })
         }
-        return Result.Ok<IDate, Error>(this.copy(day = (this.day + 1).toByte()))
+        return Result.Ok<IDate, Error>(this.let { structBase3 -> IDate(year = structBase3.year, month = structBase3.month, day = (this.day + 1.toByte()).toByte()) })
     }
 
     /**
      * Returns the year one year before this date.
      */
     public open fun prevYear(): Result<Short, Error> {
-        val year = this.year - 1
+        val year = this.year - 1.toShort()
         if (year <= (-10000).toShort()) {
-            return Result.Err<Short, Error>(err("returning previous year for {year:04}-{month:02}-{day:02} is not possible because it is less than Jiff's supported minimum date", year = this.year, month = this.month, day = this.day))
+            return err(err("returning previous year for {year:04}-{month:02}-{day:02} is not possible because it is less than Jiff's supported minimum date", year = this.year, month = this.month, day = this.day))
         }
         return Result.Ok<Short, Error>(year)
     }
@@ -343,9 +365,9 @@ public open class IDate(
      * Returns the year one year from this date.
      */
     public open fun nextYear(): Result<Short, Error> {
-        val year = this.year + 1
+        val year = this.year + 1.toShort()
         if (year >= 10000.toShort()) {
-            return Result.Err<Short, Error>(err("returning next year for {year:04}-{month:02}-{day:02} is not possible because it is greater than Jiff's supported maximum date", year = this.year, month = this.month, day = this.day))
+            return err(err("returning next year for {year:04}-{month:02}-{day:02} is not possible because it is greater than Jiff's supported maximum date", year = this.year, month = this.month, day = this.day))
         }
         return Result.Ok<Short, Error>(year)
     }
@@ -364,9 +386,9 @@ public open class IDate(
             }
         }
 
-    public open fun firstOfMonth(): IDate = this.copy(day = 1)
+    public open fun firstOfMonth(): IDate = this.let { structBase4 -> IDate(year = structBase4.year, month = structBase4.month, day = 1) }
 
-    public open fun lastOfMonth(): IDate = this.copy(day = daysInMonth(this.year, this.month))
+    public open fun lastOfMonth(): IDate = this.let { structBase5 -> IDate(year = structBase5.year, month = structBase5.month, day = daysInMonth(this.year, this.month)) }
 
     public companion object {
         public val MIN: IDate = IDate(year = (-9999).toShort(), month = 1, day = 1)
@@ -385,7 +407,7 @@ public open class IDate(
             if (day > 28.toByte()) {
                 val maxDay = daysInMonth(year, month)
                 if (day > maxDay) {
-                    return Result.Err<IDate, Error>(err("day={day} is out of range for year={year} and month={month}, must be in range 1..={max_day}"))
+                    return err(err("day={day} is out of range for year={year} and month={month}, must be in range 1..={max_day}"))
                 }
             }
             return Result.Ok<IDate, Error>(IDate(year = year, month = month, day = day))
@@ -401,19 +423,19 @@ public open class IDate(
          */
         public fun fromDayOfYear(year: Short, day: Short): Result<IDate, Error> {
             if (!(1.toShort() <= day && day <= 366.toShort())) {
-                return Result.Err<IDate, Error>(err("day-of-year={day} is out of range for year={year}, must be in range 1..={max_day}", maxDay = daysInYear(year)))
+                return err(err("day-of-year={day} is out of range for year={year}, must be in range 1..={max_day}", maxDay = daysInYear(year)))
             }
             val start = IDate(year = year, month = 1, day = 1).toEpochDay()
             val end =
-                when (val tryResult = start.checkedAdd(Int.from(day) - 1).mapErr({
+                when (val tryResult = start.checkedAdd(day.toInt() - 1).mapErr({
                     err("failed to find date for year={year} and day-of-year={day}: adding `{day}` to `{start}` overflows Jiff's range", start = start.epochDay)
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<IDate, Error>(tryResult.errValue()) }.toDate()
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<IDate, Error>(tryResult.errValue()) }.toDate()
             // If we overflowed into the next year, then `day` is too big.
             if (year != end.year) {
                 // Can only happen given day=366 and this is a leap year.
                 check(day == 366.toShort())
                 check(!isLeapYear(year))
-                return Result.Err<IDate, Error>(err("day-of-year={day} is out of range for year={year}, must be in range 1..={max_day}", maxDay = daysInYear(year)))
+                return err(err("day-of-year={day} is out of range for year={year}, must be in range 1..={max_day}", maxDay = daysInYear(year)))
             }
             return Result.Ok<IDate, Error>(end)
         }
@@ -430,7 +452,7 @@ public open class IDate(
         public fun fromDayOfYearNoLeap(year: Short, day: Short): Result<IDate, Error> {
             var day1 = day
             if (!(1.toShort() <= day1 && day1 <= 365.toShort())) {
-                return Result.Err<IDate, Error>(err("day-of-year={day} is out of range for year={year}, must be in range 1..=365"))
+                return err(err("day-of-year={day} is out of range for year={year}, must be in range 1..=365"))
             }
             if (day1 >= 60.toShort() && isLeapYear(year)) {
                 day1 += 1
@@ -550,7 +572,7 @@ public open class IWeekday(
      * Returns this weekday as an offset in the range `0 ..= 6` where
      * `0 = Monday`.
      */
-    public open fun toMondayZeroOffset(): Byte = (this.toMondayOneOffset() - 1).toByte()
+    public open fun toMondayZeroOffset(): Byte = (this.toMondayOneOffset() - 1.toByte()).toByte()
 
     /**
      * Returns this weekday as an offset in the range `1 ..= 7` where
@@ -558,7 +580,7 @@ public open class IWeekday(
      */
     public open fun toMondayOneOffset(): Byte = this.offset
 
-    public open fun since(other: IWeekday): Byte = (this.toMondayZeroOffset() - other.toMondayZeroOffset()).remEuclid(7.toByte())
+    public open fun since(other: IWeekday): Byte = ((this.toMondayZeroOffset() - other.toMondayZeroOffset()).toByte()).remEuclid(7.toByte())
 
     public companion object {
         /**
@@ -567,7 +589,7 @@ public open class IWeekday(
          */
         public fun fromMondayZeroOffset(offset: Byte): IWeekday {
             check(0.toByte() <= offset && offset <= 6.toByte())
-            return IWeekday.fromMondayOneOffset((offset + 1).toByte())
+            return IWeekday.fromMondayOneOffset((offset + 1.toByte()).toByte())
         }
 
         /**
@@ -585,7 +607,7 @@ public open class IWeekday(
          */
         public fun fromSundayZeroOffset(offset: Byte): IWeekday {
             check(0.toByte() <= offset && offset <= 6.toByte())
-            return IWeekday.fromMondayZeroOffset((offset - 1).remEuclid(7.toByte()))
+            return IWeekday.fromMondayZeroOffset((offset - 1.toByte()).remEuclid(7.toByte()))
         }
     }
 }
@@ -605,13 +627,13 @@ public sealed class IAmbiguousOffset {
  */
 public fun isLeapYear(year: Short): Boolean {
     // From: https://github.com/BurntSushi/jiff/pull/23
-    val d =
-        if (year % 25 != 0.toShort()) {
+    val d: Short =
+        if (year % 25.toShort() != 0.toShort()) {
             4
         } else {
             16
         }
-    return (year % d) == 0.toShort()
+    return ((year % d).toShort()) == 0.toShort()
 }
 
 /**

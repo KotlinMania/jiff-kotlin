@@ -1,37 +1,37 @@
 // port-lint: source timestamp.rs
 package io.github.kotlinmania.jiff.timestamp
 
-import io.github.kotlinmania.jiff.SystemTime
-import io.github.kotlinmania.jiff.civil.time.Time
 import io.github.kotlinmania.jiff.duration.Duration
 import io.github.kotlinmania.jiff.duration.SDuration
 import io.github.kotlinmania.jiff.error.Error
+import io.github.kotlinmania.jiff.error.context
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.fmt.StdFmtWrite
 import io.github.kotlinmania.jiff.fmt.strtime.Display
 import io.github.kotlinmania.jiff.fmt.strtime.parse
 import io.github.kotlinmania.jiff.fmt.temporal.DEFAULT_DATETIME_PARSER
 import io.github.kotlinmania.jiff.fmt.temporal.DateTimePrinter
-import io.github.kotlinmania.jiff.serde.Deserialize
-import io.github.kotlinmania.jiff.serde.Deserializer
-import io.github.kotlinmania.jiff.serde.Serialize
-import io.github.kotlinmania.jiff.serde.Serializer
-import io.github.kotlinmania.jiff.serde.de
 import io.github.kotlinmania.jiff.shared.util.itime.ITimestamp
 import io.github.kotlinmania.jiff.signedduration.SignedDuration
 import io.github.kotlinmania.jiff.span.Span
 import io.github.kotlinmania.jiff.span.SpanRound
 import io.github.kotlinmania.jiff.span.Unit
-import io.github.kotlinmania.jiff.tz.db
+import io.github.kotlinmania.jiff.tz.db.db
 import io.github.kotlinmania.jiff.tz.offset.Offset
 import io.github.kotlinmania.jiff.tz.timezone.TimeZone
+import io.github.kotlinmania.jiff.util.libm.signum
 import io.github.kotlinmania.jiff.util.rangeint.Composite
 import io.github.kotlinmania.jiff.util.rangeint.RInto
+import io.github.kotlinmania.jiff.util.rangeint.Ri128
+import io.github.kotlinmania.jiff.util.rangeint.Ri32
+import io.github.kotlinmania.jiff.util.rangeint.Ri64
 import io.github.kotlinmania.jiff.util.rangeint.composite
+import io.github.kotlinmania.jiff.util.rangeint.toRint
+import io.github.kotlinmania.jiff.util.rangeint.tryToRint
 import io.github.kotlinmania.jiff.util.rangeint.uncomposite
 import io.github.kotlinmania.jiff.util.round.increment.forTimestamp
 import io.github.kotlinmania.jiff.util.round.mode.RoundMode
-import io.github.kotlinmania.jiff.util.t.C
 import io.github.kotlinmania.jiff.util.t.FractionalMicrosecond
 import io.github.kotlinmania.jiff.util.t.FractionalMillisecond
 import io.github.kotlinmania.jiff.util.t.FractionalNanosecond
@@ -41,16 +41,21 @@ import io.github.kotlinmania.jiff.util.t.NANOS_PER_MICRO
 import io.github.kotlinmania.jiff.util.t.NANOS_PER_MILLI
 import io.github.kotlinmania.jiff.util.t.NANOS_PER_SECOND
 import io.github.kotlinmania.jiff.util.t.NoUnits
-import io.github.kotlinmania.jiff.util.t.NoUnits128
 import io.github.kotlinmania.jiff.util.t.UnixMicroseconds
 import io.github.kotlinmania.jiff.util.t.UnixMilliseconds
 import io.github.kotlinmania.jiff.util.t.UnixNanoseconds
 import io.github.kotlinmania.jiff.util.t.UnixSeconds
+import io.github.kotlinmania.jiff.util.t.c
 import io.github.kotlinmania.jiff.zoned.Zoned
 import io.github.kotlinmania.rustlang.core.I128
 import io.github.kotlinmania.rustlang.core.cmp.Ordering
-import io.github.kotlinmania.rustlang.core.cmp.max
+import io.github.kotlinmania.rustlang.core.cmp.Ordering.Equal
+import io.github.kotlinmania.rustlang.core.cmp.Ordering.Greater
+import io.github.kotlinmania.rustlang.core.cmp.Ordering.Less
+import io.github.kotlinmania.rustlang.core.cmp.cmp
+import io.github.kotlinmania.rustlang.core.convert.AsRef
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
+import io.github.kotlinmania.rustlang.core.fmt.precision
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.num.checkedSub
 import io.github.kotlinmania.rustlang.core.num.divCeil
@@ -60,9 +65,8 @@ import io.github.kotlinmania.rustlang.core.ops.arith.AddAssign
 import io.github.kotlinmania.rustlang.core.ops.arith.Sub
 import io.github.kotlinmania.rustlang.core.ops.arith.SubAssign
 import io.github.kotlinmania.rustlang.core.result.Result
+import io.github.kotlinmania.rustlang.core.slice.getUnchecked
 import io.github.kotlinmania.rustlang.core.time.Duration as UnsignedDuration
-
-public typealias Value = Timestamp
 
 /**
  * An instant in time represented as the number of nanoseconds since the Unix
@@ -85,20 +89,24 @@ public typealias Value = Timestamp
  * [std.str.FromStr] and [std.fmt.Display]:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Timestamp
  *
- * val ts: Timestamp = "2024-06-19 15:22:45-04".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
+ * val ts: Timestamp = when (val tryResult = "2024-06-19 15:22:45-04".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(ts.toString() == "2024-06-19T19:22:45Z")
+ * return Result.Ok(Unit)
  * ```
  *
  * A `Timestamp` can also be parsed from something that _contains_ a
  * timestamp, but with perhaps other data (such as a time zone):
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Timestamp
  *
- * val ts: Timestamp = "2024-06-19T15:22:45-04[America/NewYork]".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
+ * val ts: Timestamp = when (val tryResult = "2024-06-19T15:22:45-04[America/NewYork]".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(ts.toString() == "2024-06-19T19:22:45Z")
+ * return Result.Ok(Unit)
  * ```
  *
  * For more information on the specific format supported, see the
@@ -118,10 +126,12 @@ public typealias Value = Timestamp
  * component of `60`, then it is automatically constrained to `59`:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Timestamp
  *
- * val ts: Timestamp = "2016-12-31 23:59:60Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
+ * val ts: Timestamp = when (val tryResult = "2016-12-31 23:59:60Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(ts.toString() == "2016-12-31T23:59:59Z")
+ * return Result.Ok(Unit)
  * ```
  *
  * # Comparisons
@@ -131,11 +141,13 @@ public typealias Value = Timestamp
  * timestamp `ts2`, then `dt1<dt2`. For example:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Timestamp
  *
- * val ts1 = Timestamp.fromSecond(123456789).getOrElse { return Result.failure(it) }
- * val ts2 = Timestamp.fromSecond(123456790).getOrElse { return Result.failure(it) }
+ * val ts1 = when (val tryResult = Timestamp.fromSecond(123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val ts2 = when (val tryResult = Timestamp.fromSecond(123456790)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(ts1 < ts2)
+ * return Result.Ok(Unit)
  * ```
  *
  * # Arithmetic
@@ -155,12 +167,14 @@ public typealias Value = Timestamp
  * trait implementations. When the result overflows, a panic occurs.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Timestamp
  * import jiff.ToSpan
  *
- * val ts1: Timestamp = "2024-02-25T15:45Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
+ * val ts1: Timestamp = when (val tryResult = "2024-02-25T15:45Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val ts2 = ts1 - 24.hours()
  * check(ts2.toString() == "2024-02-24T15:45:00Z")
+ * return Result.Ok(Unit)
  * ```
  *
  * One can compute the span of time between two timestamps using either
@@ -168,13 +182,15 @@ public typealias Value = Timestamp
  * subtract two `Timestamp` values directly via a `Sub` trait implementation:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Timestamp
  * import jiff.ToSpan
  *
- * val ts1: Timestamp = "2024-05-03 23:30:00.123Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
- * val ts2: Timestamp = "2024-02-25 07Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
+ * val ts1: Timestamp = when (val tryResult = "2024-05-03 23:30:00.123Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val ts2: Timestamp = when (val tryResult = "2024-02-25 07Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // The default is to return spans with units no bigger than seconds.
  * check(ts1 - ts2 == 5934600.seconds().milliseconds(123).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * The `until` and `since` APIs are polymorphic and allow re-balancing and
@@ -183,30 +199,34 @@ public typealias Value = Timestamp
  * hours):
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Timestamp
  * import jiff.ToSpan
  * import jiff.Unit
  *
- * val ts1: Timestamp = "2024-05-03 23:30:00.123Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
- * val ts2: Timestamp = "2024-02-25 07Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
- * check(ts1.since(Pair(Unit.Hour, ts2)).getOrElse { return Result.failure(it) } == 1648.hours().minutes(30).milliseconds(123).fieldwise())
+ * val ts1: Timestamp = when (val tryResult = "2024-05-03 23:30:00.123Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val ts2: Timestamp = when (val tryResult = "2024-02-25 07Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = ts1.since(Pair(Unit.Hour, ts2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1648.hours().minutes(30).milliseconds(123).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * You can also round the span returned:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.Timestamp
  * import jiff.TimestampDifference
  * import jiff.ToSpan
  * import jiff.Unit
  *
- * val ts1: Timestamp = "2024-05-03 23:30:59.123Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
- * val ts2: Timestamp = "2024-05-02 07Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
- * check(ts1.since(TimestampDifference.new(ts2).smallest(Unit.Minute).largest(Unit.Hour)).getOrElse { return Result.failure(it) } == 40.hours().minutes(30).fieldwise())
+ * val ts1: Timestamp = when (val tryResult = "2024-05-03 23:30:59.123Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val ts2: Timestamp = when (val tryResult = "2024-05-02 07Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = ts1.since(TimestampDifference.new(ts2).smallest(Unit.Minute).largest(Unit.Hour))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 40.hours().minutes(30).fieldwise())
  * // `TimestampDifference` uses truncation as a rounding mode by default,
  * // but you can set the rounding mode to break ties away from zero:
- * check(ts1.since(TimestampDifference.new(ts2).smallest(Unit.Minute).largest(Unit.Hour).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) } == 40.hours().minutes(31).fieldwise())
+ * check(when (val tryResult = ts1.since(TimestampDifference.new(ts2).smallest(Unit.Minute).largest(Unit.Hour).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 40.hours().minutes(31).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * # Rounding timestamps
@@ -216,15 +236,17 @@ public typealias Value = Timestamp
  * showing how to round to the nearest third hour:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Timestamp
  * import jiff.TimestampRound
  * import jiff.Unit
  *
- * val ts: Timestamp = "2024-06-19 16:27:29.999999999Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
- * check(ts.round(TimestampRound.new().smallest(Unit.Hour).increment(3)).getOrElse { return Result.failure(it) } == "2024-06-19 15Z".parse<Timestamp>().getOrElse { return Result.failure(it) })
+ * val ts: Timestamp = when (val tryResult = "2024-06-19 16:27:29.999999999Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = ts.round(TimestampRound.new().smallest(Unit.Hour).increment(3))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = "2024-06-19 15Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
  * // Or alternatively, make use of the `From<(Unit, Long)> for TimestampRound`
  * // trait implementation:
- * check(ts.round(Pair(Unit.Hour, 3)).getOrElse { return Result.failure(it) }.toString() == "2024-06-19T15:00:00Z")
+ * check(when (val tryResult = ts.round(Pair(Unit.Hour, 3))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-06-19T15:00:00Z")
+ * return Result.Ok(Unit)
  * ```
  *
  * See [Timestamp.round] for more details.
@@ -245,24 +267,26 @@ public typealias Value = Timestamp
  * with two different offsets:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Timestamp
  *
  * // All we're doing here is attaching an offset to a civil datetime.
  * // There is no time zone information here, and thus there is no
  * // accounting for ambiguity due to daylight saving time transitions.
- * val beforeHourJump: Timestamp = "2024-03-10 02:30-04".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
- * val afterHourJump: Timestamp = "2024-03-10 02:30-05".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
+ * val beforeHourJump: Timestamp = when (val tryResult = "2024-03-10 02:30-04".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val afterHourJump: Timestamp = when (val tryResult = "2024-03-10 02:30-05".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // This shows the instant in time in UTC.
  * check(beforeHourJump.toString() == "2024-03-10T06:30:00Z")
  * check(afterHourJump.toString() == "2024-03-10T07:30:00Z")
  * // Now let's attach each instant to an `America / NewYork` time zone.
- * val zdtBefore = beforeHourJump.inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * val zdtAfter = afterHourJump.inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val zdtBefore = when (val tryResult = beforeHourJump.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdtAfter = when (val tryResult = afterHourJump.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // And now we can see that even though the original instant refers to
  * // the 2 o'clock hour, since that hour never existed on the clocks in
  * // `America / NewYork`, an instant with a time zone correctly adjusts.
  * check(zdtBefore.toString() == "2024-03-10T01:30:00-05:00[America/NewYork]")
  * check(zdtAfter.toString() == "2024-03-10T03:30:00-04:00[America/NewYork]")
+ * return Result.Ok(Unit)
  * ```
  *
  * In the example above, there is never a step that is incorrect or has an
@@ -287,10 +311,12 @@ public typealias Value = Timestamp
  * it only works if you know your current time zone offset:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Timestamp
  *
- * val ts: Timestamp = "2024-06-30 08:36-04".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
+ * val ts: Timestamp = when (val tryResult = "2024-06-30 08:36-04".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(ts.toString() == "2024-06-30T12:36:00Z")
+ * return Result.Ok(Unit)
  * ```
  *
  * The above happened to be the precise instant in time I wrote the example.
@@ -300,16 +326,18 @@ public typealias Value = Timestamp
  * timestamp:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.civil.date
  *
- * val clock = date(2024, 6, 30).at(8, 36, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val clock = when (val tryResult = date(2024, 6, 30).at(8, 36, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(clock.timestamp().toString() == "2024-06-30T12:36:00Z")
+ * return Result.Ok(Unit)
  * ```
  */
 public open class Timestamp(
     public var second: UnixSeconds,
     public var nanosecond: FractionalNanosecond,
-) : FromStr<Error>, Add<Span, Timestamp>, AddAssign<Span>, Sub<Span, Timestamp>, SubAssign<Span>, Serialize, Deserialize {
+) : Add<Span, Timestamp>, AddAssign<Span>, Sub<Span, Timestamp>, SubAssign<Span> {
     public open fun clone(): Timestamp = Timestamp(second, nanosecond)
 
     /**
@@ -321,16 +349,18 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
-     * val ts = Timestamp.new(5, 123456789).getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = Timestamp.new(5, 123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts.asSecond() == 5)
-     * val ts1 = Timestamp.new(5, 999999999).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = Timestamp.new(5, 999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.asSecond() == 5)
-     * val ts2 = Timestamp.new(-5, -123456789).getOrElse { return Result.failure(it) }
+     * val ts2 = when (val tryResult = Timestamp.new(-5, -123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts2.asSecond() == -5)
-     * val ts3 = Timestamp.new(-5, -999999999).getOrElse { return Result.failure(it) }
+     * val ts3 = when (val tryResult = Timestamp.new(-5, -999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts3.asSecond() == -5)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun asSecond(): Long = this.asSecondRanged().get()
@@ -346,16 +376,18 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
-     * val ts = Timestamp.new(5, 123456789).getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = Timestamp.new(5, 123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts.asMillisecond() == 5123)
-     * val ts1 = Timestamp.new(5, 999999999).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = Timestamp.new(5, 999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.asMillisecond() == 5999)
-     * val ts2 = Timestamp.new(-5, -123456789).getOrElse { return Result.failure(it) }
+     * val ts2 = when (val tryResult = Timestamp.new(-5, -123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts2.asMillisecond() == -5123)
-     * val ts3 = Timestamp.new(-5, -999999999).getOrElse { return Result.failure(it) }
+     * val ts3 = when (val tryResult = Timestamp.new(-5, -999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts3.asMillisecond() == -5999)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun asMillisecond(): Long = this.asMillisecondRanged().get()
@@ -371,16 +403,18 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
-     * val ts = Timestamp.new(5, 123456789).getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = Timestamp.new(5, 123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts.asMicrosecond() == 5123456)
-     * val ts1 = Timestamp.new(5, 999999999).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = Timestamp.new(5, 999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.asMicrosecond() == 5999999)
-     * val ts2 = Timestamp.new(-5, -123456789).getOrElse { return Result.failure(it) }
+     * val ts2 = when (val tryResult = Timestamp.new(-5, -123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts2.asMicrosecond() == -5123456)
-     * val ts3 = Timestamp.new(-5, -999999999).getOrElse { return Result.failure(it) }
+     * val ts3 = when (val tryResult = Timestamp.new(-5, -999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts3.asMicrosecond() == -5999999)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun asMicrosecond(): Long = this.asMicrosecondRanged().get()
@@ -397,16 +431,18 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
-     * val ts = Timestamp.new(5, 123456789).getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = Timestamp.new(5, 123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts.asNanosecond() == 5123456789)
-     * val ts1 = Timestamp.new(5, 999999999).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = Timestamp.new(5, 999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.asNanosecond() == 5999999999)
-     * val ts2 = Timestamp.new(-5, -123456789).getOrElse { return Result.failure(it) }
+     * val ts2 = when (val tryResult = Timestamp.new(-5, -123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts2.asNanosecond() == -5123456789)
-     * val ts3 = Timestamp.new(-5, -999999999).getOrElse { return Result.failure(it) }
+     * val ts3 = when (val tryResult = Timestamp.new(-5, -999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts3.asNanosecond() == -5999999999)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun asNanosecond(): I128 = this.asNanosecondRanged().get()
@@ -425,16 +461,18 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
-     * val ts = Timestamp.new(5, 123456789).getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = Timestamp.new(5, 123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts.subsecMillisecond() == 123)
-     * val ts1 = Timestamp.new(5, 999999999).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = Timestamp.new(5, 999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.subsecMillisecond() == 999)
-     * val ts2 = Timestamp.new(-5, -123456789).getOrElse { return Result.failure(it) }
+     * val ts2 = when (val tryResult = Timestamp.new(-5, -123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts2.subsecMillisecond() == -123)
-     * val ts3 = Timestamp.new(-5, -999999999).getOrElse { return Result.failure(it) }
+     * val ts3 = when (val tryResult = Timestamp.new(-5, -999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts3.subsecMillisecond() == -999)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun subsecMillisecond(): Int = this.subsecMillisecondRanged().get()
@@ -453,16 +491,18 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
-     * val ts = Timestamp.new(5, 123456789).getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = Timestamp.new(5, 123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts.subsecMicrosecond() == 123456)
-     * val ts1 = Timestamp.new(5, 999999999).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = Timestamp.new(5, 999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.subsecMicrosecond() == 999999)
-     * val ts2 = Timestamp.new(-5, -123456789).getOrElse { return Result.failure(it) }
+     * val ts2 = when (val tryResult = Timestamp.new(-5, -123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts2.subsecMicrosecond() == -123456)
-     * val ts3 = Timestamp.new(-5, -999999999).getOrElse { return Result.failure(it) }
+     * val ts3 = when (val tryResult = Timestamp.new(-5, -999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts3.subsecMicrosecond() == -999999)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun subsecMicrosecond(): Int = this.subsecMicrosecondRanged().get()
@@ -477,16 +517,18 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
-     * val ts = Timestamp.new(5, 123456789).getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = Timestamp.new(5, 123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts.subsecNanosecond() == 123456789)
-     * val ts1 = Timestamp.new(5, 999999999).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = Timestamp.new(5, 999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.subsecNanosecond() == 999999999)
-     * val ts2 = Timestamp.new(-5, -123456789).getOrElse { return Result.failure(it) }
+     * val ts2 = when (val tryResult = Timestamp.new(-5, -123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts2.subsecNanosecond() == -123456789)
-     * val ts3 = Timestamp.new(-5, -999999999).getOrElse { return Result.failure(it) }
+     * val ts3 = when (val tryResult = Timestamp.new(-5, -999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts3.subsecNanosecond() == -999999999)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun subsecNanosecond(): Int = this.subsecNanosecondRanged().get()
@@ -497,12 +539,14 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.Timestamp
      *
      * check(Timestamp.UNIX_EPOCH.asDuration() == SignedDuration.ZERO)
-     * check(Timestamp.new(5, 123456789).getOrElse { return Result.failure(it) }.asDuration() == SignedDuration.new(5, 123456789))
-     * check(Timestamp.new(-5, -123456789).getOrElse { return Result.failure(it) }.asDuration() == SignedDuration.new(-5, -123456789))
+     * check(when (val tryResult = Timestamp.new(5, 123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.asDuration() == SignedDuration.new(5, 123456789))
+     * check(when (val tryResult = Timestamp.new(-5, -123456789)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.asDuration() == SignedDuration.new(-5, -123456789))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun asDuration(): SignedDuration = SignedDuration.fromTimestamp(this)
@@ -526,18 +570,20 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
-     * val ts = Timestamp.new(5, -999999999).getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = Timestamp.new(5, -999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts.signum() == 1)
      * // The mixed signs were normalized away!
      * check(ts.asSecond() == 4)
      * check(ts.subsecNanosecond() == 1)
      * // The same applies for negative timestamps.
-     * val ts1 = Timestamp.new(-5, 999999999).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = Timestamp.new(-5, 999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.signum() == -1)
      * check(ts1.asSecond() == -4)
      * check(ts1.subsecNanosecond() == -1)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun signum(): Byte =
@@ -594,22 +640,26 @@ public open class Timestamp(
      * zone:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
      * val ts = Timestamp.new(123456789, 0).unwrap()
-     * val zdt = ts.inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = ts.inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.toString() == "1973-11-29T16:33:09-05:00[America/NewYork]")
+     * return Result.Ok(Unit)
      * ```
      *
      * This can be used to answer questions like, "What time was it at the
      * Unix epoch in Tasmania?"
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
      * // Time zone database lookups are case insensitive!
-     * val zdt = Timestamp.UNIX_EPOCH.inTz("australia/tasmania").getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = Timestamp.UNIX_EPOCH.inTz("australia/tasmania")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(zdt.toString() == "1970-01-01T11:00:00+11:00[Australia/Tasmania]")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: errors
@@ -623,7 +673,7 @@ public open class Timestamp(
      * ```
      */
     public open fun inTz(timeZoneName: String): Result<Zoned, Error> {
-        val tz = when (val tryResult = db().get(timeZoneName)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
+        val tz = when (val tryResult = db().get(timeZoneName)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Zoned, Error>(tryResult.errValue()) }
         return Result.Ok<Zoned, Error>(this.toZoned(tz))
     }
 
@@ -652,9 +702,10 @@ public open class Timestamp(
      * import jiff.Timestamp
      * import jiff.tz
      * import jiff.tz.TimeZone
+     * import jiff.tz.offset
      *
      * val ts = Timestamp.new(123456789, 0).unwrap()
-     * val tz = TimeZone.fixed(tz.offset(-4))
+     * val tz = TimeZone.fixed(offset(-4))
      * val zdt = ts.toZoned(tz)
      * // A time zone annotation is still included in the printable version
      * // of the Zoned value, but it is fixed to a particular offset.
@@ -669,11 +720,12 @@ public open class Timestamp(
      * minutes, which is atypical.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.tz.TimeZone
      *
-     * val ts = Timestamp.new(123456789, 0).getOrElse { return Result.failure(it) }
-     * val tz = TimeZone.posix("NST3:30NDT,M3.2.0,M11.1.0").getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = Timestamp.new(123456789, 0)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val tz = when (val tryResult = TimeZone.posix("NST3:30NDT,M3.2.0,M11.1.0")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val zdt = ts.toZoned(tz)
      * // There isn't any agreed upon mechanism for transmitting a POSIX time
      * // zone string within an RFC 9557 TZ annotation, so Jiff just emits the
@@ -681,6 +733,7 @@ public open class Timestamp(
      * // (They are still in widespread use as an implementation detail of the
      * // IANA Time Zone Database however.)
      * check(zdt.toString() == "1973-11-29T18:03:09-03:30[-03:30]")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toZoned(tz: TimeZone): Zoned = Zoned.new(this, tz)
@@ -717,11 +770,13 @@ public open class Timestamp(
      * This shows how to add `5` hours to the Unix epoch:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.ToSpan
      *
-     * val ts = Timestamp.UNIX_EPOCH.checkedAdd(5.hours()).getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = Timestamp.UNIX_EPOCH.checkedAdd(5.hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts.toString() == "1970-01-01T05:00:00Z")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: negative spans are supported
@@ -730,11 +785,13 @@ public open class Timestamp(
      * as subtracting `5` hours from the Unix epoch.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.ToSpan
      *
-     * val ts = Timestamp.UNIX_EPOCH.checkedAdd(-5.hours()).getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = Timestamp.UNIX_EPOCH.checkedAdd(-5.hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts.toString() == "1969-12-31T19:00:00Z")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: available via addition operator
@@ -743,13 +800,15 @@ public open class Timestamp(
      * fails, it will result in a panic.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.ToSpan
      *
-     * val ts1 = Timestamp.new(2999999999, 0).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = Timestamp.new(2999999999, 0)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.toString() == "2065-01-24T05:19:59Z")
      * val ts2 = ts1 + 1.hour().minutes(30).nanoseconds(123)
      * check(ts2.toString() == "2065-01-24T06:49:59.000000123Z")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: error on overflow
@@ -772,16 +831,18 @@ public open class Timestamp(
      * `Timestamp`.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.Timestamp
-     * import std.time.Duration
      *
-     * val ts1 = Timestamp.new(2999999999, 0).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = Timestamp.new(2999999999, 0)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.toString() == "2065-01-24T05:19:59Z")
      * val dur = SignedDuration.new(60 * 60 + 30 * 60, 123)
-     * check(ts1.checkedAdd(dur).getOrElse { return Result.failure(it) }.toString() == "2065-01-24T06:49:59.000000123Z")
+     * check(when (val tryResult = ts1.checkedAdd(dur)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2065-01-24T06:49:59.000000123Z")
      * val dur1 = Duration.new(60 * 60 + 30 * 60, 123)
-     * check(ts1.checkedAdd(dur1).getOrElse { return Result.failure(it) }.toString() == "2065-01-24T06:49:59.000000123Z")
+     * check(when (val tryResult = ts1.checkedAdd(dur1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2065-01-24T06:49:59.000000123Z")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun checkedAdd(duration: TimestampArithmetic): Result<Timestamp, Error> {
@@ -794,7 +855,7 @@ public open class Timestamp(
             null -> {}
             else -> {
                 val err = matchVal
-                return Result.Err<Timestamp, Error>(err)
+                return err(err)
             }
         }
         if (span.isZero()) {
@@ -814,20 +875,20 @@ public open class Timestamp(
                     val sum =
                         when (val tryResult = timeSeconds.tryCheckedAdd("span", spanSeconds).withContext({
                             err("adding {span} to {self} overflowed")
-                        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+                        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
                     return Result.Ok<Timestamp, Error>(Timestamp.fromSecondRanged(sum))
                 }
             }
         }
         val timeNanos = this.asNanosecondRanged()
         val spanNanos = span.toInvariantNanoseconds()
-        val sum1 = when (val tryResult = timeNanos.tryCheckedAdd("span", spanNanos).withContext({ err("adding {span} to {self} overflowed") })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+        val sum1 = when (val tryResult = timeNanos.tryCheckedAdd("span", spanNanos).withContext({ err("adding {span} to {self} overflowed") })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
         return Result.Ok<Timestamp, Error>(Timestamp.fromNanosecondRanged(sum1))
     }
 
     public open fun checkedAddDuration(duration: SignedDuration): Result<Timestamp, Error> {
         val start = this.asDuration()
-        val end = when (val tryResult = (start.checkedAdd(duration)?.let { Result.Ok<Option, Error>(it) } ?: Result.Err<Option, Error>(err("overflow when adding {duration:?} to {self}")))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+        val end = when (val tryResult = (start.checkedAdd(duration)?.let { Result.Ok<SignedDuration, Error>(it) } ?: Result.Err<SignedDuration, Error>(err("overflow when adding {duration:?} to {self}")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
         return Timestamp.fromDuration(end)
     }
 
@@ -845,29 +906,33 @@ public open class Timestamp(
      * fails, it will result in a panic.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.Timestamp
      * import jiff.ToSpan
      *
-     * val ts1 = Timestamp.new(2999999999, 0).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = Timestamp.new(2999999999, 0)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.toString() == "2065-01-24T05:19:59Z")
      * val ts2 = ts1 - 1.hour().minutes(30).nanoseconds(123)
      * check(ts2.toString() == "2065-01-24T03:49:58.999999877Z")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: use with [SignedDuration] and [std.time.Duration]
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.Timestamp
-     * import std.time.Duration
      *
-     * val ts1 = Timestamp.new(2999999999, 0).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = Timestamp.new(2999999999, 0)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ts1.toString() == "2065-01-24T05:19:59Z")
      * val dur = SignedDuration.new(60 * 60 + 30 * 60, 123)
-     * check(ts1.checkedSub(dur).getOrElse { return Result.failure(it) }.toString() == "2065-01-24T03:49:58.999999877Z")
+     * check(when (val tryResult = ts1.checkedSub(dur)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2065-01-24T03:49:58.999999877Z")
      * val dur1 = Duration.new(60 * 60 + 30 * 60, 123)
-     * check(ts1.checkedSub(dur1).getOrElse { return Result.failure(it) }.toString() == "2065-01-24T03:49:58.999999877Z")
+     * check(when (val tryResult = ts1.checkedSub(dur1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2065-01-24T03:49:58.999999877Z")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun checkedSub(duration: TimestampArithmetic): Result<Timestamp, Error> {
@@ -890,15 +955,18 @@ public open class Timestamp(
      * This example shows that arithmetic saturates on overflow.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.Timestamp
      * import jiff.ToSpan
      *
-     * check(Timestamp.MAX == Timestamp.MAX.saturatingAdd(1.nanosecond()).getOrElse { return Result.failure(it) })
-     * check(Timestamp.MIN == Timestamp.MIN.saturatingAdd(-1.nanosecond()).getOrElse { return Result.failure(it) })
-     * check(Timestamp.MAX == Timestamp.UNIX_EPOCH.saturatingAdd(SignedDuration.MAX).getOrElse { return Result.failure(it) })
-     * check(Timestamp.MIN == Timestamp.UNIX_EPOCH.saturatingAdd(SignedDuration.MIN).getOrElse { return Result.failure(it) })
-     * check(Timestamp.MAX == Timestamp.UNIX_EPOCH.saturatingAdd(Duration.MAX).getOrElse { return Result.failure(it) })
+     * check(Timestamp.MAX == when (val tryResult = Timestamp.MAX.saturatingAdd(1.nanosecond())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * check(Timestamp.MIN == when (val tryResult = Timestamp.MIN.saturatingAdd(-1.nanosecond())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * check(Timestamp.MAX == when (val tryResult = Timestamp.UNIX_EPOCH.saturatingAdd(SignedDuration.MAX)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * check(Timestamp.MIN == when (val tryResult = Timestamp.UNIX_EPOCH.saturatingAdd(SignedDuration.MIN)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * check(Timestamp.MAX == when (val tryResult = Timestamp.UNIX_EPOCH.saturatingAdd(Duration.MAX)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun saturatingAdd(duration: TimestampArithmetic): Result<Timestamp, Error> {
@@ -920,15 +988,18 @@ public open class Timestamp(
      * This example shows that arithmetic saturates on overflow.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.Timestamp
      * import jiff.ToSpan
      *
-     * check(Timestamp.MIN == Timestamp.MIN.saturatingSub(1.nanosecond()).getOrElse { return Result.failure(it) })
-     * check(Timestamp.MAX == Timestamp.MAX.saturatingSub(-1.nanosecond()).getOrElse { return Result.failure(it) })
-     * check(Timestamp.MIN == Timestamp.UNIX_EPOCH.saturatingSub(SignedDuration.MAX).getOrElse { return Result.failure(it) })
-     * check(Timestamp.MAX == Timestamp.UNIX_EPOCH.saturatingSub(SignedDuration.MIN).getOrElse { return Result.failure(it) })
-     * check(Timestamp.MIN == Timestamp.UNIX_EPOCH.saturatingSub(Duration.MAX).getOrElse { return Result.failure(it) })
+     * check(Timestamp.MIN == when (val tryResult = Timestamp.MIN.saturatingSub(1.nanosecond())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * check(Timestamp.MAX == when (val tryResult = Timestamp.MAX.saturatingSub(-1.nanosecond())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * check(Timestamp.MIN == when (val tryResult = Timestamp.UNIX_EPOCH.saturatingSub(SignedDuration.MAX)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * check(Timestamp.MAX == when (val tryResult = Timestamp.UNIX_EPOCH.saturatingSub(SignedDuration.MIN)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * check(Timestamp.MIN == when (val tryResult = Timestamp.UNIX_EPOCH.saturatingSub(Duration.MAX)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun saturatingSub(duration: TimestampArithmetic): Result<Timestamp, Error> {
@@ -990,14 +1061,16 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.ToSpan
      *
-     * val earlier: Timestamp = "2006-08-24T22:30:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * val later: Timestamp = "2019-01-31 21:00:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * check(earlier.until(later).getOrElse { return Result.failure(it) } == 392509800.seconds().fieldwise())
+     * val earlier: Timestamp = when (val tryResult = "2006-08-24T22:30:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val later: Timestamp = when (val tryResult = "2019-01-31 21:00:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = earlier.until(later)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 392509800.seconds().fieldwise())
      * // Flipping the timestamps is fine, but you'll get a negative span.
-     * check(later.until(earlier).getOrElse { return Result.failure(it) } == -392509800.seconds().fieldwise())
+     * check(when (val tryResult = later.until(earlier)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == -392509800.seconds().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: using bigger units
@@ -1007,18 +1080,20 @@ public open class Timestamp(
      * trait implementation.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.ToSpan
      * import jiff.Unit
      *
-     * val ts1: Timestamp = "1995-12-07T03:24:30.000003500Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * val ts2: Timestamp = "2019-01-31 15:30:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
+     * val ts1: Timestamp = when (val tryResult = "1995-12-07T03:24:30.000003500Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val ts2: Timestamp = when (val tryResult = "2019-01-31 15:30:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // The default limits durations to using "seconds" as the biggest unit.
-     * val span = ts1.until(ts2).getOrElse { return Result.failure(it) }
+     * val span = when (val tryResult = ts1.until(ts2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span.toString() == "PT730641929.9999965S")
      * // But we can ask for units all the way up to hours.
-     * val span1 = ts1.until(Pair(Unit.Hour, ts2)).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = ts1.until(Pair(Unit.Hour, ts2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1.toString() == "PT202956H5M29.9999965S")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: rounding the result
@@ -1030,23 +1105,25 @@ public open class Timestamp(
      * in order to gain full configurability.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.TimestampDifference
      * import jiff.ToSpan
      * import jiff.Unit
      *
-     * val ts1: Timestamp = "1995-12-07 03:24:30.000003500Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * val ts2: Timestamp = "2019-01-31 15:30:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * val span = ts1.until(TimestampDifference.from(ts2).smallest(Unit.Second)).getOrElse { return Result.failure(it) }
+     * val ts1: Timestamp = when (val tryResult = "1995-12-07 03:24:30.000003500Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val ts2: Timestamp = when (val tryResult = "2019-01-31 15:30:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = ts1.until(TimestampDifference.from(ts2).smallest(Unit.Second))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span.toString() == "PT730641929S")
      * // We can combine smallest and largest units too!
-     * val span1 = ts1.until(TimestampDifference.from(ts2).smallest(Unit.Second).largest(Unit.Hour)).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = ts1.until(TimestampDifference.from(ts2).smallest(Unit.Second).largest(Unit.Hour))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1.toString() == "PT202956H5M29S")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun until(other: TimestampDifference): Result<Span, Error> {
         val args: TimestampDifference = other
-        val span = when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val span = when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return if (args.roundingMayChangeSpan()) {
             span.round(args.round)
         } else {
@@ -1069,17 +1146,19 @@ public open class Timestamp(
      * between any two possible timestamps, it will never panic.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.ToSpan
      *
-     * val earlier: Timestamp = "2006-08-24T22:30:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * val later: Timestamp = "2019-01-31 21:00:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
+     * val earlier: Timestamp = when (val tryResult = "2006-08-24T22:30:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val later: Timestamp = when (val tryResult = "2019-01-31 21:00:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(later - earlier == 392509800.seconds().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun since(other: TimestampDifference): Result<Span, Error> {
         val args: TimestampDifference = other
-        val span = -when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val span = -when (val tryResult = args.untilWithLargestUnit(this)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return if (args.roundingMayChangeSpan()) {
             span.round(args.round)
         } else {
@@ -1117,14 +1196,16 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.Timestamp
      *
-     * val earlier: Timestamp = "2006-08-24T22:30:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * val later: Timestamp = "2019-01-31 21:00:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
+     * val earlier: Timestamp = when (val tryResult = "2006-08-24T22:30:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val later: Timestamp = when (val tryResult = "2019-01-31 21:00:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(earlier.durationUntil(later) == SignedDuration.fromSecs(392509800))
      * // Flipping the timestamps is fine, but you'll get a negative span.
      * check(later.durationUntil(earlier) == SignedDuration.fromSecs(-392509800))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: difference with [Timestamp.until]
@@ -1143,24 +1224,27 @@ public open class Timestamp(
      * on `Timestamp` without a relative datetime:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.Span
      * import jiff.Timestamp
      *
-     * val ts1: Timestamp = "2024-02-28T00:00:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * val ts2: Timestamp = "2024-03-01T00:00:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
+     * val ts1: Timestamp = when (val tryResult = "2024-02-28T00:00:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val ts2: Timestamp = when (val tryResult = "2024-03-01T00:00:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val dur = ts1.durationUntil(ts2)
      * // Guaranteed to never fail because the duration
      * // between two civil times never exceeds the limits
      * // of a `Span`.
      * val span = Span.tryFrom(dur).unwrap()
-     * check("$span" == "172800s")
+     * check(RustAllocString.from("$span") == "172800s")
      * // Guaranteed to succeed and always return the original
      * // duration because the units are always hours or smaller,
      * // and thus uniform. This means a relative datetime is
      * // never required to do this conversion.
      * val dur1 = SignedDuration.tryFrom(span).unwrap()
      * check(dur1 == SignedDuration.fromSecs(172800))
+     * return Result.Ok(Unit)
      * ```
      *
      * This conversion guarantee also applies to [Timestamp.until] since it
@@ -1178,12 +1262,14 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.Timestamp
      *
-     * val earlier: Timestamp = "2006-08-24T22:30:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * val later: Timestamp = "2019-01-31 21:00:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
+     * val earlier: Timestamp = when (val tryResult = "2006-08-24T22:30:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val later: Timestamp = when (val tryResult = "2019-01-31 21:00:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(later.durationSince(earlier) == SignedDuration.fromSecs(392509800))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun durationSince(other: Timestamp): SignedDuration = SignedDuration.timestampUntil(other, this)
@@ -1228,13 +1314,15 @@ public open class Timestamp(
      * manually.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.Unit
      *
-     * val ts: Timestamp = "2024-06-19 15:30:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * check(ts.round(Unit.Hour).getOrElse { return Result.failure(it) }.toString() == "2024-06-19T16:00:00Z")
-     * val ts1: Timestamp = "2024-06-19 15:29:59Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * check(ts1.round(Unit.Hour).getOrElse { return Result.failure(it) }.toString() == "2024-06-19T15:00:00Z")
+     * val ts: Timestamp = when (val tryResult = "2024-06-19 15:30:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = ts.round(Unit.Hour)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-06-19T16:00:00Z")
+     * val ts1: Timestamp = when (val tryResult = "2024-06-19 15:29:59Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = ts1.round(Unit.Hour)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-06-19T15:00:00Z")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: changing the rounding mode
@@ -1244,6 +1332,7 @@ public open class Timestamp(
      * [RoundMode.Trunc] can be used too:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Timestamp
      * import jiff.TimestampRound
@@ -1252,22 +1341,25 @@ public open class Timestamp(
      * // The default will round up to the next hour for any time past the
      * // 30 minute mark, but using truncation rounding will always round
      * // down.
-     * val ts: Timestamp = "2024-06-19 15:30:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * check(ts.round(TimestampRound.new().smallest(Unit.Hour).mode(RoundMode.Trunc)).getOrElse { return Result.failure(it) }.toString() == "2024-06-19T15:00:00Z")
+     * val ts: Timestamp = when (val tryResult = "2024-06-19 15:30:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = ts.round(TimestampRound.new().smallest(Unit.Hour).mode(RoundMode.Trunc))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-06-19T15:00:00Z")
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: rounding to the nearest 5 minute increment
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.Unit
      *
      * // rounds down
-     * val ts: Timestamp = "2024-06-19T15:27:29.999999999Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * check(ts.round(Pair(Unit.Minute, 5)).getOrElse { return Result.failure(it) }.toString() == "2024-06-19T15:25:00Z")
+     * val ts: Timestamp = when (val tryResult = "2024-06-19T15:27:29.999999999Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = ts.round(Pair(Unit.Minute, 5))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-06-19T15:25:00Z")
      * // rounds up
-     * val ts1: Timestamp = "2024-06-19T15:27:30Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * check(ts1.round(Pair(Unit.Minute, 5)).getOrElse { return Result.failure(it) }.toString() == "2024-06-19T15:30:00Z")
+     * val ts1: Timestamp = when (val tryResult = "2024-06-19T15:27:30Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = ts1.round(Pair(Unit.Minute, 5))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-06-19T15:30:00Z")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun round(options: TimestampRound): Result<Timestamp, Error> {
@@ -1291,16 +1383,18 @@ public open class Timestamp(
      * installation:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.ToSpan
      *
-     * val start: Timestamp = "2023-07-15 16:30:00-04".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * val end = start.checkedAdd(48.hours()).getOrElse { return Result.failure(it) }
-     * var scanTimes = mutableListOf()
+     * val start: Timestamp = when (val tryResult = "2023-07-15 16:30:00-04".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val end = when (val tryResult = start.checkedAdd(48.hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val scanTimes = Vec.new()
      * for (ts in start.series(5.hours()).takeWhile({ ts -> ts <= end })) {
-     *     scanTimes.add(ts)
+     *     scanTimes.push(ts)
      * }
-     * check(scanTimes == mutableListOf("2023-07-15 16:30:00-04:00".parse<Timestamp>().getOrElse { return Result.failure(it) }, "2023-07-15 21:30:00-04:00".parse<Timestamp>().getOrElse { return Result.failure(it) }, "2023-07-16 02:30:00-04:00".parse<Timestamp>().getOrElse { return Result.failure(it) }, "2023-07-16 07:30:00-04:00".parse<Timestamp>().getOrElse { return Result.failure(it) }, "2023-07-16 12:30:00-04:00".parse<Timestamp>().getOrElse { return Result.failure(it) }, "2023-07-16 17:30:00-04:00".parse<Timestamp>().getOrElse { return Result.failure(it) }, "2023-07-16 22:30:00-04:00".parse<Timestamp>().getOrElse { return Result.failure(it) }, "2023-07-17 03:30:00-04:00".parse<Timestamp>().getOrElse { return Result.failure(it) }, "2023-07-17 08:30:00-04:00".parse<Timestamp>().getOrElse { return Result.failure(it) }, "2023-07-17 13:30:00-04:00".parse<Timestamp>().getOrElse { return Result.failure(it) }))
+     * check(scanTimes == Vec.from(listOf(when (val tryResult = "2023-07-15 16:30:00-04:00".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, when (val tryResult = "2023-07-15 21:30:00-04:00".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, when (val tryResult = "2023-07-16 02:30:00-04:00".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, when (val tryResult = "2023-07-16 07:30:00-04:00".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, when (val tryResult = "2023-07-16 12:30:00-04:00".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, when (val tryResult = "2023-07-16 17:30:00-04:00".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, when (val tryResult = "2023-07-16 22:30:00-04:00".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, when (val tryResult = "2023-07-17 03:30:00-04:00".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, when (val tryResult = "2023-07-17 08:30:00-04:00".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }, when (val tryResult = "2023-07-17 13:30:00-04:00".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun series(period: Span): TimestampSeries = TimestampSeries.new(this, period)
@@ -1331,15 +1425,17 @@ public open class Timestamp(
      * in UTC:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.civil.date
      *
-     * val ts = Timestamp.fromSecond(86400).getOrElse { return Result.failure(it) }
+     * val ts = when (val tryResult = Timestamp.fromSecond(86400)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val string = ts.strftime("%a %b %e %I:%M:%S %p UTC %Y").toString()
      * check(string == "Fri Jan  2 12:00:00 AM UTC 1970")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun strftime(format: List<UByte>): Display = Display(fmt = format, tm = this.into())
+    public open fun strftime(format: List<UByte>): Display = Display(fmt = format, tm = BrokenDownTime.from((this)))
 
     /**
      * Format a `Timestamp` datetime into a string with the given offset.
@@ -1358,11 +1454,14 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.tz
+     * import jiff.tz.offset
      *
-     * val ts = Timestamp.fromSecond(1).getOrElse { return Result.failure(it) }
-     * check(ts.displayWithOffset(tz.offset(-5)).toString() == "1969-12-31T19:00:01-05:00")
+     * val ts = when (val tryResult = Timestamp.fromSecond(1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(ts.displayWithOffset(offset(-5)).toString() == "1969-12-31T19:00:01-05:00")
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun displayWithOffset(offset: Offset): TimestampDisplayWithOffset = TimestampDisplayWithOffset(timestamp = this, offset = offset)
@@ -1377,60 +1476,60 @@ public open class Timestamp(
     public open fun asSecondRanged(): UnixSeconds = this.second
 
     public open fun asMillisecondRanged(): UnixMilliseconds {
-        val second = NoUnits.rfrom(this.asSecondRanged())
-        val nanosecond = NoUnits.rfrom(this.subsecNanosecondRanged())
+        val second = Ri64.rfrom(this.asSecondRanged())
+        val nanosecond = Ri64.rfrom(this.subsecNanosecondRanged())
         // The minimum value of a timestamp has the fractional nanosecond set
         // to 0, but otherwise its minimum value is -999_999_999. So to avoid
         // a case where we return a ranged integer with a minimum value less
         // than the actual minimum, we clamp the fractional part to 0 when the
         // second value is the minimum.
         val (second1, nanosecond1) =
-            NoUnits.varyMany(listOf(second, nanosecond), { param0 ->
-                if (second == UnixSeconds.MIN_REPR && nanosecond < 0) {
-                    listOf(second, C(0).rinto())
+            Ri64.varyMany(listOf(second, nanosecond), { param0 ->
+                if (second == Ri64.MIN_REPR && nanosecond < 0) {
+                    listOf(second, c(0L).rinto())
                 } else {
                     listOf(second, nanosecond)
                 }
             })
-        return UnixMilliseconds.rfrom((second1 * MILLIS_PER_SECOND) + (nanosecond1.divCeil(NANOS_PER_MILLI)))
+        return Ri64.rfrom((second1 * MILLIS_PER_SECOND) + (nanosecond1.divCeil(NANOS_PER_MILLI)))
     }
 
     public open fun asMicrosecondRanged(): UnixMicroseconds {
-        val second = NoUnits.rfrom(this.asSecondRanged())
-        val nanosecond = NoUnits.rfrom(this.subsecNanosecondRanged())
+        val second = Ri64.rfrom(this.asSecondRanged())
+        val nanosecond = Ri64.rfrom(this.subsecNanosecondRanged())
         // The minimum value of a timestamp has the fractional nanosecond set
         // to 0, but otherwise its minimum value is -999_999_999. So to avoid
         // a case where we return a ranged integer with a minimum value less
         // than the actual minimum, we clamp the fractional part to 0 when the
         // second value is the minimum.
         val (second1, nanosecond1) =
-            NoUnits.varyMany(listOf(second, nanosecond), { param0 ->
-                if (second == UnixSeconds.MIN_REPR && nanosecond < 0) {
-                    listOf(second, C(0).rinto())
+            Ri64.varyMany(listOf(second, nanosecond), { param0 ->
+                if (second == Ri64.MIN_REPR && nanosecond < 0) {
+                    listOf(second, c(0L).rinto())
                 } else {
                     listOf(second, nanosecond)
                 }
             })
-        return UnixMicroseconds.rfrom((second1 * MICROS_PER_SECOND) + (nanosecond1.divCeil(NANOS_PER_MICRO)))
+        return Ri64.rfrom((second1 * MICROS_PER_SECOND) + (nanosecond1.divCeil(NANOS_PER_MICRO)))
     }
 
     public open fun asNanosecondRanged(): UnixNanoseconds {
-        val second = NoUnits128.rfrom(this.asSecondRanged())
-        val nanosecond = NoUnits128.rfrom(this.subsecNanosecondRanged())
+        val second = Ri128.rfrom(this.asSecondRanged())
+        val nanosecond = Ri128.rfrom(this.subsecNanosecondRanged())
         // The minimum value of a timestamp has the fractional nanosecond set
         // to 0, but otherwise its minimum value is -999_999_999. So to avoid
         // a case where we return a ranged integer with a minimum value less
         // than the actual minimum, we clamp the fractional part to 0 when the
         // second value is the minimum.
         val (second1, nanosecond1) =
-            NoUnits128.varyMany(listOf(second, nanosecond), { param0 ->
-                if (second == UnixSeconds.MIN_REPR && nanosecond < 0) {
-                    listOf(second, C(0).rinto())
+            Ri128.varyMany(listOf(second, nanosecond), { param0 ->
+                if (second == Ri64.MIN_REPR && nanosecond < 0) {
+                    listOf(second, c(0L).rinto())
                 } else {
                     listOf(second, nanosecond)
                 }
             })
-        return UnixNanoseconds.rfrom(second1 * NANOS_PER_SECOND + nanosecond1)
+        return Ri128.rfrom(second1 * NANOS_PER_SECOND + nanosecond1)
     }
 
     public open fun subsecMillisecondRanged(): FractionalMillisecond {
@@ -1459,20 +1558,21 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
-     * val ts = Timestamp.new(1123456789, 123000000).getOrElse { return Result.failure(it) }
-     * check("$ts" == "2005-08-07T23:19:49.123000Z")
+     * val ts = when (val tryResult = Timestamp.new(1123456789, 123000000)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$ts") == "2005-08-07T23:19:49.123000Z")
      * // Precision values greater than 9 are clamped to 9.
-     * check("$ts" == "2005-08-07T23:19:49.123000000Z")
+     * check(RustAllocString.from("$ts") == "2005-08-07T23:19:49.123000000Z")
      * // A precision of 0 implies the entire fractional
      * // component is always truncated.
-     * check("$ts" == "2005-08-07T23:19:49Z")
+     * check(RustAllocString.from("$ts") == "2005-08-07T23:19:49Z")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun fmt(f: StringBuilder) {
-        f.append((this).toString())
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append((this).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     /**
      * Converts a `Timestamp` datetime into a RFC 3339 compliant string.
@@ -1492,20 +1592,23 @@ public open class Timestamp(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      *
-     * val ts = Timestamp.new(1123456789, 123000000).getOrElse { return Result.failure(it) }
-     * check("$ts" == "2005-08-07T23:19:49.123000Z")
+     * val ts = when (val tryResult = Timestamp.new(1123456789, 123000000)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$ts") == "2005-08-07T23:19:49.123000Z")
      * // Precision values greater than 9 are clamped to 9.
-     * check("$ts" == "2005-08-07T23:19:49.123000000Z")
+     * check(RustAllocString.from("$ts") == "2005-08-07T23:19:49.123000000Z")
      * // A precision of 0 implies the entire fractional
      * // component is always truncated.
-     * check("$ts" == "2005-08-07T23:19:49Z")
+     * check(RustAllocString.from("$ts") == "2005-08-07T23:19:49Z")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun fmtDisplay(f: StringBuilder) {
-        val precision = f.precision().map({ p -> UByte.tryFrom(p).unwrapOr(UByte.MAX_VALUE) })
-        DateTimePrinter.new().precision(precision).printTimestamp(this, StdFmtWrite(f)).mapErr({ fmt.Error })
+    public open fun fmtDisplay(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
+        val precision = f.precision()?.let({ p -> UByte.tryFrom(p).unwrapOr(UByte.MAX_VALUE) })
+        return DateTimePrinter.new().precision(precision).printTimestamp(this, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
     }
 
     public open fun eq(rhs: Timestamp): Boolean = this.asSecondRanged().get() == rhs.asSecondRanged().get() && this.subsecNanosecondRanged().get() == rhs.subsecNanosecondRanged().get()
@@ -1539,7 +1642,7 @@ public open class Timestamp(
      * condition includes overflow and using a `Span` with non-zero units greater
      * than hours.
      */
-    public open fun addAssign(rhs: Span) {
+    public override fun addAssign(rhs: Span) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -1562,7 +1665,7 @@ public open class Timestamp(
      * condition includes overflow and using a `Span` with non-zero units greater
      * than hours.
      */
-    public open fun subAssign(rhs: Span) {
+    public override fun subAssign(rhs: Span) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
@@ -1595,7 +1698,7 @@ public open class Timestamp(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [Timestamp.checkedAdd].
      */
-    public open fun addAssign(rhs: SignedDuration) {
+    public override fun addAssign(rhs: SignedDuration) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -1617,7 +1720,7 @@ public open class Timestamp(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [Timestamp.checkedSub].
      */
-    public open fun subAssign(rhs: SignedDuration) {
+    public override fun subAssign(rhs: SignedDuration) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
@@ -1636,7 +1739,7 @@ public open class Timestamp(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [Timestamp.checkedAdd].
      */
-    public open fun addAssign(rhs: UnsignedDuration) {
+    public override fun addAssign(rhs: UnsignedDuration) {
         var selfMut = this
         selfMut = selfMut + rhs
     }
@@ -1655,12 +1758,26 @@ public open class Timestamp(
      * This uses checked arithmetic and panics on overflow. To handle overflow
      * without panics, use [Timestamp.checkedSub].
      */
-    public open fun subAssign(rhs: UnsignedDuration) {
+    public override fun subAssign(rhs: UnsignedDuration) {
         var selfMut = this
         selfMut = selfMut - rhs
     }
 
-    public open fun <S : Serializer> serialize(serializer: S): Result<Ok, Error> = serializer.collectStr(this)
+    public open operator fun compareTo(other: Timestamp): Int = when (this.cmp(other)) { Ordering.Less -> -1; Ordering.Greater -> 1; Ordering.Equal -> 0 }
+
+    public override operator fun plus(rhs: Span): Timestamp = this.add(rhs)
+
+    public override operator fun minus(rhs: Span): Timestamp = this.sub(rhs)
+
+    public override operator fun minus(rhs: Timestamp): Span = this.sub(rhs)
+
+    public override operator fun plus(rhs: SignedDuration): Timestamp = this.add(rhs)
+
+    public override operator fun minus(rhs: SignedDuration): Timestamp = this.sub(rhs)
+
+    public override operator fun plus(rhs: UnsignedDuration): Timestamp = this.add(rhs)
+
+    public override operator fun minus(rhs: UnsignedDuration): Timestamp = this.sub(rhs)
 
     public companion object {
         /**
@@ -1681,7 +1798,7 @@ public open class Timestamp(
          * check(dt == date(-9999, 1, 1).at(0, 0, 0, 0))
          * ```
          */
-        public val MIN: Timestamp = Timestamp(second = UnixSeconds.MIN_SELF, nanosecond = FractionalNanosecond.N(0))
+        public val MIN: Timestamp = Timestamp(second = Ri64.MIN_SELF, nanosecond = Ri32.N(0))
 
         /**
          * The maximum representable timestamp.
@@ -1701,7 +1818,7 @@ public open class Timestamp(
          * check(dt == date(9999, 12, 31).at(23, 59, 59, 999999999))
          * ```
          */
-        public val MAX: Timestamp = Timestamp(second = UnixSeconds.MAX_SELF, nanosecond = FractionalNanosecond.MAX_SELF)
+        public val MAX: Timestamp = Timestamp(second = Ri64.MAX_SELF, nanosecond = Ri32.MAX_SELF)
 
         /**
          * The Unix epoch represented as a timestamp.
@@ -1713,38 +1830,7 @@ public open class Timestamp(
          * epoch. A timestamp is negative if and only if it is less than the Unix
          * epoch.
          */
-        public val UNIX_EPOCH: Timestamp = Timestamp(second = UnixSeconds.N(0), nanosecond = FractionalNanosecond.N(0))
-
-        /**
-         * Returns the current system time as a timestamp.
-         *
-         * # Panics
-         *
-         * This panics if the system clock is set to a time value outside of the
-         * range `- 009999 - 01 - 01T00: 00: 00Z ..= 9999 - 12 - 31T11: 59: 59.999999999Z`. The
-         * justification here is that it is reasonable to expect the system clock
-         * to be set to a somewhat sane, if imprecise, value.
-         *
-         * If you want to get the current Unix time fallibly, use
-         * [Timestamp.tryFrom] with a `std.time.SystemTime` as input.
-         *
-         * This may also panic when `SystemTime.now()` itself panics. The most
-         * common context in which this happens is on the `wasm32 - unknown - unknown`
-         * target. If you're using that target in the context of the web (for
-         * example, via `wasm - pack`), and you're an application, then you should
-         * enable Jiff's `js` feature. This will automatically instruct Jiff in
-         * this very specific circumstance to execute JavaScript code to determine
-         * the current time from the web browser.
-         *
-         * # Example
-         *
-         * ```kotlin
-         * import jiff.Timestamp
-         *
-         * check(Timestamp.now() > Timestamp.UNIX_EPOCH)
-         * ```
-         */
-        public fun now(): Timestamp = Timestamp.tryFrom(SystemTime()).expect("system time is valid")
+        public val UNIX_EPOCH: Timestamp = Timestamp(second = Ri64.N(0), nanosecond = Ri32.N(0))
 
         /**
          * Creates a new instant in time represented as a timestamp.
@@ -1768,9 +1854,11 @@ public open class Timestamp(
          * Unix epoch:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.Timestamp
          *
-         * check(Timestamp.new(123456789, 0).getOrElse { return Result.failure(it) }.toString() == "1973-11-29T21:33:09Z")
+         * check(when (val tryResult = Timestamp.new(123456789, 0)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "1973-11-29T21:33:09Z")
+         * return Result.Ok(Unit)
          * ```
          *
          * # Example: normalized sign
@@ -1779,14 +1867,16 @@ public open class Timestamp(
          * their signs differ.
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.Timestamp
          *
-         * val ts = Timestamp.new(2, -999999999).getOrElse { return Result.failure(it) }
+         * val ts = when (val tryResult = Timestamp.new(2, -999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(ts.asSecond() == 1)
          * check(ts.subsecNanosecond() == 1)
-         * val ts1 = Timestamp.new(-2, 999999999).getOrElse { return Result.failure(it) }
+         * val ts1 = when (val tryResult = Timestamp.new(-2, 999999999)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(ts1.asSecond() == -1)
          * check(ts1.subsecNanosecond() == -1)
+         * return Result.Ok(Unit)
          * ```
          *
          * # Example: limits
@@ -1805,18 +1895,21 @@ public open class Timestamp(
          * minimal seconds:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.Timestamp
+         * import jiff.tz.Offset
          *
          * check(Timestamp.new(Timestamp.MIN.asSecond(), -1).isErr())
          * // But they can be positive!
-         * val oneNsMore = Timestamp.new(Timestamp.MIN.asSecond(), 1).getOrElse { return Result.failure(it) }
+         * val oneNsMore = when (val tryResult = Timestamp.new(Timestamp.MIN.asSecond(), 1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(oneNsMore.toString() == "-009999-01-02T01:59:59.000000001Z")
          * // Or, when combined with a minimal offset:
          * check(Offset.MIN.toDatetime(oneNsMore).toString() == "-009999-01-01T00:00:00.000000001")
+         * return Result.Ok(Unit)
          * ```
          */
         public fun new(second: Long, nanosecond: Int): Result<Timestamp, Error> {
-            return Timestamp.newRanged(when (val tryResult = UnixSeconds.tryNew("second", second)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }, when (val tryResult = FractionalNanosecond.tryNew("nanosecond", nanosecond)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) })
+            return Timestamp.newRanged(when (val tryResult = Ri64.tryNew("second", second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }, when (val tryResult = Ri32.tryNew("nanosecond", nanosecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) })
         }
 
         /**
@@ -1843,7 +1936,7 @@ public open class Timestamp(
         public fun constant(second: Long, nanosecond: Int): Timestamp {
             var second1 = second
             var nanosecond1 = nanosecond
-            if (second1 == UnixSeconds.MIN_REPR && nanosecond1 < 0) {
+            if (second1 == Ri64.MIN_REPR && nanosecond1 < 0) {
                 error("nanoseconds must be >=0 when seconds are minimal")
             }
             // We now normalize our seconds and nanoseconds such that they have
@@ -1852,7 +1945,7 @@ public open class Timestamp(
             //
             // But first, if we're already normalized, we're done!
             if (second1.signum().toByte() == nanosecond1.signum().toByte() || second1 == 0L || nanosecond1 == 0) {
-                return Timestamp(second = UnixSeconds.newUnchecked(second1), nanosecond = FractionalNanosecond.newUnchecked(nanosecond1))
+                return Timestamp(second = Ri64.newUnchecked(second1), nanosecond = Ri32.newUnchecked(nanosecond1))
             }
             if (second1 < 0L && nanosecond1 > 0) {
                 second1 += 1L
@@ -1861,7 +1954,7 @@ public open class Timestamp(
                 second1 -= 1L
                 nanosecond1 += NANOS_PER_SECOND.value().toInt()
             }
-            return Timestamp(second = UnixSeconds.newUnchecked(second1), nanosecond = FractionalNanosecond.newUnchecked(nanosecond1))
+            return Timestamp(second = Ri64.newUnchecked(second1), nanosecond = Ri32.newUnchecked(nanosecond1))
         }
 
         /**
@@ -1887,10 +1980,12 @@ public open class Timestamp(
          * before the Unix epoch:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.Timestamp
          *
-         * check(Timestamp.fromSecond(1).getOrElse { return Result.failure(it) }.toString() == "1970-01-01T00:00:01Z")
-         * check(Timestamp.fromSecond(-1).getOrElse { return Result.failure(it) }.toString() == "1969-12-31T23:59:59Z")
+         * check(when (val tryResult = Timestamp.fromSecond(1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "1970-01-01T00:00:01Z")
+         * check(when (val tryResult = Timestamp.fromSecond(-1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "1969-12-31T23:59:59Z")
+         * return Result.Ok(Unit)
          * ```
          *
          * # Example: saturating construction
@@ -1942,10 +2037,12 @@ public open class Timestamp(
          * and before the Unix epoch:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.Timestamp
          *
-         * check(Timestamp.fromMillisecond(1).getOrElse { return Result.failure(it) }.toString() == "1970-01-01T00:00:00.001Z")
-         * check(Timestamp.fromMillisecond(-1).getOrElse { return Result.failure(it) }.toString() == "1969-12-31T23:59:59.999Z")
+         * check(when (val tryResult = Timestamp.fromMillisecond(1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "1970-01-01T00:00:00.001Z")
+         * check(when (val tryResult = Timestamp.fromMillisecond(-1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "1969-12-31T23:59:59.999Z")
+         * return Result.Ok(Unit)
          * ```
          *
          * # Example: saturating construction
@@ -1972,7 +2069,7 @@ public open class Timestamp(
          * ```
          */
         public fun fromMillisecond(millisecond: Long): Result<Timestamp, Error> {
-            val millisecond1 = when (val tryResult = UnixMilliseconds.tryNew128("millisecond timestamp", millisecond)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+            val millisecond1 = when (val tryResult = Ri64.tryNew128("millisecond timestamp", millisecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
             return Result.Ok<Timestamp, Error>(Timestamp.fromMillisecondRanged(millisecond1))
         }
 
@@ -2000,10 +2097,12 @@ public open class Timestamp(
          * and before the Unix epoch:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.Timestamp
          *
-         * check(Timestamp.fromMicrosecond(1).getOrElse { return Result.failure(it) }.toString() == "1970-01-01T00:00:00.000001Z")
-         * check(Timestamp.fromMicrosecond(-1).getOrElse { return Result.failure(it) }.toString() == "1969-12-31T23:59:59.999999Z")
+         * check(when (val tryResult = Timestamp.fromMicrosecond(1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "1970-01-01T00:00:00.000001Z")
+         * check(when (val tryResult = Timestamp.fromMicrosecond(-1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "1969-12-31T23:59:59.999999Z")
+         * return Result.Ok(Unit)
          * ```
          *
          * # Example: saturating construction
@@ -2030,7 +2129,7 @@ public open class Timestamp(
          * ```
          */
         public fun fromMicrosecond(microsecond: Long): Result<Timestamp, Error> {
-            val microsecond1 = when (val tryResult = UnixMicroseconds.tryNew128("microsecond timestamp", microsecond)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+            val microsecond1 = when (val tryResult = Ri64.tryNew128("microsecond timestamp", microsecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
             return Result.Ok<Timestamp, Error>(Timestamp.fromMicrosecondRanged(microsecond1))
         }
 
@@ -2058,10 +2157,12 @@ public open class Timestamp(
          * and before the Unix epoch:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.Timestamp
          *
-         * check(Timestamp.fromNanosecond(1).getOrElse { return Result.failure(it) }.toString() == "1970-01-01T00:00:00.000000001Z")
-         * check(Timestamp.fromNanosecond(-1).getOrElse { return Result.failure(it) }.toString() == "1969-12-31T23:59:59.999999999Z")
+         * check(when (val tryResult = Timestamp.fromNanosecond(1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "1970-01-01T00:00:00.000000001Z")
+         * check(when (val tryResult = Timestamp.fromNanosecond(-1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "1969-12-31T23:59:59.999999999Z")
+         * return Result.Ok(Unit)
          * ```
          *
          * # Example: saturating construction
@@ -2088,7 +2189,7 @@ public open class Timestamp(
          * ```
          */
         public fun fromNanosecond(nanosecond: I128): Result<Timestamp, Error> {
-            val nanosecond1 = when (val tryResult = UnixNanoseconds.tryNew128("nanosecond timestamp", nanosecond)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+            val nanosecond1 = when (val tryResult = Ri128.tryNew128("nanosecond timestamp", nanosecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
             return Result.Ok<Timestamp, Error>(Timestamp.fromNanosecondRanged(nanosecond1))
         }
 
@@ -2113,15 +2214,17 @@ public open class Timestamp(
          * How one might construct a `Timestamp` from a `SystemTime`:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
+         * import io.github.kotlinmania.rustlang.std.time.SystemTime
          * import jiff.SignedDuration
          * import jiff.Timestamp
-         * import std.time.SystemTime
          *
          * val unixEpoch = SystemTime.UNIX_EPOCH
          * val now = SystemTime.now()
-         * val duration = SignedDuration.systemUntil(unixEpoch, now).getOrElse { return Result.failure(it) }
-         * val ts = Timestamp.fromDuration(duration).getOrElse { return Result.failure(it) }
+         * val duration = when (val tryResult = SignedDuration.systemUntil(unixEpoch, now)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * val ts = when (val tryResult = Timestamp.fromDuration(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(ts > Timestamp.UNIX_EPOCH)
+         * return Result.Ok(Unit)
          * ```
          *
          * Of course, one should just use [Timestamp.tryFrom] for this
@@ -2133,17 +2236,19 @@ public open class Timestamp(
          * This example shows how some of the boundary conditions are dealt with.
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.SignedDuration
          * import jiff.Timestamp
          *
          * // OK, we get the minimum timestamp supported by Jiff:
          * val duration = SignedDuration.new(-377705023201, 0)
-         * val ts = Timestamp.fromDuration(duration).getOrElse { return Result.failure(it) }
+         * val ts = when (val tryResult = Timestamp.fromDuration(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(ts == Timestamp.MIN)
          * // We use the minimum number of seconds, but even subtracting
          * // one more nanosecond after it will result in an error.
          * val duration1 = SignedDuration.new(-377705023201, -1)
          * check(Timestamp.fromDuration(duration1).unwrapErr().toString() == "parameter seconds and nanoseconds' with value -1 is not in the required range of 0..=1000000000")
+         * return Result.Ok(Unit)
          * ```
          *
          * # Example: saturating construction
@@ -2176,13 +2281,13 @@ public open class Timestamp(
             // already guarantees that its seconds and nanoseconds are "coherent."
             // That is, we know we can't have a negative second with a positive
             // nanosecond (or vice versa).
-            val second = when (val tryResult = UnixSeconds.tryNew("second", duration.asSecs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
-            val nanosecond = when (val tryResult = FractionalNanosecond.tryNew("nanosecond", duration.subsecNanos())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+            val second = when (val tryResult = Ri64.tryNew("second", duration.asSecs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+            val nanosecond = when (val tryResult = Ri32.tryNew("nanosecond", duration.subsecNanos())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
             // ... but we do have to check that the *combination* of seconds and
             // nanoseconds aren't out of bounds, which is possible even when both
             // are, on their own, legal values.
-            if (second == UnixSeconds.MIN_REPR && nanosecond < 0) {
-                return Result.Err<Timestamp, Error>(Error.range("seconds and nanoseconds", nanosecond, 0, 1000000000))
+            if (second == Ri64.MIN_REPR && nanosecond < 0) {
+                return err(Error.range("seconds and nanoseconds", nanosecond, 0, 1000000000))
             }
             return Result.Ok<Timestamp, Error>(Timestamp(second = second, nanosecond = nanosecond))
         }
@@ -2212,18 +2317,20 @@ public open class Timestamp(
          * This example shows how to parse a datetime string into a timestamp:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.Timestamp
          *
-         * val ts = Timestamp.strptime("%F %H:%M %:z", "2024-07-14 21:14 -04:00").getOrElse { return Result.failure(it) }
+         * val ts = when (val tryResult = Timestamp.strptime("%F %H:%M %:z", "2024-07-14 21:14 -04:00")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(ts.toString() == "2024-07-15T01:14:00Z")
+         * return Result.Ok(Unit)
          * ```
          */
         public fun strptime(format: AsRef<List<UByte>>, input: AsRef<List<UByte>>): Result<Timestamp, Error> = parse(format, input).andThen({ tm -> tm.toTimestamp() })
 
         public fun newRanged(second: RInto<UnixSeconds>, nanosecond: RInto<FractionalNanosecond>): Result<Timestamp, Error> {
             val (second1, nanosecond1) = Pair(second.rinto(), nanosecond.rinto())
-            if (second1 == UnixSeconds.MIN_REPR && nanosecond1 < 0) {
-                return Result.Err<Timestamp, Error>(Error.range("seconds and nanoseconds", nanosecond1, 0, 1000000000))
+            if (second1 == Ri64.MIN_REPR && nanosecond1 < 0) {
+                return err(Error.range("seconds and nanoseconds", nanosecond1, 0, 1000000000))
             }
             // We now normalize our seconds and nanoseconds such that they have
             // the same sign (or where one is zero). So for example, when given
@@ -2238,42 +2345,42 @@ public open class Timestamp(
             val (deltaSecond, deltaNanosecond) =
                 NoUnits.varyMany(listOf(second2, nanosecond2), { param0 ->
                     if (second2 < 0 && nanosecond2 > 0) {
-                        listOf(C(1), (-NANOS_PER_SECOND).rinto())
+                        listOf(c(1L), (-NANOS_PER_SECOND).rinto())
                     } else if (second2 > 0 && nanosecond2 < 0) {
-                        listOf(C(-1), NANOS_PER_SECOND.rinto())
+                        listOf(c(-1L), NANOS_PER_SECOND.rinto())
                     } else {
-                        listOf(C(0), C(0))
+                        listOf(c(0L), c(0L))
                     }
                 })
             return Result.Ok<Timestamp, Error>(Timestamp(second = (second2 + deltaSecond).rinto(), nanosecond = (nanosecond2 + deltaNanosecond).rinto()))
         }
 
-        public fun fromSecondRanged(second: UnixSeconds): Timestamp = Timestamp(second = second, nanosecond = FractionalNanosecond.N(0))
+        public fun fromSecondRanged(second: UnixSeconds): Timestamp = Timestamp(second = second, nanosecond = Ri32.N(0))
 
         public fun fromMillisecondRanged(millisecond: UnixMilliseconds): Timestamp {
-            val second = UnixSeconds.rfrom(millisecond.divCeil(MILLIS_PER_SECOND))
-            val nanosecond = FractionalNanosecond.rfrom(millisecond.remCeil(MILLIS_PER_SECOND) * NANOS_PER_MILLI)
+            val second = Ri64.rfrom(millisecond.divCeil(MILLIS_PER_SECOND))
+            val nanosecond = Ri32.rfrom(millisecond.remCeil(MILLIS_PER_SECOND) * NANOS_PER_MILLI)
             return Timestamp(second = second, nanosecond = nanosecond)
         }
 
         public fun fromMicrosecondRanged(microsecond: UnixMicroseconds): Timestamp {
-            val second = UnixSeconds.rfrom(microsecond.divCeil(MICROS_PER_SECOND))
-            val nanosecond = FractionalNanosecond.rfrom(microsecond.remCeil(MICROS_PER_SECOND) * NANOS_PER_MICRO)
+            val second = Ri64.rfrom(microsecond.divCeil(MICROS_PER_SECOND))
+            val nanosecond = Ri32.rfrom(microsecond.remCeil(MICROS_PER_SECOND) * NANOS_PER_MICRO)
             return Timestamp(second = second, nanosecond = nanosecond)
         }
 
         public fun fromNanosecondRanged(nanosecond: UnixNanoseconds): Timestamp {
-            val second = UnixSeconds.rfrom(nanosecond.divCeil(NANOS_PER_SECOND))
+            val second = Ri64.rfrom(nanosecond.divCeil(NANOS_PER_SECOND))
             val nanosecond1 = nanosecond.remCeil(NANOS_PER_SECOND).rinto()
             return Timestamp(second = second, nanosecond = nanosecond1)
         }
 
         public fun fromItimestamp(its: Composite<ITimestamp>): Result<Timestamp, Error> {
             val (second, nanosecond) = uncomposite(its, c, c, second, c, nanosecond)
-            return Result.Ok<Timestamp, Error>(Timestamp(second = when (val tryResult = second.tryToRint("unix-seconds")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }, nanosecond = nanosecond.toRint()))
+            return Result.Ok<Timestamp, Error>(Timestamp(second = when (val tryResult = second.tryToRint("unix-seconds")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }, nanosecond = nanosecond.toRint()))
         }
 
-        public fun fromItimestampConst(its: ITimestamp): Timestamp = Timestamp(second = UnixSeconds.newUnchecked(its.second), nanosecond = FractionalNanosecond.newUnchecked(its.nanosecond))
+        public fun fromItimestampConst(its: ITimestamp): Timestamp = Timestamp(second = Ri64.newUnchecked(its.second), nanosecond = Ri32.newUnchecked(its.nanosecond))
 
         public fun default(): Timestamp = Timestamp.UNIX_EPOCH
 
@@ -2282,39 +2389,6 @@ public open class Timestamp(
         public fun from(zdt: Zoned): Timestamp = zdt.timestamp()
 
         public fun fromZoned(zdt: Zoned): Timestamp = zdt.timestamp()
-
-        public fun tryFrom(systemTime: SystemTime): Result<Timestamp, Error> {
-            val unixEpoch = Time.SystemTime.UNIX_EPOCH
-            val dur = when (val tryResult = SignedDuration.systemUntil(unixEpoch, systemTime)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
-            return Timestamp.fromDuration(dur)
-        }
-
-        public fun <D : Deserializer> deserialize(deserializer: D): Result<Timestamp, Error> {
-            open class TimestampVisitor : de.Visitor {
-                public open fun expecting(f: StringBuilder) {
-                    f.append("a timestamp string")
-                }
-
-                public open fun <E : de.Error> visitBytes(value: List<UByte>): Result<Timestamp, E> = DEFAULT_DATETIME_PARSER.parseTimestamp(value).mapErr(de.Error::custom)
-
-                public open fun <E : de.Error> visitStr(value: String): Result<Timestamp, E> = this.visitBytes(value.encodeToByteArray().map { it.toUByte() })
-            }
-            return deserializer.deserializeStr(TimestampVisitor())
-        }
-    }
-}
-
-public fun fromSystemTime(time: Timestamp): SystemTime {
-    val unixEpoch = time.SystemTime.UNIX_EPOCH
-    val sdur = time.asDuration()
-    val dur = sdur.unsignedAbs()
-    // These are guaranteed to succeed because we assume that SystemTime
-    // uses at least 64 bits for the time, and our durations are capped via
-    // the range on UnixSeconds.
-    return if (sdur.isNegative()) {
-        (unixEpoch.checkedSub(dur) ?: error("duration too big (negative)"))
-    } else {
-        (unixEpoch.checkedAdd(dur) ?: error("duration too big (positive)"))
     }
 }
 
@@ -2336,17 +2410,22 @@ public fun fromSystemTime(time: Timestamp): SystemTime {
  * # Example
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Timestamp
  * import jiff.tz
+ * import jiff.tz.Offset
+ * import jiff.tz.offset
  *
- * val offset = tz.offset(-5)
- * val ts = Timestamp.new(1123456789, 123000000).getOrElse { return Result.failure(it) }
- * check("${ts.displayWithOffset(offset)}" == "2005-08-07T18:19:49.123000-05:00")
+ * val offset = offset(-5)
+ * val ts = when (val tryResult = Timestamp.new(1123456789, 123000000)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(RustAllocString.from("${ts.displayWithOffset(offset)}") == "2005-08-07T18:19:49.123000-05:00")
  * // Precision values greater than 9 are clamped to 9.
- * check("${ts.displayWithOffset(offset)}" == "2005-08-07T18:19:49.123000000-05:00")
+ * check(RustAllocString.from("${ts.displayWithOffset(offset)}") == "2005-08-07T18:19:49.123000000-05:00")
  * // A precision of 0 implies the entire fractional
  * // component is always truncated.
- * check("${ts.displayWithOffset(tz.Offset.UTC)}" == "2005-08-07T23:19:49+00:00")
+ * check(RustAllocString.from("${ts.displayWithOffset(Offset.UTC)}") == "2005-08-07T23:19:49+00:00")
+ * return Result.Ok(Unit)
  * ```
  */
 public open class TimestampDisplayWithOffset(
@@ -2355,9 +2434,9 @@ public open class TimestampDisplayWithOffset(
 ) {
     public open fun clone(): TimestampDisplayWithOffset = TimestampDisplayWithOffset(timestamp, offset)
 
-    public open fun fmt(f: StringBuilder) {
-        val precision = f.precision().map({ p -> UByte.tryFrom(p).unwrapOr(UByte.MAX_VALUE) })
-        DateTimePrinter.new().precision(precision).printTimestampWithOffset(this.timestamp, this.offset, StdFmtWrite(f)).mapErr({ fmt.Error })
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
+        val precision = f.precision()?.let({ p -> UByte.tryFrom(p).unwrapOr(UByte.MAX_VALUE) })
+        return DateTimePrinter.new().precision(precision).printTimestampWithOffset(this.timestamp, this.offset, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
     }
 
     public companion object
@@ -2418,15 +2497,17 @@ public open class TimestampSeries(
  * # Example
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.core.time.Duration
  * import jiff.SignedDuration
  * import jiff.Timestamp
  * import jiff.ToSpan
- * import std.time.Duration
  *
- * val ts: Timestamp = "2024-02-28T00:00:00Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
- * check(ts.checkedAdd(48.hours()).getOrElse { return Result.failure(it) } == "2024-03-01T00:00:00Z".parse().getOrElse { return Result.failure(it) })
- * check(ts.checkedAdd(SignedDuration.fromHours(48)).getOrElse { return Result.failure(it) } == "2024-03-01T00:00:00Z".parse().getOrElse { return Result.failure(it) })
- * check(ts.checkedAdd(Duration.fromSecs(48 * 60 * 60)).getOrElse { return Result.failure(it) } == "2024-03-01T00:00:00Z".parse().getOrElse { return Result.failure(it) })
+ * val ts: Timestamp = when (val tryResult = "2024-02-28T00:00:00Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = ts.checkedAdd(48.hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = "2024-03-01T00:00:00Z".parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * check(when (val tryResult = ts.checkedAdd(SignedDuration.fromHours(48))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = "2024-03-01T00:00:00Z".parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * check(when (val tryResult = ts.checkedAdd(Duration.fromSecs(48 * 60 * 60))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == when (val tryResult = "2024-03-01T00:00:00Z".parse()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+ * return Result.Ok(Unit)
  * ```
  */
 public open class TimestampArithmetic(
@@ -2435,7 +2516,7 @@ public open class TimestampArithmetic(
     public open fun clone(): TimestampArithmetic = TimestampArithmetic(duration)
 
     public open fun checkedAdd(ts: Timestamp): Result<Timestamp, Error> {
-        return when (val matchVal = when (val tryResult = this.duration.toSigned()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }) {
+        return when (val matchVal = when (val tryResult = this.duration.toSigned()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }) {
             is SDuration.Span -> {
                 val (span) = matchVal
                 ts.checkedAddSpan(span)
@@ -2457,7 +2538,7 @@ public open class TimestampArithmetic(
                         null -> {}
                         else -> {
                             val err = matchVal
-                            return Result.Err<Timestamp, Error>(err)
+                            return err(err)
                         }
                     }
                     ts.checkedAddSpan(span)
@@ -2477,7 +2558,7 @@ public open class TimestampArithmetic(
     }
 
     public open fun checkedNeg(): Result<TimestampArithmetic, Error> {
-        val duration = when (val tryResult = this.duration.checkedNeg()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<TimestampArithmetic, Error>(tryResult.errValue()) }
+        val duration = when (val tryResult = this.duration.checkedNeg()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<TimestampArithmetic, Error>(tryResult.errValue()) }
         return Result.Ok<TimestampArithmetic, Error>(TimestampArithmetic(duration = duration))
     }
 
@@ -2547,21 +2628,24 @@ public open class TimestampArithmetic(
  * nearest half-hour, with ties breaking away from zero.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.Timestamp
  * import jiff.TimestampDifference
  * import jiff.ToSpan
  * import jiff.Unit
  *
- * val ts1 = "2024-03-15 08:14:00.123456789Z".parse<Timestamp>().getOrElse { return Result.failure(it) }
- * val ts2 = "2024-03-22 15:00Z".parse<Timestamp>().getOrElse { return Result.failure(it) }
- * val span = ts1.until(TimestampDifference.new(ts2).smallest(Unit.Minute).largest(Unit.Hour).mode(RoundMode.HalfExpand).increment(30)).getOrElse { return Result.failure(it) }
- * check("$span" == "175h")
+ * val ts1 = when (val tryResult = "2024-03-15 08:14:00.123456789Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val ts2 = when (val tryResult = "2024-03-22 15:00Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val span = when (val tryResult = ts1.until(TimestampDifference.new(ts2).smallest(Unit.Minute).largest(Unit.Hour).mode(RoundMode.HalfExpand).increment(30))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(RustAllocString.from("$span") == "175h")
  * // One less minute, and because of the HalfExpand mode, the span would
  * // get rounded down.
- * val ts21 = "2024-03-22 14:59Z".parse<Timestamp>().getOrElse { return Result.failure(it) }
- * val span1 = ts1.until(TimestampDifference.new(ts21).smallest(Unit.Minute).largest(Unit.Hour).mode(RoundMode.HalfExpand).increment(30)).getOrElse { return Result.failure(it) }
+ * val ts21 = when (val tryResult = "2024-03-22 14:59Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val span1 = when (val tryResult = ts1.until(TimestampDifference.new(ts21).smallest(Unit.Minute).largest(Unit.Hour).mode(RoundMode.HalfExpand).increment(30))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(span1 == 174.hours().minutes(30).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  */
 public open class TimestampDifference(
@@ -2585,24 +2669,26 @@ public open class TimestampDifference(
      * than seconds.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Timestamp
      * import jiff.TimestampDifference
      * import jiff.ToSpan
      * import jiff.Unit
      *
-     * val ts1 = "2024-03-15 08:14:02.5001Z".parse<Timestamp>().getOrElse { return Result.failure(it) }
-     * val ts2 = "2024-03-15T08:16:03.0001Z".parse<Timestamp>().getOrElse { return Result.failure(it) }
-     * val span = ts1.until(TimestampDifference.new(ts2).smallest(Unit.Second).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = "2024-03-15 08:14:02.5001Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val ts2 = when (val tryResult = "2024-03-15T08:16:03.0001Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = ts1.until(TimestampDifference.new(ts2).smallest(Unit.Second).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span == 121.seconds().fieldwise())
      * // Because of the rounding mode, a small less-than-1-second increase in
      * // the first timestamp can change the result of rounding.
-     * val ts11 = "2024-03-15 08:14:02.5002Z".parse<Timestamp>().getOrElse { return Result.failure(it) }
-     * val span1 = ts11.until(TimestampDifference.new(ts2).smallest(Unit.Second).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) }
+     * val ts11 = when (val tryResult = "2024-03-15 08:14:02.5002Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span1 = when (val tryResult = ts11.until(TimestampDifference.new(ts2).smallest(Unit.Second).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1 == 120.seconds().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun smallest(unit: Unit): TimestampDifference = this.copy(round = this.round.smallest(unit))
+    public open fun smallest(unit: Unit): TimestampDifference = this.let { structBase0 -> TimestampDifference(timestamp = structBase0.timestamp, round = this.round.smallest(unit)) }
 
     /**
      * Set the largest units allowed in the span returned.
@@ -2624,18 +2710,21 @@ public open class TimestampDifference(
      * bigger than seconds.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.TimestampDifference
      * import jiff.ToSpan
      * import jiff.Unit
      *
-     * val ts1 = "2024-03-15 08:14Z".parse<Timestamp>().getOrElse { return Result.failure(it) }
-     * val ts2 = "2030-11-22 08:30Z".parse<Timestamp>().getOrElse { return Result.failure(it) }
-     * val span = ts1.until(TimestampDifference.new(ts2).largest(Unit.Second)).getOrElse { return Result.failure(it) }
-     * check("$span" == "211076160s")
+     * val ts1 = when (val tryResult = "2024-03-15 08:14Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val ts2 = when (val tryResult = "2030-11-22 08:30Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = ts1.until(TimestampDifference.new(ts2).largest(Unit.Second))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(RustAllocString.from("$span") == "211076160s")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun largest(unit: Unit): TimestampDifference = this.copy(round = this.round.largest(unit))
+    public open fun largest(unit: Unit): TimestampDifference = this.let { structBase1 -> TimestampDifference(timestamp = structBase1.timestamp, round = this.round.largest(unit)) }
 
     /**
      * Set the rounding mode.
@@ -2652,24 +2741,26 @@ public open class TimestampDifference(
      * This shows how to always round "up" towards positive infinity.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Timestamp
      * import jiff.TimestampDifference
      * import jiff.ToSpan
      * import jiff.Unit
      *
-     * val ts1 = "2024-03-15 08:10Z".parse<Timestamp>().getOrElse { return Result.failure(it) }
-     * val ts2 = "2024-03-15 08:11Z".parse<Timestamp>().getOrElse { return Result.failure(it) }
-     * val span = ts1.until(TimestampDifference.new(ts2).smallest(Unit.Hour).mode(RoundMode.Ceil)).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = "2024-03-15 08:10Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val ts2 = when (val tryResult = "2024-03-15 08:11Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = ts1.until(TimestampDifference.new(ts2).smallest(Unit.Hour).mode(RoundMode.Ceil))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Only one minute elapsed, but we asked to always round up!
      * check(span == 1.hour().fieldwise())
      * // Since `Ceil` always rounds toward positive infinity, the behavior
      * // flips for a negative span.
-     * val span1 = ts1.since(TimestampDifference.new(ts2).smallest(Unit.Hour).mode(RoundMode.Ceil)).getOrElse { return Result.failure(it) }
+     * val span1 = when (val tryResult = ts1.since(TimestampDifference.new(ts2).smallest(Unit.Hour).mode(RoundMode.Ceil))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span1 == 0.hour().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun mode(mode: RoundMode): TimestampDifference = this.copy(round = this.round.mode(mode))
+    public open fun mode(mode: RoundMode): TimestampDifference = this.let { structBase2 -> TimestampDifference(timestamp = structBase2.timestamp, round = this.round.mode(mode)) }
 
     /**
      * Set the rounding increment for the smallest unit.
@@ -2699,19 +2790,21 @@ public open class TimestampDifference(
      * 5 minute increment.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Timestamp
      * import jiff.TimestampDifference
      * import jiff.ToSpan
      * import jiff.Unit
      *
-     * val ts1 = "2024-03-15 08:19Z".parse<Timestamp>().getOrElse { return Result.failure(it) }
-     * val ts2 = "2024-03-15 12:52Z".parse<Timestamp>().getOrElse { return Result.failure(it) }
-     * val span = ts1.until(TimestampDifference.new(ts2).smallest(Unit.Minute).increment(5).mode(RoundMode.HalfExpand)).getOrElse { return Result.failure(it) }
+     * val ts1 = when (val tryResult = "2024-03-15 08:19Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val ts2 = when (val tryResult = "2024-03-15 12:52Z".parse<Timestamp>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val span = when (val tryResult = ts1.until(TimestampDifference.new(ts2).smallest(Unit.Minute).increment(5).mode(RoundMode.HalfExpand))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span.toString() == "PT275M")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun increment(increment: Long): TimestampDifference = this.copy(round = this.round.increment(increment))
+    public open fun increment(increment: Long): TimestampDifference = this.let { structBase3 -> TimestampDifference(timestamp = structBase3.timestamp, round = this.round.increment(increment)) }
 
     /**
      * Returns true if and only if this configuration could change the span
@@ -2726,9 +2819,9 @@ public open class TimestampDifference(
      */
     public open fun untilWithLargestUnit(t1: Timestamp): Result<Span, Error> {
         val t2 = this.timestamp
-        val largest = this.round.getLargest().unwrapOrElse({ this.round.getSmallest().max(Unit.Second) })
+        val largest = (this.round.getLargest() ?: this.round.getSmallest().max(Unit.Second))
         if (largest >= Unit.Day) {
-            return Result.Err<Span, Error>(err("unit {largest} is not supported when computing the difference between timestamps (must use units smaller than 'day')", largest = largest.singular()))
+            return err(err("unit {largest} is not supported when computing the difference between timestamps (must use units smaller than 'day')", largest = largest.singular()))
         }
         val nano1 = t1.asNanosecondRanged().withoutBounds()
         val nano2 = t2.asNanosecondRanged().withoutBounds()
@@ -2799,11 +2892,13 @@ public open class TimestampDifference(
  * This example shows how to round a timestamp to the nearest second:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Timestamp
  * import jiff.Unit
  *
- * val ts: Timestamp = "2024-06-20 16:24:59.5Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
- * check(ts.round(Unit.Second).getOrElse { return Result.failure(it) }.toString() == "2024-06-20T16:25:00Z")
+ * val ts: Timestamp = when (val tryResult = "2024-06-20 16:24:59.5Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = ts.round(Unit.Second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-06-20T16:25:00Z")
+ * return Result.Ok(Unit)
  * ```
  *
  * The above makes use of the fact that `Unit` implements
@@ -2813,19 +2908,21 @@ public open class TimestampDifference(
  * [RoundMode].
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.Timestamp
  * import jiff.TimestampRound
  * import jiff.Unit
  *
- * val ts: Timestamp = "2024-06-20 16:24:59.5Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
- * check(ts.round(TimestampRound.new().smallest(Unit.Second).mode(RoundMode.Trunc)).getOrElse { return Result.failure(it) }.toString() == "2024-06-20T16:24:59Z")
+ * val ts: Timestamp = when (val tryResult = "2024-06-20 16:24:59.5Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = ts.round(TimestampRound.new().smallest(Unit.Second).mode(RoundMode.Trunc))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-06-20T16:24:59Z")
+ * return Result.Ok(Unit)
  * ```
  */
 public open class TimestampRound(
-    public var smallest: Unit,
-    public var mode: RoundMode,
-    public var increment: Long,
+    internal var smallest: Unit,
+    internal var mode: RoundMode,
+    internal var increment: Long,
 ) {
     public open fun clone(): TimestampRound = TimestampRound(smallest, mode, increment)
 
@@ -2848,17 +2945,19 @@ public open class TimestampRound(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Timestamp
      * import jiff.TimestampRound
      * import jiff.Unit
      *
-     * val ts: Timestamp = "2024-06-20T03:25:30Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * check(ts.round(TimestampRound.new().smallest(Unit.Minute)).getOrElse { return Result.failure(it) }.toString() == "2024-06-20T03:26:00Z")
+     * val ts: Timestamp = when (val tryResult = "2024-06-20T03:25:30Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = ts.round(TimestampRound.new().smallest(Unit.Minute))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-06-20T03:26:00Z")
      * // Or, utilize the `From<Unit> for TimestampRound` impl:
-     * check(ts.round(Unit.Minute).getOrElse { return Result.failure(it) }.toString() == "2024-06-20T03:26:00Z")
+     * check(when (val tryResult = ts.round(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-06-20T03:26:00Z")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun smallest(unit: Unit): TimestampRound = this.copy(smallest = unit)
+    public open fun smallest(unit: Unit): TimestampRound = this.let { structBase4 -> TimestampRound(smallest = unit, mode = structBase4.mode, increment = structBase4.increment) }
 
     /**
      * Set the rounding mode.
@@ -2872,16 +2971,18 @@ public open class TimestampRound(
      * This shows how to always round timestamps up towards positive infinity.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Timestamp
      * import jiff.TimestampRound
      * import jiff.Unit
      *
-     * val ts: Timestamp = "2024-06-20 03:25:01Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * check(ts.round(TimestampRound.new().smallest(Unit.Minute).mode(RoundMode.Ceil)).getOrElse { return Result.failure(it) }.toString() == "2024-06-20T03:26:00Z")
+     * val ts: Timestamp = when (val tryResult = "2024-06-20 03:25:01Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = ts.round(TimestampRound.new().smallest(Unit.Minute).mode(RoundMode.Ceil))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-06-20T03:26:00Z")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun mode(mode: RoundMode): TimestampRound = this.copy(mode = mode)
+    public open fun mode(mode: RoundMode): TimestampRound = this.let { structBase5 -> TimestampRound(smallest = structBase5.smallest, mode = mode, increment = structBase5.increment) }
 
     /**
      * Set the rounding increment for the smallest unit.
@@ -2906,25 +3007,27 @@ public open class TimestampRound(
      * increment.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.Timestamp
      * import jiff.TimestampRound
      * import jiff.Unit
      *
-     * val ts: Timestamp = "2024-06-20 03:24:59Z".parse(Timestamp.parse).getOrElse { return Result.failure(it) }
-     * check(ts.round(Pair(Unit.Minute, 10)).getOrElse { return Result.failure(it) }.toString() == "2024-06-20T03:20:00Z")
+     * val ts: Timestamp = when (val tryResult = "2024-06-20 03:24:59Z".parse(Timestamp.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = ts.round(Pair(Unit.Minute, 10))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toString() == "2024-06-20T03:20:00Z")
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun increment(increment: Long): TimestampRound = this.copy(increment = increment)
+    public open fun increment(increment: Long): TimestampRound = this.let { structBase6 -> TimestampRound(smallest = structBase6.smallest, mode = structBase6.mode, increment = increment) }
 
     /**
      * Does the actual rounding.
      */
     public open fun round(timestamp: Timestamp): Result<Timestamp, Error> {
-        val increment = when (val tryResult = forTimestamp(this.smallest, this.increment)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
+        val increment = when (val tryResult = forTimestamp(this.smallest, this.increment)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Timestamp, Error>(tryResult.errValue()) }
         val nanosecond = timestamp.asNanosecondRanged().withoutBounds()
         val rounded = this.mode.roundByUnitInNanoseconds(nanosecond, this.smallest, increment)
-        val nanosecond1 = UnixNanoseconds.rfrom(rounded)
+        val nanosecond1 = Ri128.rfrom(rounded)
         return Result.Ok<Timestamp, Error>(Timestamp.fromNanosecondRanged(nanosecond1))
     }
 

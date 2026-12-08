@@ -1,6 +1,10 @@
 // port-lint: source util/borrow.rs
 package io.github.kotlinmania.jiff.util.borrow
 
+import io.github.kotlinmania.rustlang.core.fmt.Error
+import io.github.kotlinmania.rustlang.core.ops.deref.Deref
+import io.github.kotlinmania.rustlang.core.result.Result
+
 // This module re-exports a "dumb" version of `std.borrow.Cow`.
 //
 // It doesn't have any of the generic goodness and doesn't support dynamically
@@ -15,19 +19,17 @@ public sealed class DumbCow<T> {
 
     public open fun deref(): T =
         when (this) {
-            is DumbCow.Owned<*> -> {
-                val (t) = this as DumbCow.Owned<T>
+            is DumbCow.Owned -> {
+                val (t) = this
                 t
             }
-            is DumbCow.Borrowed<*> -> {
-                val (t1) = this as DumbCow.Borrowed<T>
+            is DumbCow.Borrowed -> {
+                val (t1) = this
                 t1
             }
         }
 
-    public open fun fmt(f: StringBuilder) {
-        f.append((Deref.deref(this)).toString())
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, Error> = run { f.append((Deref.deref(this)).toString()); Result.Ok<Unit, Error>(Unit) }
 }
 
 /**
@@ -36,7 +38,6 @@ public sealed class DumbCow<T> {
  * In core-only, the `Owned` variant doesn't exist.
  */
 public sealed class StringCow {
-    public data class Owned(public var value: String) : StringCow()
     public data class Borrowed(public var value: String) : StringCow()
 
     public fun rustEquals(other: StringCow): Boolean = this == other
@@ -50,42 +51,17 @@ public sealed class StringCow {
      */
     public open fun asStr(): String =
         when (this) {
-            is StringCow.Owned -> {
-                val (s) = this as StringCow.Owned<*>
+            is StringCow.Borrowed -> {
+                val (s) = this
                 s
-            }
-            is StringCow.Borrowed -> {
-                val (s1) = this as StringCow.Borrowed<*>
-                s1
-            }
-        }
-
-    /**
-     * Converts this cow into an "owned" variant, copying if necessary.
-     *
-     * If this cow is already an "owned" variant, then this is a no-op.
-     */
-    public open fun intoOwned(): StringCow =
-        when (this) {
-            is StringCow.Owned -> {
-                val (string) = this as StringCow.Owned<*>
-                StringCow.Owned(string)
-            }
-            is StringCow.Borrowed -> {
-                val (string1) = this as StringCow.Borrowed<*>
-                StringCow.Owned(string1.toString())
             }
         }
 
     public open fun deref(): String = this.asStr()
 
-    public open fun fmt(f: StringBuilder) {
-        f.append((this.asStr()).toString())
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, Error> = run { f.append(this.asStr()); Result.Ok<Unit, Error>(Unit) }
 
     public companion object {
-        public fun from(string: String): StringCow = StringCow.Owned(string)
-
-        public fun fromString(string: String): StringCow = StringCow.Borrowed(string)
+        public fun from(string: String): StringCow = StringCow.Borrowed(string)
     }
 }

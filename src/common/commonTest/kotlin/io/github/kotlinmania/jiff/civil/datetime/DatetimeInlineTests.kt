@@ -2,15 +2,55 @@
 package io.github.kotlinmania.jiff.civil.datetime
 
 import io.github.kotlinmania.jiff.civil.date
+import io.github.kotlinmania.jiff.civil.date.Date
+import io.github.kotlinmania.jiff.civil.datetime
+import io.github.kotlinmania.jiff.civil.time
+import io.github.kotlinmania.jiff.civil.time.Time
 import io.github.kotlinmania.jiff.span.Span
 import io.github.kotlinmania.jiff.span.Unit
-import io.github.kotlinmania.jiff.spanEq
+import io.github.kotlinmania.jiff.span.days
+import io.github.kotlinmania.jiff.span.hours
+import io.github.kotlinmania.jiff.span.microseconds
+import io.github.kotlinmania.jiff.span.milliseconds
+import io.github.kotlinmania.jiff.span.minutes
+import io.github.kotlinmania.jiff.span.month
+import io.github.kotlinmania.jiff.span.months
+import io.github.kotlinmania.jiff.span.nanoseconds
+import io.github.kotlinmania.jiff.span.seconds
+import io.github.kotlinmania.jiff.span.spanEq
+import io.github.kotlinmania.jiff.span.years
+import io.github.kotlinmania.jiff.util.round.mode.RoundMode
+import io.github.kotlinmania.quickcheck.Gen
+import io.github.kotlinmania.rustlang.core.io.cursor.Cursor
+import io.github.kotlinmania.rustlang.core.mem.UnresolvedTypeLayout
+import io.github.kotlinmania.rustlang.core.mem.sizeOf
+import io.github.kotlinmania.serdeyaml.fromReader
+import io.github.kotlinmania.serdeyaml.fromSlice
+import io.github.kotlinmania.serdeyaml.fromStr
 
-// Omitted quickcheck/rand property test items pending quickcheck-kotlin / rand-kotlin port (Hermes Kanban card 19971811).
+public fun arbitraryDateTime(g: Gen): DateTime {
+    val date = Date.arbitrary(g)
+    val time = Time.arbitrary(g)
+    return DateTime.fromParts(date, time)
+}
 
-// Omitted quickcheck/rand property test items pending quickcheck-kotlin / rand-kotlin port (Hermes Kanban card 19971811).
+public fun DateTime.shrink(): Iterator<DateTime> = Pair(this.date(), this.time()).shrink().map({ (date, time) -> DateTime.fromParts(date, time) })
 
 public class DatetimeInlineTests {
+    @kotlin.test.Test
+    public fun fromTemporalDocs() {
+        val dt = DateTime.fromParts(date(1995, 12, 7), time(3, 24, 30, 3500))
+        val got = dt.round(Unit.Hour).unwrap()
+        val expected = DateTime.fromParts(date(1995, 12, 7), time(3, 0, 0, 0))
+        check(got == expected)
+        val got1 = dt.round(Pair(Unit.Minute, 30)).unwrap()
+        val expected1 = DateTime.fromParts(date(1995, 12, 7), time(3, 30, 0, 0))
+        check(got1 == expected1)
+        val got2 = dt.round(DateTimeRound.new().smallest(Unit.Minute).increment(30L).mode(RoundMode.Floor)).unwrap()
+        val expected2 = DateTime.fromParts(date(1995, 12, 7), time(3, 0, 0, 0))
+        check(got2 == expected2)
+    }
+
     @kotlin.test.Test
     public fun since() {
         val later = date(2024, 5, 9).at(2, 0, 0, 0)
@@ -58,5 +98,33 @@ public class DatetimeInlineTests {
         spanEq(feb1.until(Pair(Unit.Month, mar1)).unwrap(), 1.month())
         spanEq(jan1.until(mar1).unwrap(), 60.days())
         spanEq(jan1.until(Pair(Unit.Month, mar1)).unwrap(), 2.months())
+    }
+
+    @kotlin.test.Test
+    public fun datetimeSize() {
+        run {
+            check(36 == sizeOf<DateTime>(typeLayoutT = UnresolvedTypeLayout<DateTime>()))
+        }
+    }
+
+    /**
+     * # `serde` deserializer compatibility test
+     *
+     * Serde YAML used to be unable to deserialize `jiff` types,
+     * as deserializing from bytes is not supported by the deserializer.
+     *
+     * - <https://github.com/BurntSushi/jiff/issues/138>
+     * - <https://github.com/BurntSushi/jiff/discussions/148>
+     */
+    @kotlin.test.Test
+    public fun civilDatetimeDeserializeYaml() {
+        val expected = datetime(2024, 10, 31, 16, 33, 53, 123456789)
+        val deserialized: DateTime = fromStr("2024-10-31 16:33:53.123456789").unwrap()
+        check(deserialized == expected)
+        val deserialized1: DateTime = fromSlice(("2024-10-31 16:33:53.123456789").encodeToByteArray().map { it.toUByte() }).unwrap()
+        check(deserialized1 == expected)
+        val cursor = Cursor.new("2024-10-31 16:33:53.123456789".encodeToByteArray())
+        val deserialized2: DateTime = fromReader(cursor).unwrap()
+        check(deserialized2 == expected)
     }
 }

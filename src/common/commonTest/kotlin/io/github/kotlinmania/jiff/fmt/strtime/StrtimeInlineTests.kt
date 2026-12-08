@@ -1,9 +1,15 @@
 package io.github.kotlinmania.jiff.fmt.strtime
 
+import io.github.kotlinmania.insta.assertDebugSnapshot
+import io.github.kotlinmania.insta.runtime.assertSnapshot
 import io.github.kotlinmania.jiff.civil.date
 import io.github.kotlinmania.jiff.civil.datetime.DateTime
+import io.github.kotlinmania.jiff.error.Error
 import io.github.kotlinmania.jiff.timestamp.Timestamp
 import io.github.kotlinmania.jiff.zoned.Zoned
+import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+import io.github.kotlinmania.rustlang.core.convert.AsRef
+import io.github.kotlinmania.rustlang.core.result.Result
 
 // Support for "printf"-style parsing and formatting.
 //
@@ -27,35 +33,41 @@ import io.github.kotlinmania.jiff.zoned.Zoned
 //
 // ```kotlin
 // import civil.Date
+// import io.github.kotlinmania.rustlang.core.result.Result
 //
-// val date = Date.strptime("%Y-%m-%d is a %A", "2024-07-15 is a Monday").getOrElse { return Result.failure(it) }
+// val date = when (val tryResult = Date.strptime("%Y-%m-%d is a %A", "2024-07-15 is a Monday")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
 // check(date.toString() == "2024-07-15")
 // // Leading zeros are optional for numbers in all cases:
-// val date1 = Date.strptime("%Y-%m-%d is a %A", "2024-07-15 is a Monday").getOrElse { return Result.failure(it) }
+// val date1 = when (val tryResult = Date.strptime("%Y-%m-%d is a %A", "2024-07-15 is a Monday")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
 // check(date1.toString() == "2024-07-15")
 // // Parsing does error checking! 2024-07-15 was not a Tuesday.
 // check(Date.strptime("%Y-%m-%d is a %A", "2024-07-15 is a Tuesday").isErr())
+// return Result.Ok(Unit)
 // ```
 //
 // And this shows how to format a zoned datetime with a time zone abbreviation:
 //
 // ```kotlin
+// import io.github.kotlinmania.rustlang.core.result.Result
 // import jiff.civil.date
 //
-// val zdt = date(2024, 7, 15).at(17, 30, 59, 0).inTz("Australia/Tasmania").getOrElse { return Result.failure(it) }
+// val zdt = when (val tryResult = date(2024, 7, 15).at(17, 30, 59, 0).inTz("Australia/Tasmania")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
 // // %-I instead of %I means no padding.
 // val string = zdt.strftime("%A, %B %d, %Y at %-I:%M%P %Z").toString()
 // check(string == "Monday, July 15, 2024 at 5:30pm AEST")
+// return Result.Ok(Unit)
 // ```
 //
 // Or parse a zoned datetime with an IANA time zone identifier:
 //
 // ```kotlin
 // import Zoned
+// import io.github.kotlinmania.rustlang.core.result.Result
 // import jiff.civil.date
 //
-// val zdt = Zoned.strptime("%A, %B %d, %Y at %-I:%M%P %:Q", "Monday, July 15, 2024 at 5:30pm Australia/Tasmania").getOrElse { return Result.failure(it) }
-// check(zdt == date(2024, 7, 15).at(17, 30, 0, 0).inTz("Australia/Tasmania").getOrElse { return Result.failure(it) })
+// val zdt = when (val tryResult = Zoned.strptime("%A, %B %d, %Y at %-I:%M%P %:Q", "Monday, July 15, 2024 at 5:30pm Australia/Tasmania")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+// check(zdt == when (val tryResult = date(2024, 7, 15).at(17, 30, 0, 0).inTz("Australia/Tasmania")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+// return Result.Ok(Unit)
 // ```
 //
 // # Usage
@@ -80,7 +92,7 @@ import io.github.kotlinmania.jiff.zoned.Zoned
 // import util.t
 //
 // val t = time(23, 59, 59, 0)
-// check(strtime.format("%Y", t).unwrapErr().toString() == "strftime formatting failed: %Y failed: requires date to format year")
+// check(jiff.fmt.strtime.format("%Y", t).unwrapErr().toString() == "strftime formatting failed: %Y failed: requires date to format year")
 // ```
 //
 // # Advice
@@ -91,10 +103,12 @@ import io.github.kotlinmania.jiff.zoned.Zoned
 // delimiters or spaces between components. For example, this is fine:
 //
 // ```kotlin
+// import io.github.kotlinmania.rustlang.core.result.Result
 // import jiff.fmt.strtime
 //
-// val date = strtime.parse("%Y%m%d", "20240715").getOrElse { return Result.failure(it) }.toDate().getOrElse { return Result.failure(it) }
+// val date = when (val tryResult = when (val tryResult = jiff.fmt.strtime.parse("%Y%m%d", "20240715")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
 // check(date.toString() == "2024-07-15")
+// return Result.Ok(Unit)
 // ```
 //
 // But this is ambiguous (is the year `999` or `9990`?):
@@ -102,7 +116,7 @@ import io.github.kotlinmania.jiff.zoned.Zoned
 // ```kotlin
 // import jiff.fmt.strtime
 //
-// check(strtime.parse("%Y%m%d", "9990715").isErr())
+// check(jiff.fmt.strtime.parse("%Y%m%d", "9990715").isErr())
 // ```
 //
 // In this case, since years greedily consume up to 4 digits by default, `9990`
@@ -113,14 +127,16 @@ import io.github.kotlinmania.jiff.zoned.Zoned
 // with a leading zero:
 //
 // ```kotlin
+// import io.github.kotlinmania.rustlang.core.result.Result
 // import jiff.fmt.strtime
 //
-// val date = strtime.parse("%Y%m%d", "09990715").getOrElse { return Result.failure(it) }.toDate().getOrElse { return Result.failure(it) }
+// val date = when (val tryResult = when (val tryResult = jiff.fmt.strtime.parse("%Y%m%d", "09990715")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.toDate()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
 // check(date.toString() == "0999-07-15")
 // // Indeed, the leading zero is written by default when
 // // formatting, since years are padded out to 4 digits
 // // by default:
 // check(date.strftime("%Y%m%d").toString() == "09990715")
+// return Result.Ok(Unit)
 // ```
 //
 // The main advice here is that these APIs can come in handy for ad hoc tasks that
@@ -247,6 +263,84 @@ import io.github.kotlinmania.jiff.zoned.Zoned
 // [ISO 8601 week-based]: https://en.wikipedia.org/wiki/IsoWeekDate
 // [icu]: https://docs.rs/icu
 // [jiff.icu]: https://docs.rs/jiff-icu
+
+/**
+ * Format the given broken down time using the format string given.
+ *
+ * See the [module documentation](self) for details on what's supported.
+ *
+ * This routine is like [BrokenDownTime.format], but may be more
+ * convenient to call. Also, it returns a `String` instead of accepting a
+ * [`fmt.Write`](Write) trait implementation to write to.
+ *
+ * Note that `brokenDownTime` can be _anything_ that can be converted into
+ * it. This includes, for example, [Zoned], [Timestamp], [DateTime],
+ * [Date] and [Time].
+ *
+ * # Errors
+ *
+ * This returns an error when formatting failed. Formatting can fail either
+ * because of an invalid format string, or if formatting requires a field in
+ * `BrokenDownTime` to be set that isn't. For example, trying to format a
+ * [DateTime] with the `% z` specifier will fail because a `DateTime` has no
+ * time zone or offset information associated with it.
+ *
+ * # Example
+ *
+ * This example shows how to format a `Zoned` into something resembling a RFC
+ * 2822 datetime:
+ *
+ * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import jiff.civil.date
+ * import jiff.fmt.strtime
+ *
+ * val zdt = when (val tryResult = date(2024, 7, 15).at(16, 24, 59, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val string = when (val tryResult = jiff.fmt.strtime.format("%a, %-d %b %Y %T %z", zdt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(string == "Mon, 15 Jul 2024 16:24:59 -0400")
+ * return Result.Ok(Unit)
+ * ```
+ *
+ * Of course, one should prefer using the [`fmt.rfc2822`](rfc2822)
+ * module, which contains a dedicated RFC 2822 printer.
+ *
+ * [RFC 2822]: https://datatracker.ietf.org/doc/html/rfc2822
+ *
+ * # Example: `date`-like output
+ *
+ * While the output of the Unix `date` command is likely locale specific,
+ * this is what it looks like on my system:
+ *
+ * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import jiff.civil.date
+ * import jiff.fmt.strtime
+ *
+ * val zdt = when (val tryResult = date(2024, 7, 15).at(16, 24, 59, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val string = when (val tryResult = jiff.fmt.strtime.format("%a %b %e %I:%M:%S %p %Z %Y", zdt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(string == "Mon Jul 15 04:24:59 PM EDT 2024")
+ * return Result.Ok(Unit)
+ * ```
+ *
+ * # Example: RFC 3339 compatible output with fractional seconds
+ *
+ * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import jiff.civil.date
+ * import jiff.fmt.strtime
+ *
+ * val zdt = when (val tryResult = date(2024, 7, 15).at(16, 24, 59, 123456789).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val string = when (val tryResult = jiff.fmt.strtime.format("%Y-%m-%dT%H:%M:%S%.f%:z", zdt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(string == "2024-07-15T16:24:59.123456789-04:00")
+ * return Result.Ok(Unit)
+ * ```
+ */
+public fun format(format: AsRef<List<UByte>>, brokenDownTime: Any): Result<RustAllocString, Error> {
+    val brokenDownTime1: BrokenDownTime = brokenDownTime.into()
+    val buf = RustAllocString.new()
+    when (val tryResult = brokenDownTime1.format(format, buf)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RustAllocString, Error>(tryResult.errValue()) }
+    return Result.Ok<RustAllocString, Error>(buf)
+}
 
 public class StrtimeInlineTests {
     // See: https://github.com/BurntSushi/jiff/issues/62

@@ -7,26 +7,26 @@ import io.github.kotlinmania.jiff.civil.time.Time
 import io.github.kotlinmania.jiff.duration.Duration
 import io.github.kotlinmania.jiff.duration.SDuration
 import io.github.kotlinmania.jiff.error.Error
+import io.github.kotlinmania.jiff.error.context
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.fmt.StdFmtWrite
 import io.github.kotlinmania.jiff.fmt.friendly.DEFAULT_SPAN_PRINTER
 import io.github.kotlinmania.jiff.fmt.temporal.DEFAULT_SPAN_PARSER
-import io.github.kotlinmania.jiff.serde.Deserialize
-import io.github.kotlinmania.jiff.serde.Deserializer
-import io.github.kotlinmania.jiff.serde.Serialize
-import io.github.kotlinmania.jiff.serde.Serializer
-import io.github.kotlinmania.jiff.serde.de
 import io.github.kotlinmania.jiff.signedduration.SignedDuration
 import io.github.kotlinmania.jiff.timestamp.Timestamp
 import io.github.kotlinmania.jiff.tz.timezone.TimeZone
 import io.github.kotlinmania.jiff.util.borrow.DumbCow
+import io.github.kotlinmania.jiff.util.libm.Float
+import io.github.kotlinmania.jiff.util.libm.abs
+import io.github.kotlinmania.jiff.util.libm.signum
 import io.github.kotlinmania.jiff.util.rangeint.RInto
+import io.github.kotlinmania.jiff.util.rangeint.Ri128
 import io.github.kotlinmania.jiff.util.rangeint.Ri64
 import io.github.kotlinmania.jiff.util.rangeint.Ri8
 import io.github.kotlinmania.jiff.util.rangeint.TryRInto
 import io.github.kotlinmania.jiff.util.round.increment.forSpan
 import io.github.kotlinmania.jiff.util.round.mode.RoundMode
-import io.github.kotlinmania.jiff.util.t.C
 import io.github.kotlinmania.jiff.util.t.Constant
 import io.github.kotlinmania.jiff.util.t.DAYS_PER_CIVIL_WEEK
 import io.github.kotlinmania.jiff.util.t.HOURS_PER_CIVIL_DAY
@@ -59,11 +59,13 @@ import io.github.kotlinmania.jiff.util.t.SpanNanoseconds
 import io.github.kotlinmania.jiff.util.t.SpanSeconds
 import io.github.kotlinmania.jiff.util.t.SpanWeeks
 import io.github.kotlinmania.jiff.util.t.SpanYears
+import io.github.kotlinmania.jiff.util.t.c
 import io.github.kotlinmania.jiff.util.t.sign
 import io.github.kotlinmania.jiff.zoned.Zoned
 import io.github.kotlinmania.rustlang.core.I128
 import io.github.kotlinmania.rustlang.core.clone.clone
 import io.github.kotlinmania.rustlang.core.cmp.Ordering
+import io.github.kotlinmania.rustlang.core.cmp.cmp
 import io.github.kotlinmania.rustlang.core.cmp.max
 import io.github.kotlinmania.rustlang.core.convert.num.from
 import io.github.kotlinmania.rustlang.core.convert.num.tryFrom
@@ -76,14 +78,9 @@ import io.github.kotlinmania.rustlang.core.num.leadingZeros
 import io.github.kotlinmania.rustlang.core.ops.arith.Mul
 import io.github.kotlinmania.rustlang.core.ops.arith.Neg
 import io.github.kotlinmania.rustlang.core.result.Result
-import kotlin.experimental.and
-import kotlin.experimental.inv
-import kotlin.experimental.or
 import io.github.kotlinmania.rustlang.core.time.Duration as UnsignedDuration
 
 public typealias Range = Ri64
-
-public typealias Value = Span
 
 /**
  * A span of time represented via a mixture of calendar and clock units.
@@ -101,20 +98,22 @@ public typealias Value = Span
  * expressible via any combination of datetime supported by Jiff. For example:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.civil.DateTime
  * import jiff.civil.DateTimeDifference
  *
  * val options = DateTimeDifference.new(DateTime.MAX).largest(Unit.Year)
- * check(DateTime.MIN.until(options).getOrElse { return Result.failure(it) }.getYears() == 19998)
+ * check(when (val tryResult = DateTime.MIN.until(options)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.getYears() == 19998)
  * val options1 = options.largest(Unit.Day)
- * check(DateTime.MIN.until(options1).getOrElse { return Result.failure(it) }.getDays() == 7304483)
+ * check(when (val tryResult = DateTime.MIN.until(options1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.getDays() == 7304483)
  * val options2 = options1.largest(Unit.Microsecond)
- * check(DateTime.MIN.until(options2).getOrElse { return Result.failure(it) }.getMicroseconds() == 631107417599999999L)
+ * check(when (val tryResult = DateTime.MIN.until(options2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.getMicroseconds() == 631107417599999999L)
  * val options3 = options2.largest(Unit.Nanosecond)
  * // Span is too big, overflow!
  * check(DateTime.MIN.until(options3).isErr())
+ * return Result.Ok(Unit)
  * ```
  *
  * # Building spans
@@ -231,23 +230,26 @@ public typealias Value = Span
  * [std.str.FromStr] and [std.fmt.Display]:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Span
  * import jiff.ToSpan
  *
- * val span: Span = "P2m10dT2h30m".parse(Span.parse).getOrElse { return Result.failure(it) }
+ * val span: Span = when (val tryResult = "P2m10dT2h30m".parse(Span.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // By default, capital unit designator labels are used.
  * // This can be changed with `jiff.fmt.temporal.SpanPrinter.lowercase`.
  * check(span.toString() == "P2M10DT2H30M")
  * // Or use the "friendly" format by invoking the `Display` alternate:
- * check("$span" == "2mo 10d 2h 30m")
+ * check(RustAllocString.from("$span") == "2mo 10d 2h 30m")
  * // Parsing automatically supports both the ISO 8601 and "friendly"
  * // formats. Note that we use `Span.fieldwise` to create a `Span` that
  * // compares based on each field. To compare based on total duration, use
  * // `Span.compare` or `Span.total`.
- * val span1: Span = "2mo 10d 2h 30m".parse(Span.parse).getOrElse { return Result.failure(it) }
+ * val span1: Span = when (val tryResult = "2mo 10d 2h 30m".parse(Span.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(span1 == 2.months().days(10).hours(2).minutes(30).fieldwise())
- * val span2: Span = "2 months, 10 days, 2 hours, 30 minutes".parse(Span.parse).getOrElse { return Result.failure(it) }
+ * val span2: Span = when (val tryResult = "2 months, 10 days, 2 hours, 30 minutes".parse(Span.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(span2 == 2.months().days(10).hours(2).minutes(30).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * The format supported is a variation (nearly a subset) of the duration
@@ -255,14 +257,16 @@ public typealias Value = Span
  * Here are more examples:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Span
  * import jiff.ToSpan
  *
  * val spans = listOf(Pair("P40D", 40.days()), Pair("P1y1d", 1.year().days(1)), Pair("P3dT4h59m", 3.days().hours(4).minutes(59)), Pair("PT2H30M", 2.hours().minutes(30)), Pair("P1m", 1.month()), Pair("P1w", 1.week()), Pair("P1w4d", 1.week().days(4)), Pair("PT1m", 1.minute()), Pair("PT0.0021s", 2.milliseconds().microseconds(100)), Pair("PT0s", 0.seconds()), Pair("P0d", 0.seconds()), Pair("P1y1m1dT1h1m1.1s", 1.year().months(1).days(1).hours(1).minutes(1).seconds(1).milliseconds(100)), Pair("40d", 40.days()), Pair("40 days", 40.days()), Pair("1y1d", 1.year().days(1)), Pair("1yr 1d", 1.year().days(1)), Pair("3d4h59m", 3.days().hours(4).minutes(59)), Pair("3 days, 4 hours, 59 minutes", 3.days().hours(4).minutes(59)), Pair("3d 4h 59m", 3.days().hours(4).minutes(59)), Pair("2h30m", 2.hours().minutes(30)), Pair("2h 30m", 2.hours().minutes(30)), Pair("1mo", 1.month()), Pair("1w", 1.week()), Pair("1 week", 1.week()), Pair("1w4d", 1.week().days(4)), Pair("1 wk 4 days", 1.week().days(4)), Pair("1m", 1.minute()), Pair("0.0021s", 2.milliseconds().microseconds(100)), Pair("0s", 0.seconds()), Pair("0d", 0.seconds()), Pair("0 days", 0.seconds()), Pair("1y1mo1d1h1m1.1s", 1.year().months(1).days(1).hours(1).minutes(1).seconds(1).milliseconds(100)), Pair("1yr 1mo 1day 1hr 1min 1.1sec", 1.year().months(1).days(1).hours(1).minutes(1).seconds(1).milliseconds(100)), Pair("1 year, 1 month, 1 day, 1 hour, 1 minute 1.1 seconds", 1.year().months(1).days(1).hours(1).minutes(1).seconds(1).milliseconds(100)), Pair("1 year, 1 month, 1 day, 01:01:01.1", 1.year().months(1).days(1).hours(1).minutes(1).seconds(1).milliseconds(100)))
  * for ((string, span) in spans) {
- *     val parsed: Span = string.parse(Span.parse).getOrElse { return Result.failure(it) }
+ *     val parsed: Span = when (val tryResult = string.parse(Span.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  *     check(span.fieldwise() == parsed.fieldwise())
  * }
+ * return Result.Ok(Unit)
  * ```
  *
  * For more details, see the [`fmt.temporal`](temporal) and
@@ -309,17 +313,20 @@ public typealias Value = Span
  * operation is provided via [Span.compare]:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.std.cmp.Ordering
  * import jiff.ToSpan
  * import jiff.civil.date
  *
  * // This doesn't need a reference date since it's only using time units.
- * check(1.hour().compare(60.minutes()).getOrElse { return Result.failure(it) } == Ordering.Equal)
+ * check(when (val tryResult = 1.hour().compare(60.minutes())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Ordering.Equal)
  * // But if you have calendar units, then you need a
  * // reference date at minimum:
  * check(1.month().compare(30.days()).isErr())
- * check(1.month().compare(Pair(30.days(), date(2025, 6, 1))).getOrElse { return Result.failure(it) } == Ordering.Equal)
+ * check(when (val tryResult = 1.month().compare(Pair(30.days(), date(2025, 6, 1)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Ordering.Equal)
  * // A month can be a differing number of days!
- * check(1.month().compare(Pair(30.days(), date(2025, 7, 1))).getOrElse { return Result.failure(it) } == Ordering.Greater)
+ * check(when (val tryResult = 1.month().compare(Pair(30.days(), date(2025, 7, 1)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Ordering.Greater)
+ * return Result.Ok(Unit)
  * ```
  *
  * # Arithmetic
@@ -328,12 +335,14 @@ public typealias Value = Span
  * [Span.checkedSub]:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Span
  * import jiff.ToSpan
  *
  * val span1 = 2.hours().minutes(20)
- * val span2: Span = "PT89400s".parse(Span.parse).getOrElse { return Result.failure(it) }
- * check(span1.checkedAdd(span2).getOrElse { return Result.failure(it) } == 27.hours().minutes(10).fieldwise())
+ * val span2: Span = when (val tryResult = "PT89400s".parse(Span.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(when (val tryResult = span1.checkedAdd(span2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 27.hours().minutes(10).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * When your spans involve calendar units, a relative datetime must be
@@ -341,15 +350,17 @@ public typealias Value = Span
  * 1 month from April 1 is 30 days.)
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Span
  * import jiff.ToSpan
  * import jiff.civil.date
  *
  * val span1 = 2.years().months(6).days(20)
  * val span2 = 400.days()
- * check(span1.checkedAdd(Pair(span2, date(2023, 1, 1))).getOrElse { return Result.failure(it) } == 3.years().months(7).days(24).fieldwise())
+ * check(when (val tryResult = span1.checkedAdd(Pair(span2, date(2023, 1, 1)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 3.years().months(7).days(24).fieldwise())
  * // The span changes when a leap year isn't included!
- * check(span1.checkedAdd(Pair(span2, date(2025, 1, 1))).getOrElse { return Result.failure(it) } == 3.years().months(7).days(23).fieldwise())
+ * check(when (val tryResult = span1.checkedAdd(Pair(span2, date(2025, 1, 1)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 3.years().months(7).days(23).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * # Rounding and balancing
@@ -376,31 +387,35 @@ public typealias Value = Span
  * [SpanRound.largest]` set:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SpanRound
  * import jiff.ToSpan
  * import jiff.Unit
  *
  * val span = 2.hours().minutes(30)
- * val unbalanced = span.round(SpanRound.new().largest(Unit.Minute)).getOrElse { return Result.failure(it) }
+ * val unbalanced = when (val tryResult = span.round(SpanRound.new().largest(Unit.Minute))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(unbalanced == 150.minutes().fieldwise())
- * val balanced = unbalanced.round(SpanRound.new().largest(Unit.Hour)).getOrElse { return Result.failure(it) }
+ * val balanced = when (val tryResult = unbalanced.round(SpanRound.new().largest(Unit.Hour))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(balanced == 2.hours().minutes(30).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * Balancing can also be done as part of computing spans from two datetimes:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.civil.date
  *
- * val zdt1 = date(2024, 7, 7).at(15, 23, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
- * val zdt2 = date(2024, 11, 5).at(8, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val zdt1 = when (val tryResult = date(2024, 7, 7).at(15, 23, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdt2 = when (val tryResult = date(2024, 11, 5).at(8, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // To make arithmetic reversible, the default largest unit for spans of
  * // time computed from zoned datetimes is hours:
- * check(zdt1.until(zdt2).getOrElse { return Result.failure(it) } == 2897.hour().minutes(37).fieldwise())
+ * check(when (val tryResult = zdt1.until(zdt2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 2897.hour().minutes(37).fieldwise())
  * // But we can ask for the span to be balanced up to years:
- * check(zdt1.until(Pair(Unit.Year, zdt2)).getOrElse { return Result.failure(it) } == 3.months().days(28).hours(16).minutes(37).fieldwise())
+ * check(when (val tryResult = zdt1.until(Pair(Unit.Year, zdt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 3.months().days(28).hours(16).minutes(37).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * While the [Span.round] API does balancing, it also, of course, does
@@ -408,17 +423,20 @@ public typealias Value = Span
  * something bigger than [Unit.Nanosecond]:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.Unit
  *
  * val span = 2.hours().minutes(30)
- * check(span.round(Unit.Hour).getOrElse { return Result.failure(it) } == 3.hours().fieldwise())
+ * check(when (val tryResult = span.round(Unit.Hour)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 3.hours().fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * When rounding spans with calendar units (years, months or weeks), then a
  * relative datetime is required:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SpanRound
  * import jiff.ToSpan
  * import jiff.Unit
@@ -426,7 +444,8 @@ public typealias Value = Span
  *
  * val span = 10.years().months(11)
  * val options = SpanRound.new().smallest(Unit.Year).relative(date(2024, 1, 1))
- * check(span.round(options).getOrElse { return Result.failure(it) } == 11.years().fieldwise())
+ * check(when (val tryResult = span.round(options)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 11.years().fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * # Days are not always 24 hours!
@@ -452,6 +471,7 @@ public typealias Value = Span
  * because of other time zone transitions too.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SpanRound
  * import jiff.ToSpan
  * import jiff.Unit
@@ -459,18 +479,20 @@ public typealias Value = Span
  *
  * // 2024-03-10 in New York was 23 hours long,
  * // because of a jump to DST at 2am.
- * val zdt = date(2024, 3, 9).at(21, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = date(2024, 3, 9).at(21, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // Goes from days to hours:
- * check(1.day().round(SpanRound.new().largest(Unit.Hour).relative(zdt)).getOrElse { return Result.failure(it) } == 23.hours().fieldwise())
+ * check(when (val tryResult = 1.day().round(SpanRound.new().largest(Unit.Hour).relative(zdt))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 23.hours().fieldwise())
  * // Goes from hours to days:
- * check(23.hours().round(SpanRound.new().largest(Unit.Day).relative(zdt)).getOrElse { return Result.failure(it) } == 1.day().fieldwise())
+ * check(when (val tryResult = 23.hours().round(SpanRound.new().largest(Unit.Day).relative(zdt))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.day().fieldwise())
  * // 24 hours is more than 1 day starting at this time:
- * check(24.hours().round(SpanRound.new().largest(Unit.Day).relative(zdt)).getOrElse { return Result.failure(it) } == 1.day().hours(1).fieldwise())
+ * check(when (val tryResult = 24.hours().round(SpanRound.new().largest(Unit.Day).relative(zdt))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.day().hours(1).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * And similarly, days can be longer than 24 hours:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SpanRound
  * import jiff.ToSpan
  * import jiff.Unit
@@ -478,16 +500,17 @@ public typealias Value = Span
  *
  * // 2024-11-03 in New York was 25 hours long,
  * // because of a repetition of the 1 o'clock AM hour.
- * val zdt = date(2024, 11, 2).at(21, 0, 0, 0).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val zdt = when (val tryResult = date(2024, 11, 2).at(21, 0, 0, 0).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // Goes from days to hours:
- * check(1.day().round(SpanRound.new().largest(Unit.Hour).relative(zdt)).getOrElse { return Result.failure(it) } == 25.hours().fieldwise())
+ * check(when (val tryResult = 1.day().round(SpanRound.new().largest(Unit.Hour).relative(zdt))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 25.hours().fieldwise())
  * // Goes from hours to days:
- * check(25.hours().round(SpanRound.new().largest(Unit.Day).relative(zdt)).getOrElse { return Result.failure(it) } == 1.day().fieldwise())
+ * check(when (val tryResult = 25.hours().round(SpanRound.new().largest(Unit.Day).relative(zdt))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.day().fieldwise())
  * // 24 hours is less than 1 day starting at this time,
  * // so it stays in units of hours even though we ask
  * // for days (because 24 isn't enough hours to make
  * // 1 day):
- * check(24.hours().round(SpanRound.new().largest(Unit.Day).relative(zdt)).getOrElse { return Result.failure(it) } == 24.hours().fieldwise())
+ * check(when (val tryResult = 24.hours().round(SpanRound.new().largest(Unit.Day).relative(zdt))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 24.hours().fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * The APIs on `Span` will otherwise treat days as non-uniform unless a
@@ -495,21 +518,24 @@ public typealias Value = Span
  * 24-hour days. For example:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SpanRelativeTo
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.civil
+ * import jiff.civil.date
  *
  * val span = 1.day()
  * // An error because days aren't always 24 hours:
  * check(span.total(Unit.Hour).unwrapErr().toString() == "using unit `day` in a span or configuration requires that either a relative reference time be given or `SpanRelativeTo.daysAre24Hours()` is used to indicate invariant 24-hour days, but neither were provided")
  * // Opt into invariant 24 hour days without a relative date:
  * val marker = SpanRelativeTo.daysAre24Hours()
- * val hours = span.total(Pair(Unit.Hour, marker)).getOrElse { return Result.failure(it) }
+ * val hours = when (val tryResult = span.total(Pair(Unit.Hour, marker))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // Or use a relative civil date, and all days are 24 hours:
- * val date = civil.date(2020, 1, 1)
- * val hours1 = span.total(Pair(Unit.Hour, date)).getOrElse { return Result.failure(it) }
+ * val date = date(2020, 1, 1)
+ * val hours1 = when (val tryResult = span.total(Pair(Unit.Hour, date))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(hours1 == 24.0)
+ * return Result.Ok(Unit)
  * ```
  *
  * In Jiff, all weeks are 7 days. And generally speaking, weeks only appear in
@@ -517,6 +543,7 @@ public typealias Value = Span
  * explicitly requested by the caller in an API. For example:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.civil.date
@@ -524,11 +551,12 @@ public typealias Value = Span
  * val dt1 = date(2024, 1, 1).at(0, 0, 0, 0)
  * val dt2 = date(2024, 7, 16).at(0, 0, 0, 0)
  * // Default units go up to days.
- * check(dt1.until(dt2).getOrElse { return Result.failure(it) } == 197.days().fieldwise())
+ * check(when (val tryResult = dt1.until(dt2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 197.days().fieldwise())
  * // No weeks, even though we requested up to year.
- * check(dt1.until(Pair(Unit.Year, dt2)).getOrElse { return Result.failure(it) } == 6.months().days(15).fieldwise())
+ * check(when (val tryResult = dt1.until(Pair(Unit.Year, dt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 6.months().days(15).fieldwise())
  * // We get weeks only when we ask for them.
- * check(dt1.until(Pair(Unit.Week, dt2)).getOrElse { return Result.failure(it) } == 28.weeks().days(1).fieldwise())
+ * check(when (val tryResult = dt1.until(Pair(Unit.Week, dt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 28.weeks().days(1).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  *
  * # Integration with [std.time.Duration] and [SignedDuration]
@@ -550,12 +578,13 @@ public typealias Value = Span
  * convert from a `std.time.Duration` to a `Span`:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.core.time.Duration
  * import jiff.Span
  * import jiff.ToSpan
- * import std.time.Duration
  *
  * val duration = Duration.new(86400, 123456789)
- * val span = Span.tryFrom(duration).getOrElse { return Result.failure(it) }
+ * val span = when (val tryResult = Span.tryFrom(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // A duration-to-span conversion always results in a span with
  * // non-zero units no bigger than seconds.
  * check(span.fieldwise() == 86400.seconds().milliseconds(123).microseconds(456).nanoseconds(789))
@@ -565,18 +594,21 @@ public typealias Value = Span
  * // the range of time expressible via minimum and maximum Jiff timestamps.
  * // Which is roughly -9999-01-01 to 9999-12-31, or ~20,000 years.
  * check(Span.tryFrom(Duration.fromSecs(999999999999)).isErr())
+ * return Result.Ok(Unit)
  * ```
  *
  * And to convert from a `Span` to a `std.time.Duration`:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.core.time.Duration
  * import jiff.Span
  * import jiff.ToSpan
- * import std.time.Duration
  *
  * val span = 86400.seconds().milliseconds(123).microseconds(456).nanoseconds(789)
- * val duration = Duration.tryFrom(span).getOrElse { return Result.failure(it) }
+ * val duration = when (val tryResult = Duration.tryFrom(span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(duration == Duration.new(86400, 123456789))
+ * return Result.Ok(Unit)
  * ```
  *
  * Note that an error will occur when converting a `Span` to a
@@ -584,8 +616,8 @@ public typealias Value = Span
  * bigger than hours:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.time.Duration
  * import jiff.ToSpan
- * import std.time.Duration
  *
  * val span = 2.days().hours(10)
  * check(Duration.tryFrom(span).unwrapErr().toString() == "failed to convert span to duration without relative datetime (must use `Span.toDuration` instead): using unit `day` in a span or configuration requires that either a relative reference time be given or `SpanRelativeTo.daysAre24Hours()` is used to indicate invariant 24-hour days, but neither were provided")
@@ -602,41 +634,45 @@ public typealias Value = Span
  * span positive before converting it to a `Duration`:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.core.time.Duration
  * import jiff.Span
  * import jiff.ToSpan
- * import std.time.Duration
  *
  * val span = -86400.seconds().nanoseconds(1)
- * val (sign, duration) = Pair(span.signum(), Duration.tryFrom(span.abs()).getOrElse { return Result.failure(it) })
+ * val (sign, duration) = Pair(span.signum(), when (val tryResult = Duration.tryFrom(span.abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
  * check(Pair(sign, duration) == Pair(-1, Duration.new(86400, 1)))
+ * return Result.Ok(Unit)
  * ```
  *
  * Or, consider using Jiff's own [SignedDuration] instead:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SignedDuration
  * import jiff.Span
  * import jiff.ToSpan
  *
  * val span = -86400.seconds().nanoseconds(1)
- * val duration = SignedDuration.tryFrom(span).getOrElse { return Result.failure(it) }
+ * val duration = when (val tryResult = SignedDuration.tryFrom(span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(duration == SignedDuration.new(-86400, -1))
+ * return Result.Ok(Unit)
  * ```
  */
 public open class Span(
     public var sign: Sign,
-    public var units: UnitSet,
-    public var years: SpanYears,
-    public var months: SpanMonths,
-    public var weeks: SpanWeeks,
-    public var days: SpanDays,
-    public var hours: SpanHours,
-    public var minutes: SpanMinutes,
-    public var seconds: SpanSeconds,
-    public var milliseconds: SpanMilliseconds,
-    public var microseconds: SpanMicroseconds,
-    public var nanoseconds: SpanNanoseconds,
-) : FromStr<Error>, Neg<Span>, Mul<Long, Span>, Serialize, Deserialize {
+    internal var units: UnitSet,
+    internal var years: SpanYears,
+    internal var months: SpanMonths,
+    internal var weeks: SpanWeeks,
+    internal var days: SpanDays,
+    internal var hours: SpanHours,
+    internal var minutes: SpanMinutes,
+    internal var seconds: SpanSeconds,
+    internal var milliseconds: SpanMilliseconds,
+    internal var microseconds: SpanMicroseconds,
+    internal var nanoseconds: SpanNanoseconds,
+) : Neg<Span>, Mul<Long, Span> {
     public open fun clone(): Span = Span(sign, units, years, months, weeks, days, hours, minutes, seconds, milliseconds, microseconds, nanoseconds)
 
     /**
@@ -801,7 +837,7 @@ public open class Span(
      * The maximum value is `19, 998`.
      */
     public open fun tryYears(years: Long): Result<Span, Error> {
-        val years1 = when (val tryResult = SpanYears.tryNew("years", years)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val years1 = when (val tryResult = SpanYears.tryNew("years", years)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.yearsRanged(years1))
     }
 
@@ -817,7 +853,7 @@ public open class Span(
      * The maximum value is `239, 976`.
      */
     public open fun tryMonths(months: Long): Result<Span, Error> {
-        val months1 = when (val tryResult = Ri64.tryNew("months", months)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val months1 = when (val tryResult = Ri64.tryNew("months", months)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.monthsRanged(months1))
     }
 
@@ -833,7 +869,7 @@ public open class Span(
      * The maximum value is `1_043_497`.
      */
     public open fun tryWeeks(weeks: Long): Result<Span, Error> {
-        val weeks1 = when (val tryResult = Ri64.tryNew("weeks", weeks)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val weeks1 = when (val tryResult = Ri64.tryNew("weeks", weeks)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.weeksRanged(weeks1))
     }
 
@@ -849,7 +885,7 @@ public open class Span(
      * The maximum value is `7, 304, 484`.
      */
     public open fun tryDays(days: Long): Result<Span, Error> {
-        val days1 = when (val tryResult = Ri64.tryNew("days", days)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val days1 = when (val tryResult = Ri64.tryNew("days", days)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.daysRanged(days1))
     }
 
@@ -865,7 +901,7 @@ public open class Span(
      * The maximum value is `175, 307, 616`.
      */
     public open fun tryHours(hours: Long): Result<Span, Error> {
-        val hours1 = when (val tryResult = Ri64.tryNew("hours", hours)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val hours1 = when (val tryResult = Ri64.tryNew("hours", hours)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.hoursRanged(hours1))
     }
 
@@ -881,7 +917,7 @@ public open class Span(
      * The maximum value is `10, 518, 456, 960`.
      */
     public open fun tryMinutes(minutes: Long): Result<Span, Error> {
-        val minutes1 = when (val tryResult = Ri64.tryNew("minutes", minutes)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val minutes1 = when (val tryResult = Ri64.tryNew("minutes", minutes)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.minutesRanged(minutes1))
     }
 
@@ -897,7 +933,7 @@ public open class Span(
      * The maximum value is `631, 107, 417, 600`.
      */
     public open fun trySeconds(seconds: Long): Result<Span, Error> {
-        val seconds1 = when (val tryResult = Ri64.tryNew("seconds", seconds)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val seconds1 = when (val tryResult = Ri64.tryNew("seconds", seconds)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.secondsRanged(seconds1))
     }
 
@@ -914,7 +950,7 @@ public open class Span(
      * The maximum value is `631, 107, 417, 600, 000`.
      */
     public open fun tryMilliseconds(milliseconds: Long): Result<Span, Error> {
-        val milliseconds1 = when (val tryResult = Ri64.tryNew("milliseconds", milliseconds)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val milliseconds1 = when (val tryResult = Ri64.tryNew("milliseconds", milliseconds)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.millisecondsRanged(milliseconds1))
     }
 
@@ -931,7 +967,7 @@ public open class Span(
      * The maximum value is `631, 107, 417, 600, 000, 000`.
      */
     public open fun tryMicroseconds(microseconds: Long): Result<Span, Error> {
-        val microseconds1 = when (val tryResult = Ri64.tryNew("microseconds", microseconds)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val microseconds1 = when (val tryResult = Ri64.tryNew("microseconds", microseconds)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.microsecondsRanged(microseconds1))
     }
 
@@ -955,7 +991,7 @@ public open class Span(
      * The maximum value is `9, 223, 372, 036, 854, 775, 807`.
      */
     public open fun tryNanoseconds(nanoseconds: Long): Result<Span, Error> {
-        val nanoseconds1 = when (val tryResult = Ri64.tryNew("nanoseconds", nanoseconds)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val nanoseconds1 = when (val tryResult = Ri64.tryNew("nanoseconds", nanoseconds)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.nanosecondsRanged(nanoseconds1))
     }
 
@@ -972,13 +1008,15 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.date
      *
      * val span = 3.years().months(24)
      * check(3 == span.getYears())
-     * check(5.0 == span.total(Pair(Unit.Year, date(2024, 1, 1))).getOrElse { return Result.failure(it) })
+     * check(5.0 == when (val tryResult = span.total(Pair(Unit.Year, date(2024, 1, 1)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun getYears(): Short = this.getYearsRanged().get()
@@ -993,13 +1031,15 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.date
      *
      * val span = 7.months().days(59)
      * check(7 == span.getMonths())
-     * check(9.0 == span.total(Pair(Unit.Month, date(2022, 6, 1))).getOrElse { return Result.failure(it) })
+     * check(9.0 == when (val tryResult = span.total(Pair(Unit.Month, date(2022, 6, 1)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun getMonths(): Int = this.getMonthsRanged().get()
@@ -1014,13 +1054,15 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.date
      *
      * val span = 3.weeks().days(14)
      * check(3 == span.getWeeks())
-     * check(5.0 == span.total(Pair(Unit.Week, date(2024, 1, 1))).getOrElse { return Result.failure(it) })
+     * check(5.0 == when (val tryResult = span.total(Pair(Unit.Week, date(2024, 1, 1)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun getWeeks(): Int = this.getWeeksRanged().get()
@@ -1035,14 +1077,16 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.Zoned
      *
      * val span = 3.days().hours(47)
      * check(3 == span.getDays())
-     * val zdt: Zoned = "2024-03-07[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-     * check(5.0 == span.total(Pair(Unit.Day, zdt)).getOrElse { return Result.failure(it) })
+     * val zdt: Zoned = when (val tryResult = "2024-03-07[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(5.0 == when (val tryResult = span.total(Pair(Unit.Day, zdt))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun getDays(): Int = this.getDaysRanged().get()
@@ -1057,12 +1101,14 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 3.hours().minutes(120)
      * check(3 == span.getHours())
-     * check(5.0 == span.total(Unit.Hour).getOrElse { return Result.failure(it) })
+     * check(5.0 == when (val tryResult = span.total(Unit.Hour)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun getHours(): Int = this.getHoursRanged().get()
@@ -1077,12 +1123,14 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 3.minutes().seconds(120)
      * check(3 == span.getMinutes())
-     * check(5.0 == span.total(Unit.Minute).getOrElse { return Result.failure(it) })
+     * check(5.0 == when (val tryResult = span.total(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun getMinutes(): Long = this.getMinutesRanged().get()
@@ -1097,12 +1145,14 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 3.seconds().milliseconds(2000)
      * check(3 == span.getSeconds())
-     * check(5.0 == span.total(Unit.Second).getOrElse { return Result.failure(it) })
+     * check(5.0 == when (val tryResult = span.total(Unit.Second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun getSeconds(): Long = this.getSecondsRanged().get()
@@ -1117,12 +1167,14 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 3.milliseconds().microseconds(2000)
      * check(3 == span.getMilliseconds())
-     * check(5.0 == span.total(Unit.Millisecond).getOrElse { return Result.failure(it) })
+     * check(5.0 == when (val tryResult = span.total(Unit.Millisecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun getMilliseconds(): Long = this.getMillisecondsRanged().get()
@@ -1137,12 +1189,14 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 3.microseconds().nanoseconds(2000)
      * check(3 == span.getMicroseconds())
-     * check(5.0 == span.total(Unit.Microsecond).getOrElse { return Result.failure(it) })
+     * check(5.0 == when (val tryResult = span.total(Unit.Microsecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun getMicroseconds(): Long = this.getMicrosecondsRanged().get()
@@ -1157,12 +1211,14 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 3.microseconds().nanoseconds(2000)
      * check(2000 == span.getNanoseconds())
-     * check(5000.0 == span.total(Unit.Nanosecond).getOrElse { return Result.failure(it) })
+     * check(5000.0 == when (val tryResult = span.total(Unit.Nanosecond)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun getNanoseconds(): Long = this.getNanosecondsRanged().get()
@@ -1190,7 +1246,7 @@ public open class Span(
         if (this.isZero()) {
             return this
         }
-        return this.copy(sign = Ri8.N(1))
+        return this.let { structBase0 -> Span(sign = Ri8.N(1), units = structBase0.units, years = structBase0.years, months = structBase0.months, weeks = structBase0.weeks, days = structBase0.days, hours = structBase0.hours, minutes = structBase0.minutes, seconds = structBase0.seconds, milliseconds = structBase0.milliseconds, microseconds = structBase0.microseconds, nanoseconds = structBase0.nanoseconds) }
     }
 
     /**
@@ -1224,7 +1280,7 @@ public open class Span(
      * check(span1.toString() == "-P100D")
      * ```
      */
-    public open fun negate(): Span = this.copy(sign = -this.sign)
+    public open fun negate(): Span = this.let { structBase1 -> Span(sign = -this.sign, units = structBase1.units, years = structBase1.years, months = structBase1.months, weeks = structBase1.weeks, days = structBase1.days, hours = structBase1.hours, minutes = structBase1.minutes, seconds = structBase1.seconds, milliseconds = structBase1.milliseconds, microseconds = structBase1.microseconds, nanoseconds = structBase1.nanoseconds) }
 
     /**
      * Returns the "sign number" or "signum" of this span.
@@ -1305,11 +1361,13 @@ public open class Span(
      * distinct values, but `Span.compare` considers them to be equivalent:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.std.cmp.Ordering
      * import jiff.ToSpan
-     * import std.cmp.Ordering
      *
      * check(120.minutes().fieldwise() != 2.hours().fieldwise())
-     * check(120.minutes().compare(2.hours()).getOrElse { return Result.failure(it) } == Ordering.Equal)
+     * check(when (val tryResult = 120.minutes().compare(2.hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Ordering.Equal)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun fieldwise(): SpanFieldwise = SpanFieldwise(this)
@@ -1323,16 +1381,18 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      *
      * val span = 4.days().seconds(8)
-     * check(span.checkedMul(2).getOrElse { return Result.failure(it) } == 8.days().seconds(16).fieldwise())
-     * check(span.checkedMul(-3).getOrElse { return Result.failure(it) } == -12.days().seconds(24).fieldwise())
+     * check(when (val tryResult = span.checkedMul(2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 8.days().seconds(16).fieldwise())
+     * check(when (val tryResult = span.checkedMul(-3)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == -12.days().seconds(24).fieldwise())
      * // Notice that no re-balancing is done. It's "just" multiplication.
-     * check(span.checkedMul(10).getOrElse { return Result.failure(it) } == 40.days().seconds(80).fieldwise())
+     * check(when (val tryResult = span.checkedMul(10)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 40.days().seconds(80).fieldwise())
      * val span1 = 10000.years()
      * // too big!
      * check(span1.checkedMul(3).isErr())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: available via the multiplication operator
@@ -1367,44 +1427,44 @@ public open class Span(
         // then our multiple can't exceed the bounds of `SpanYears`, otherwise
         // it is guaranteed to overflow.
         if (this.years != 0) {
-            val rhs1 = when (val tryResult = SpanYears.tryNew("years multiple", rhs)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-            this.years = when (val tryResult = this.years.tryCheckedMul("years", rhs1.abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            val rhs1 = when (val tryResult = SpanYears.tryNew("years multiple", rhs)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            this.years = when (val tryResult = this.years.tryCheckedMul("years", rhs1.abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         }
         if (this.months != 0) {
-            val rhs2 = when (val tryResult = SpanMonths.tryNew("months multiple", rhs)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-            this.months = when (val tryResult = this.months.tryCheckedMul("months", rhs2.abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            val rhs2 = when (val tryResult = SpanMonths.tryNew("months multiple", rhs)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            this.months = when (val tryResult = this.months.tryCheckedMul("months", rhs2.abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         }
         if (this.weeks != 0) {
-            val rhs3 = when (val tryResult = SpanWeeks.tryNew("weeks multiple", rhs)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-            this.weeks = when (val tryResult = this.weeks.tryCheckedMul("weeks", rhs3.abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            val rhs3 = when (val tryResult = SpanWeeks.tryNew("weeks multiple", rhs)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            this.weeks = when (val tryResult = this.weeks.tryCheckedMul("weeks", rhs3.abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         }
         if (this.days != 0) {
-            val rhs4 = when (val tryResult = SpanDays.tryNew("days multiple", rhs)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-            this.days = when (val tryResult = this.days.tryCheckedMul("days", rhs4.abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            val rhs4 = when (val tryResult = SpanDays.tryNew("days multiple", rhs)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            this.days = when (val tryResult = this.days.tryCheckedMul("days", rhs4.abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         }
         if (this.hours != 0) {
-            val rhs5 = when (val tryResult = SpanHours.tryNew("hours multiple", rhs)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-            this.hours = when (val tryResult = this.hours.tryCheckedMul("hours", rhs5.abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            val rhs5 = when (val tryResult = SpanHours.tryNew("hours multiple", rhs)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            this.hours = when (val tryResult = this.hours.tryCheckedMul("hours", rhs5.abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         }
         if (this.minutes != 0) {
-            val rhs6 = when (val tryResult = SpanMinutes.tryNew("minutes multiple", rhs)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-            this.minutes = when (val tryResult = this.minutes.tryCheckedMul("minutes", rhs6.abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            val rhs6 = when (val tryResult = SpanMinutes.tryNew("minutes multiple", rhs)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            this.minutes = when (val tryResult = this.minutes.tryCheckedMul("minutes", rhs6.abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         }
         if (this.seconds != 0) {
-            val rhs7 = when (val tryResult = SpanSeconds.tryNew("seconds multiple", rhs)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-            this.seconds = when (val tryResult = this.seconds.tryCheckedMul("seconds", rhs7.abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            val rhs7 = when (val tryResult = SpanSeconds.tryNew("seconds multiple", rhs)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            this.seconds = when (val tryResult = this.seconds.tryCheckedMul("seconds", rhs7.abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         }
         if (this.milliseconds != 0) {
-            val rhs8 = when (val tryResult = SpanMilliseconds.tryNew("milliseconds multiple", rhs)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-            this.milliseconds = when (val tryResult = this.milliseconds.tryCheckedMul("milliseconds", rhs8.abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            val rhs8 = when (val tryResult = SpanMilliseconds.tryNew("milliseconds multiple", rhs)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            this.milliseconds = when (val tryResult = this.milliseconds.tryCheckedMul("milliseconds", rhs8.abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         }
         if (this.microseconds != 0) {
-            val rhs9 = when (val tryResult = SpanMicroseconds.tryNew("microseconds multiple", rhs)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-            this.microseconds = when (val tryResult = this.microseconds.tryCheckedMul("microseconds", rhs9.abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            val rhs9 = when (val tryResult = SpanMicroseconds.tryNew("microseconds multiple", rhs)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            this.microseconds = when (val tryResult = this.microseconds.tryCheckedMul("microseconds", rhs9.abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         }
         if (this.nanoseconds != 0) {
-            val rhs10 = when (val tryResult = SpanNanoseconds.tryNew("nanoseconds multiple", rhs)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-            this.nanoseconds = when (val tryResult = this.nanoseconds.tryCheckedMul("nanoseconds", rhs10.abs())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            val rhs10 = when (val tryResult = SpanNanoseconds.tryNew("nanoseconds multiple", rhs)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+            this.nanoseconds = when (val tryResult = this.nanoseconds.tryCheckedMul("nanoseconds", rhs10.abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         }
         // N.B. We don't need to update `self.units` here since it shouldn't
         // change. The only way it could is if a unit goes from zero to
@@ -1472,9 +1532,11 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      *
-     * check(1.hour().checkedAdd(30.minutes()).getOrElse { return Result.failure(it) } == 1.hour().minutes(30).fieldwise())
+     * check(when (val tryResult = 1.hour().checkedAdd(30.minutes())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.hour().minutes(30).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: re-balancing
@@ -1483,11 +1545,13 @@ public open class Span(
      * units when appropriate.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      *
      * val span1 = 2.hours().minutes(59)
      * val span2 = 2.minutes()
-     * check(span1.checkedAdd(span2).getOrElse { return Result.failure(it) } == 3.hours().minutes(1).fieldwise())
+     * check(when (val tryResult = span1.checkedAdd(span2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 3.hours().minutes(1).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: days are not assumed to be 24 hours by default
@@ -1497,12 +1561,14 @@ public open class Span(
      * into invariant 24 hour days:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRelativeTo
      * import jiff.ToSpan
      *
      * val span1 = 2.days().hours(23)
      * val span2 = 2.hours()
-     * check(span1.checkedAdd(Pair(span2, SpanRelativeTo.daysAre24Hours())).getOrElse { return Result.failure(it) } == 3.days().hours(1).fieldwise())
+     * check(when (val tryResult = span1.checkedAdd(Pair(span2, SpanRelativeTo.daysAre24Hours()))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 3.days().hours(1).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: adding spans with calendar units
@@ -1522,15 +1588,17 @@ public open class Span(
      * different actual durations depending on where the span begins:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.civil.date
      *
      * val span1 = 1.month().days(15)
      * val span2 = 15.days()
      * // 1 month from March 1 is 31 days...
-     * check(span1.checkedAdd(Pair(span2, date(2008, 3, 1))).getOrElse { return Result.failure(it) } == 2.months().fieldwise())
+     * check(when (val tryResult = span1.checkedAdd(Pair(span2, date(2008, 3, 1)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 2.months().fieldwise())
      * // ... but 1 month from April 1 is 30 days!
-     * check(span1.checkedAdd(Pair(span2, date(2008, 4, 1))).getOrElse { return Result.failure(it) } == 1.month().days(30).fieldwise())
+     * check(when (val tryResult = span1.checkedAdd(Pair(span2, date(2008, 4, 1)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.month().days(30).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: error on overflow
@@ -1549,18 +1617,21 @@ public open class Span(
      * One can also add absolute durations to a span.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
-     * import std.time.Duration
      *
-     * check(1.hour().checkedAdd(SignedDuration.fromMins(30)).getOrElse { return Result.failure(it) } == 1.hour().minutes(30).fieldwise())
-     * check(1.hour().checkedAdd(Duration.fromSecs(30 * 60)).getOrElse { return Result.failure(it) } == 1.hour().minutes(30).fieldwise())
+     * check(when (val tryResult = 1.hour().checkedAdd(SignedDuration.fromMins(30))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.hour().minutes(30).fieldwise())
+     * check(when (val tryResult = 1.hour().checkedAdd(Duration.fromSecs(30 * 60))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.hour().minutes(30).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * Note that even when adding an absolute duration, if the span contains
      * non-uniform units, you still need to provide a relative datetime:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.civil.date
@@ -1571,9 +1642,10 @@ public open class Span(
      * // contains non-uniform units results in an error.
      * check(1.month().checkedAdd(dur).isErr())
      * // In this case, 30 days is one month (April).
-     * check(1.month().checkedAdd(Pair(dur, date(2024, 3, 1))).getOrElse { return Result.failure(it) } == 2.months().fieldwise())
+     * check(when (val tryResult = 1.month().checkedAdd(Pair(dur, date(2024, 3, 1)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 2.months().fieldwise())
      * // In this case, 30 days is less than one month (May).
-     * check(1.month().checkedAdd(Pair(dur, date(2024, 4, 1))).getOrElse { return Result.failure(it) } == 1.month().days(30).fieldwise())
+     * check(when (val tryResult = 1.month().checkedAdd(Pair(dur, date(2024, 4, 1)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.month().days(30).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun checkedAdd(options: SpanArithmetic): Result<Span, Error> {
@@ -1587,12 +1659,12 @@ public open class Span(
         val start =
             when (relative) {
                 null -> {
-                    when (val tryResult = requiresRelativeDateErr(unit)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    when (val tryResult = requiresRelativeDateErr(unit)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     return span1.checkedAddInvariant(unit, span2)
                 }
                 else -> {
                     val r = relative
-                    when (val matchVal = when (val tryResult = r.toRelative(unit)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }) {
+                    when (val matchVal = when (val tryResult = r.toRelative(unit)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }) {
                         null -> { return span1.checkedAddInvariant(unit, span2) }
                         else -> {
                             val r1 = matchVal
@@ -1601,8 +1673,8 @@ public open class Span(
                     }
                 }
             }
-        val mid = when (val tryResult = start.checkedAdd(span1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-        val end = when (val tryResult = mid.checkedAdd(span2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val mid = when (val tryResult = start.checkedAdd(span1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val end = when (val tryResult = mid.checkedAdd(span2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return start.until(unit, end)
     }
 
@@ -1612,12 +1684,12 @@ public open class Span(
         val start =
             when (relative) {
                 null -> {
-                    when (val tryResult = requiresRelativeDateErr(unit)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    when (val tryResult = requiresRelativeDateErr(unit)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     return span1.checkedAddInvariantDuration(unit, dur2)
                 }
                 else -> {
                     val r = relative
-                    when (val matchVal = when (val tryResult = r.toRelative(unit)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }) {
+                    when (val matchVal = when (val tryResult = r.toRelative(unit)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }) {
                         null -> {
                             return span1.checkedAddInvariantDuration(unit, dur2)
                         }
@@ -1628,8 +1700,8 @@ public open class Span(
                     }
                 }
             }
-        val mid = when (val tryResult = start.checkedAdd(span1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-        val end = when (val tryResult = mid.checkedAddDuration(dur2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val mid = when (val tryResult = start.checkedAdd(span1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val end = when (val tryResult = mid.checkedAddDuration(dur2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return start.until(unit, end)
     }
 
@@ -1668,18 +1740,20 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.core.time.Duration
      * import jiff.SignedDuration
      * import jiff.ToSpan
-     * import std.time.Duration
      *
-     * check(1.hour().checkedSub(30.minutes()).getOrElse { return Result.failure(it) } == 30.minutes().fieldwise())
-     * check(1.hour().checkedSub(SignedDuration.fromMins(30)).getOrElse { return Result.failure(it) } == 30.minutes().fieldwise())
-     * check(1.hour().checkedSub(Duration.fromSecs(30 * 60)).getOrElse { return Result.failure(it) } == 30.minutes().fieldwise())
+     * check(when (val tryResult = 1.hour().checkedSub(30.minutes())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 30.minutes().fieldwise())
+     * check(when (val tryResult = 1.hour().checkedSub(SignedDuration.fromMins(30))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 30.minutes().fieldwise())
+     * check(when (val tryResult = 1.hour().checkedSub(Duration.fromSecs(30 * 60))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 30.minutes().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun checkedSub(options: SpanArithmetic): Result<Span, Error> {
         val options1: SpanArithmetic = options
-        options1.duration = when (val tryResult = options1.duration.checkedNeg()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        options1.duration = when (val tryResult = options1.duration.checkedNeg()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return options1.checkedAdd(this)
     }
 
@@ -1721,23 +1795,29 @@ public open class Span(
      * # Example
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.std.cmp.Ordering
      * import jiff.ToSpan
      *
      * val span1 = 3.hours()
      * val span2 = 180.minutes()
-     * check(span1.compare(span2).getOrElse { return Result.failure(it) } == Ordering.Equal)
+     * check(when (val tryResult = span1.compare(span2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Ordering.Equal)
      * // But notice that the two spans are not equal via `Eq`:
      * check(span1.fieldwise() != span2.fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: negative spans are less than zero
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.std.cmp.Ordering
      * import jiff.ToSpan
      *
      * val span1 = -1.second()
      * val span2 = 0.seconds()
-     * check(span1.compare(span2).getOrElse { return Result.failure(it) } == Ordering.Less)
+     * check(when (val tryResult = span1.compare(span2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Ordering.Less)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: comparisons take DST into account
@@ -1746,22 +1826,25 @@ public open class Span(
      * account when comparing spans:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Zoned
      * import jiff.civil
+     * import jiff.civil.date
      *
      * val span1 = 79.hours().minutes(10)
      * val span2 = 3.days().hours(7).seconds(630)
      * val span3 = 3.days().hours(6).minutes(50)
-     * val relative: Zoned = "2020-11-01T00-07[America/LosAngeles]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-     * var spans = mutableListOf(span1, span2, span3)
-     * spans.sortBy({ s1, s2 -> s1.compare(Pair(s2, relative)).unwrap() })
+     * val relative: Zoned = when (val tryResult = "2020-11-01T00-07[America/LosAngeles]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val spans = mutableListOf(span1, span2, span3)
+     * spans.sortWith(Comparator { s1, s2 -> (s1.compare(Pair(s2, relative)).unwrap()).toInt() })
      * check(spans.map({ sp -> sp.fieldwise() }) == listOf(span1.fieldwise(), span3.fieldwise(), span2.fieldwise()))
      * // Compare with the result of sorting without taking DST into account.
      * // We can that by providing a relative civil date:
-     * val relative1 = civil.date(2020, 11, 1)
-     * spans.sortBy({ s1, s2 -> s1.compare(Pair(s2, relative1)).unwrap() })
+     * val relative1 = date(2020, 11, 1)
+     * spans.sortWith(Comparator { s1, s2 -> (s1.compare(Pair(s2, relative1)).unwrap()).toInt() })
      * check(spans.map({ sp -> sp.fieldwise() }) == listOf(span3.fieldwise(), span1.fieldwise(), span2.fieldwise()))
+     * return Result.Ok(Unit)
      * ```
      *
      * See the examples for [Span.total] if you want to sort spans without
@@ -1807,11 +1890,13 @@ public open class Span(
      * span:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 3.hours().minutes(10)
-     * check(span.total(Unit.Second).getOrElse { return Result.failure(it) } == 11400.0)
+     * check(when (val tryResult = span.total(Unit.Second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 11400.0)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: 24 hour days
@@ -1820,12 +1905,14 @@ public open class Span(
      * `123, 456, 789` seconds.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanTotal
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 123456789.seconds()
-     * check(span.total(SpanTotal.from(Unit.Day).daysAre24Hours()).getOrElse { return Result.failure(it) } == 1428.8980208333332)
+     * check(when (val tryResult = span.total(SpanTotal.from(Unit.Day).daysAre24Hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1428.8980208333332)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: DST is taken into account
@@ -1835,28 +1922,32 @@ public open class Span(
      * time:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.date
      *
      * val span = 744.hours()
-     * val relative = date(2024, 3, 1).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+     * val relative = when (val tryResult = date(2024, 3, 1).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * // Because of the short day, 744 hours is actually a little *more* than
      * // 1 month starting from 2024-03-01.
-     * check(span.total(Pair(Unit.Month, relative)).getOrElse { return Result.failure(it) } == 1.0013888888888889)
+     * check(when (val tryResult = span.total(Pair(Unit.Month, relative))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.0013888888888889)
+     * return Result.Ok(Unit)
      * ```
      *
      * Now compare what happens when the relative datetime is civil and not
      * time zone aware:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.date
      *
      * val span = 744.hours()
      * val relative = date(2024, 3, 1)
-     * check(span.total(Pair(Unit.Month, relative)).getOrElse { return Result.failure(it) } == 1.0)
+     * check(when (val tryResult = span.total(Pair(Unit.Month, relative))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.0)
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: infallible sorting
@@ -1870,6 +1961,7 @@ public open class Span(
      * representations for each span up-front:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.Zoned
@@ -1878,16 +1970,17 @@ public open class Span(
      * val span1 = 79.hours().minutes(10)
      * val span2 = 3.days().hours(7).seconds(630)
      * val span3 = 3.days().hours(6).minutes(50)
-     * val relative: Zoned = "2020-11-01T00-07[America/LosAngeles]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-     * var spans = mutableListOf(Pair(span1, span1.total(Pair(Unit.Day, relative)).getOrElse { return Result.failure(it) }), Pair(span2, span2.total(Pair(Unit.Day, relative)).getOrElse { return Result.failure(it) }), Pair(span3, span3.total(Pair(Unit.Day, relative)).getOrElse { return Result.failure(it) }))
-     * spans.sortBy({ (_, total1), (_, total2) -> total1.totalCmp(total2) })
+     * val relative: Zoned = when (val tryResult = "2020-11-01T00-07[America/LosAngeles]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val spans = mutableListOf(Pair(span1, when (val tryResult = span1.total(Pair(Unit.Day, relative))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }), Pair(span2, when (val tryResult = span2.total(Pair(Unit.Day, relative))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }), Pair(span3, when (val tryResult = span3.total(Pair(Unit.Day, relative))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }))
+     * spans.sortWith(Comparator { (_, total1), (_, total2) -> (total1.totalCmp(total2)).toInt() })
      * check(spans.map({ (sp, _) -> sp.fieldwise() }) == listOf(span1.fieldwise(), span3.fieldwise(), span2.fieldwise()))
      * // Compare with the result of sorting without taking DST into account.
      * // We do that here by providing a relative civil date.
-     * val relative1: Date = "2020-11-01".parse(Date.parse).getOrElse { return Result.failure(it) }
-     * var spans1 = mutableListOf(Pair(span1, span1.total(Pair(Unit.Day, relative1)).getOrElse { return Result.failure(it) }), Pair(span2, span2.total(Pair(Unit.Day, relative1)).getOrElse { return Result.failure(it) }), Pair(span3, span3.total(Pair(Unit.Day, relative1)).getOrElse { return Result.failure(it) }))
-     * spans1.sortBy({ (_, total1), (_, total2) -> total1.totalCmp(total2) })
+     * val relative1: Date = when (val tryResult = "2020-11-01".parse(Date.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * val spans1 = mutableListOf(Pair(span1, when (val tryResult = span1.total(Pair(Unit.Day, relative1))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }), Pair(span2, when (val tryResult = span2.total(Pair(Unit.Day, relative1))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }), Pair(span3, when (val tryResult = span3.total(Pair(Unit.Day, relative1))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }))
+     * spans1.sortWith(Comparator { (_, total1), (_, total2) -> (total1.totalCmp(total2)).toInt() })
      * check(spans1.map({ (sp, _) -> sp.fieldwise() }) == listOf(span3.fieldwise(), span1.fieldwise(), span2.fieldwise()))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun total(options: SpanTotal): Result<Double, Error> {
@@ -1970,24 +2063,28 @@ public open class Span(
      * datetime:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 123456789123456789L.nanoseconds()
-     * check(span.round(SpanRound.new().largest(Unit.Hour)).getOrElse { return Result.failure(it) }.fieldwise() == 34293.hours().minutes(33).seconds(9).milliseconds(123).microseconds(456).nanoseconds(789))
+     * check(when (val tryResult = span.round(SpanRound.new().largest(Unit.Hour))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.fieldwise() == 34293.hours().minutes(33).seconds(9).milliseconds(123).microseconds(456).nanoseconds(789))
+     * return Result.Ok(Unit)
      * ```
      *
      * Or you can opt into invariant 24-hour days (and 7-day weeks) without a
      * relative date with [SpanRound.daysAre24Hours]:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 123456789123456789L.nanoseconds()
-     * check(span.round(SpanRound.new().largest(Unit.Day).daysAre24Hours()).getOrElse { return Result.failure(it) }.fieldwise() == 1428.days().hours(21).minutes(33).seconds(9).milliseconds(123).microseconds(456).nanoseconds(789))
+     * check(when (val tryResult = span.round(SpanRound.new().largest(Unit.Day).daysAre24Hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.fieldwise() == 1428.days().hours(21).minutes(33).seconds(9).milliseconds(123).microseconds(456).nanoseconds(789))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: balancing and rounding
@@ -1996,23 +2093,27 @@ public open class Span(
      * nearest second:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 123456789123456789L.nanoseconds()
-     * check(span.round(SpanRound.new().largest(Unit.Hour).smallest(Unit.Second)).getOrElse { return Result.failure(it) } == 34293.hours().minutes(33).seconds(9).fieldwise())
+     * check(when (val tryResult = span.round(SpanRound.new().largest(Unit.Hour).smallest(Unit.Second))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 34293.hours().minutes(33).seconds(9).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * Or, just rounding to the nearest hour can make use of the
      * `From<Unit> for SpanRound` trait implementation:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 123456789123456789L.nanoseconds()
-     * check(span.round(Unit.Hour).getOrElse { return Result.failure(it) } == 34294.hours().fieldwise())
+     * check(when (val tryResult = span.round(Unit.Hour)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 34294.hours().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: balancing with a relative datetime
@@ -2021,6 +2122,7 @@ public open class Span(
      * it's easy to turn days into bigger units:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
@@ -2029,18 +2131,21 @@ public open class Span(
      * val span = 1000.days()
      * val relative = date(2000, 1, 1)
      * val options = SpanRound.new().largest(Unit.Year).relative(relative)
-     * check(span.round(options).getOrElse { return Result.failure(it) } == 2.years().months(8).days(26).fieldwise())
+     * check(when (val tryResult = span.round(options)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 2.years().months(8).days(26).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: round to the nearest half-hour
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.Span
      * import jiff.ToSpan
      * import jiff.Unit
      *
-     * val span: Span = "PT23h50m3.123s".parse(Span.parse).getOrElse { return Result.failure(it) }
-     * check(span.round(Pair(Unit.Minute, 30)).getOrElse { return Result.failure(it) } == 24.hours().fieldwise())
+     * val span: Span = when (val tryResult = "PT23h50m3.123s".parse(Span.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+     * check(when (val tryResult = span.round(Pair(Unit.Minute, 30))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 24.hours().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: yearly quarters in a span
@@ -2049,6 +2154,7 @@ public open class Span(
      * particular span of time.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.SpanRound
      * import jiff.ToSpan
@@ -2057,8 +2163,9 @@ public open class Span(
      *
      * val span1 = 10.months().days(15)
      * val round = SpanRound.new().smallest(Unit.Month).increment(3).mode(RoundMode.Trunc).relative(date(2024, 1, 1))
-     * val span2 = span1.round(round).getOrElse { return Result.failure(it) }
+     * val span2 = when (val tryResult = span1.round(round)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(span2.getMonths() / 3 == 3)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun round(options: SpanRound): Result<Span, Error> {
@@ -2101,15 +2208,17 @@ public open class Span(
      * year:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.ToSpan
      * import jiff.civil.date
      *
      * val span = 1.year()
-     * val duration = span.toDuration(date(2024, 1, 1)).getOrElse { return Result.failure(it) }
+     * val duration = when (val tryResult = span.toDuration(date(2024, 1, 1))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(duration == SignedDuration.fromSecs(31622400))
-     * val duration1 = span.toDuration(date(2023, 1, 1)).getOrElse { return Result.failure(it) }
+     * val duration1 = when (val tryResult = span.toDuration(date(2023, 1, 1))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(duration1 == SignedDuration.fromSecs(31536000))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: converting a span without a relative datetime
@@ -2120,14 +2229,16 @@ public open class Span(
      * [SpanRelativeTo.daysAre24Hours] marker:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SignedDuration
      * import jiff.SpanRelativeTo
      * import jiff.ToSpan
      * import jiff.civil.date
      *
      * val span = 1.week().days(1)
-     * val duration = span.toDuration(SpanRelativeTo.daysAre24Hours()).getOrElse { return Result.failure(it) }
+     * val duration = when (val tryResult = span.toDuration(SpanRelativeTo.daysAre24Hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(duration == SignedDuration.fromHours(192))
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun toDuration(relative: SpanRelativeTo): Result<SignedDuration, Error> {
@@ -2147,7 +2258,7 @@ public open class Span(
                 SpanRelativeToKind.DaysAre24Hours -> {
                     err("could not compute normalized relative span from {self} when all days are assumed to be 24 hours")
                 }
-            } })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
+            } })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
         check(relspan.span.largestUnit() <= Unit.Second)
         return Result.Ok<SignedDuration, Error>(relspan.span.toDurationInvariant())
     }
@@ -2192,7 +2303,7 @@ public open class Span(
      */
     public open fun yearsRanged(years: RInto<SpanYears>): Span {
         val years1 = years.rinto()
-        val span = this.copy(years = years1.abs())
+        val span = this.let { structBase2 -> Span(sign = structBase2.sign, units = structBase2.units, years = years1.abs(), months = structBase2.months, weeks = structBase2.weeks, days = structBase2.days, hours = structBase2.hours, minutes = structBase2.minutes, seconds = structBase2.seconds, milliseconds = structBase2.milliseconds, microseconds = structBase2.microseconds, nanoseconds = structBase2.nanoseconds) }
         span.sign = this.resign(years1, span)
         span.units = span.units.set(Unit.Year, years1 == 0)
         return span
@@ -2200,7 +2311,7 @@ public open class Span(
 
     public open fun monthsRanged(months: RInto<SpanMonths>): Span {
         val months1 = months.rinto()
-        val span = this.copy(months = months1.abs())
+        val span = this.let { structBase3 -> Span(sign = structBase3.sign, units = structBase3.units, years = structBase3.years, months = months1.abs(), weeks = structBase3.weeks, days = structBase3.days, hours = structBase3.hours, minutes = structBase3.minutes, seconds = structBase3.seconds, milliseconds = structBase3.milliseconds, microseconds = structBase3.microseconds, nanoseconds = structBase3.nanoseconds) }
         span.sign = this.resign(months1, span)
         span.units = span.units.set(Unit.Month, months1 == 0)
         return span
@@ -2208,7 +2319,7 @@ public open class Span(
 
     public open fun weeksRanged(weeks: RInto<SpanWeeks>): Span {
         val weeks1 = weeks.rinto()
-        val span = this.copy(weeks = weeks1.abs())
+        val span = this.let { structBase4 -> Span(sign = structBase4.sign, units = structBase4.units, years = structBase4.years, months = structBase4.months, weeks = weeks1.abs(), days = structBase4.days, hours = structBase4.hours, minutes = structBase4.minutes, seconds = structBase4.seconds, milliseconds = structBase4.milliseconds, microseconds = structBase4.microseconds, nanoseconds = structBase4.nanoseconds) }
         span.sign = this.resign(weeks1, span)
         span.units = span.units.set(Unit.Week, weeks1 == 0)
         return span
@@ -2216,7 +2327,7 @@ public open class Span(
 
     public open fun daysRanged(days: RInto<SpanDays>): Span {
         val days1 = days.rinto()
-        val span = this.copy(days = days1.abs())
+        val span = this.let { structBase5 -> Span(sign = structBase5.sign, units = structBase5.units, years = structBase5.years, months = structBase5.months, weeks = structBase5.weeks, days = days1.abs(), hours = structBase5.hours, minutes = structBase5.minutes, seconds = structBase5.seconds, milliseconds = structBase5.milliseconds, microseconds = structBase5.microseconds, nanoseconds = structBase5.nanoseconds) }
         span.sign = this.resign(days1, span)
         span.units = span.units.set(Unit.Day, days1 == 0)
         return span
@@ -2224,7 +2335,7 @@ public open class Span(
 
     public open fun hoursRanged(hours: RInto<SpanHours>): Span {
         val hours1 = hours.rinto()
-        val span = this.copy(hours = hours1.abs())
+        val span = this.let { structBase6 -> Span(sign = structBase6.sign, units = structBase6.units, years = structBase6.years, months = structBase6.months, weeks = structBase6.weeks, days = structBase6.days, hours = hours1.abs(), minutes = structBase6.minutes, seconds = structBase6.seconds, milliseconds = structBase6.milliseconds, microseconds = structBase6.microseconds, nanoseconds = structBase6.nanoseconds) }
         span.sign = this.resign(hours1, span)
         span.units = span.units.set(Unit.Hour, hours1 == 0)
         return span
@@ -2232,7 +2343,7 @@ public open class Span(
 
     public open fun minutesRanged(minutes: RInto<SpanMinutes>): Span {
         val minutes1 = minutes.rinto()
-        val span = this.copy(minutes = minutes1.abs())
+        val span = this.let { structBase7 -> Span(sign = structBase7.sign, units = structBase7.units, years = structBase7.years, months = structBase7.months, weeks = structBase7.weeks, days = structBase7.days, hours = structBase7.hours, minutes = minutes1.abs(), seconds = structBase7.seconds, milliseconds = structBase7.milliseconds, microseconds = structBase7.microseconds, nanoseconds = structBase7.nanoseconds) }
         span.sign = this.resign(minutes1, span)
         span.units = span.units.set(Unit.Minute, minutes1 == 0)
         return span
@@ -2240,7 +2351,7 @@ public open class Span(
 
     public open fun secondsRanged(seconds: RInto<SpanSeconds>): Span {
         val seconds1 = seconds.rinto()
-        val span = this.copy(seconds = seconds1.abs())
+        val span = this.let { structBase8 -> Span(sign = structBase8.sign, units = structBase8.units, years = structBase8.years, months = structBase8.months, weeks = structBase8.weeks, days = structBase8.days, hours = structBase8.hours, minutes = structBase8.minutes, seconds = seconds1.abs(), milliseconds = structBase8.milliseconds, microseconds = structBase8.microseconds, nanoseconds = structBase8.nanoseconds) }
         span.sign = this.resign(seconds1, span)
         span.units = span.units.set(Unit.Second, seconds1 == 0)
         return span
@@ -2248,7 +2359,7 @@ public open class Span(
 
     public open fun millisecondsRanged(milliseconds: RInto<SpanMilliseconds>): Span {
         val milliseconds1 = milliseconds.rinto()
-        val span = this.copy(milliseconds = milliseconds1.abs())
+        val span = this.let { structBase9 -> Span(sign = structBase9.sign, units = structBase9.units, years = structBase9.years, months = structBase9.months, weeks = structBase9.weeks, days = structBase9.days, hours = structBase9.hours, minutes = structBase9.minutes, seconds = structBase9.seconds, milliseconds = milliseconds1.abs(), microseconds = structBase9.microseconds, nanoseconds = structBase9.nanoseconds) }
         span.sign = this.resign(milliseconds1, span)
         span.units = span.units.set(Unit.Millisecond, milliseconds1 == 0)
         return span
@@ -2256,7 +2367,7 @@ public open class Span(
 
     public open fun microsecondsRanged(microseconds: RInto<SpanMicroseconds>): Span {
         val microseconds1 = microseconds.rinto()
-        val span = this.copy(microseconds = microseconds1.abs())
+        val span = this.let { structBase10 -> Span(sign = structBase10.sign, units = structBase10.units, years = structBase10.years, months = structBase10.months, weeks = structBase10.weeks, days = structBase10.days, hours = structBase10.hours, minutes = structBase10.minutes, seconds = structBase10.seconds, milliseconds = structBase10.milliseconds, microseconds = microseconds1.abs(), nanoseconds = structBase10.nanoseconds) }
         span.sign = this.resign(microseconds1, span)
         span.units = span.units.set(Unit.Microsecond, microseconds1 == 0)
         return span
@@ -2264,59 +2375,59 @@ public open class Span(
 
     public open fun nanosecondsRanged(nanoseconds: RInto<SpanNanoseconds>): Span {
         val nanoseconds1 = nanoseconds.rinto()
-        val span = this.copy(nanoseconds = nanoseconds1.abs())
+        val span = this.let { structBase11 -> Span(sign = structBase11.sign, units = structBase11.units, years = structBase11.years, months = structBase11.months, weeks = structBase11.weeks, days = structBase11.days, hours = structBase11.hours, minutes = structBase11.minutes, seconds = structBase11.seconds, milliseconds = structBase11.milliseconds, microseconds = structBase11.microseconds, nanoseconds = nanoseconds1.abs()) }
         span.sign = this.resign(nanoseconds1, span)
         span.units = span.units.set(Unit.Nanosecond, nanoseconds1 == 0)
         return span
     }
 
     public open fun tryYearsRanged(years: TryRInto<SpanYears>): Result<Span, Error> {
-        val years1 = when (val tryResult = years.tryRinto("years")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val years1 = when (val tryResult = years.tryRinto("years")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.yearsRanged(years1))
     }
 
     public open fun tryMonthsRanged(months: TryRInto<SpanMonths>): Result<Span, Error> {
-        val months1 = when (val tryResult = months.tryRinto("months")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val months1 = when (val tryResult = months.tryRinto("months")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.monthsRanged(months1))
     }
 
     public open fun tryWeeksRanged(weeks: TryRInto<SpanWeeks>): Result<Span, Error> {
-        val weeks1 = when (val tryResult = weeks.tryRinto("weeks")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val weeks1 = when (val tryResult = weeks.tryRinto("weeks")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.weeksRanged(weeks1))
     }
 
     public open fun tryDaysRanged(days: TryRInto<SpanDays>): Result<Span, Error> {
-        val days1 = when (val tryResult = days.tryRinto("days")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val days1 = when (val tryResult = days.tryRinto("days")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.daysRanged(days1))
     }
 
     public open fun tryHoursRanged(hours: TryRInto<SpanHours>): Result<Span, Error> {
-        val hours1 = when (val tryResult = hours.tryRinto("hours")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val hours1 = when (val tryResult = hours.tryRinto("hours")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.hoursRanged(hours1))
     }
 
     public open fun tryMinutesRanged(minutes: TryRInto<SpanMinutes>): Result<Span, Error> {
-        val minutes1 = when (val tryResult = minutes.tryRinto("minutes")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val minutes1 = when (val tryResult = minutes.tryRinto("minutes")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.minutesRanged(minutes1))
     }
 
     public open fun trySecondsRanged(seconds: TryRInto<SpanSeconds>): Result<Span, Error> {
-        val seconds1 = when (val tryResult = seconds.tryRinto("seconds")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val seconds1 = when (val tryResult = seconds.tryRinto("seconds")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.secondsRanged(seconds1))
     }
 
     public open fun tryMillisecondsRanged(milliseconds: TryRInto<SpanMilliseconds>): Result<Span, Error> {
-        val milliseconds1 = when (val tryResult = milliseconds.tryRinto("milliseconds")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val milliseconds1 = when (val tryResult = milliseconds.tryRinto("milliseconds")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.millisecondsRanged(milliseconds1))
     }
 
     public open fun tryMicrosecondsRanged(microseconds: TryRInto<SpanMicroseconds>): Result<Span, Error> {
-        val microseconds1 = when (val tryResult = microseconds.tryRinto("microseconds")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val microseconds1 = when (val tryResult = microseconds.tryRinto("microseconds")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.microsecondsRanged(microseconds1))
     }
 
     public open fun tryNanosecondsRanged(nanoseconds: TryRInto<SpanNanoseconds>): Result<Span, Error> {
-        val nanoseconds1 = when (val tryResult = nanoseconds.tryRinto("nanoseconds")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val nanoseconds1 = when (val tryResult = nanoseconds.tryRinto("nanoseconds")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         return Result.Ok<Span, Error>(this.nanosecondsRanged(nanoseconds1))
     }
 
@@ -2386,14 +2497,14 @@ public open class Span(
      * All units above weeks are always ignored.
      */
     public open fun toInvariantNanoseconds(): NoUnits128 {
-        var nanos = NoUnits128.rfrom(this.getNanosecondsRanged())
-        nanos += NoUnits128.rfrom(this.getMicrosecondsRanged()) * NANOS_PER_MICRO
-        nanos += NoUnits128.rfrom(this.getMillisecondsRanged()) * NANOS_PER_MILLI
-        nanos += NoUnits128.rfrom(this.getSecondsRanged()) * NANOS_PER_SECOND
-        nanos += NoUnits128.rfrom(this.getMinutesRanged()) * NANOS_PER_MINUTE
-        nanos += NoUnits128.rfrom(this.getHoursRanged()) * NANOS_PER_HOUR
-        nanos += NoUnits128.rfrom(this.getDaysRanged()) * NANOS_PER_CIVIL_DAY
-        nanos += NoUnits128.rfrom(this.getWeeksRanged()) * NANOS_PER_CIVIL_WEEK
+        var nanos = Ri128.rfrom(this.getNanosecondsRanged())
+        nanos += Ri128.rfrom(this.getMicrosecondsRanged()) * NANOS_PER_MICRO
+        nanos += Ri128.rfrom(this.getMillisecondsRanged()) * NANOS_PER_MILLI
+        nanos += Ri128.rfrom(this.getSecondsRanged()) * NANOS_PER_SECOND
+        nanos += Ri128.rfrom(this.getMinutesRanged()) * NANOS_PER_MINUTE
+        nanos += Ri128.rfrom(this.getHoursRanged()) * NANOS_PER_HOUR
+        nanos += Ri128.rfrom(this.getDaysRanged()) * NANOS_PER_CIVIL_DAY
+        nanos += Ri128.rfrom(this.getWeeksRanged()) * NANOS_PER_CIVIL_WEEK
         return nanos
     }
 
@@ -2416,11 +2527,11 @@ public open class Span(
         if (this.hasFractionalSeconds()) {
             return null
         }
-        var seconds = NoUnits.rfrom(this.getSecondsRanged())
-        seconds += NoUnits.rfrom(this.getMinutesRanged()) * SECONDS_PER_MINUTE
-        seconds += NoUnits.rfrom(this.getHoursRanged()) * SECONDS_PER_HOUR
-        seconds += NoUnits.rfrom(this.getDaysRanged()) * SECONDS_PER_CIVIL_DAY
-        seconds += NoUnits.rfrom(this.getWeeksRanged()) * SECONDS_PER_CIVIL_WEEK
+        var seconds = Ri64.rfrom(this.getSecondsRanged())
+        seconds += Ri64.rfrom(this.getMinutesRanged()) * SECONDS_PER_MINUTE
+        seconds += Ri64.rfrom(this.getHoursRanged()) * SECONDS_PER_HOUR
+        seconds += Ri64.rfrom(this.getDaysRanged()) * SECONDS_PER_CIVIL_DAY
+        seconds += Ri64.rfrom(this.getWeeksRanged()) * SECONDS_PER_CIVIL_WEEK
         return seconds
     }
 
@@ -2474,31 +2585,31 @@ public open class Span(
         var span = this
         // Unit.Nanosecond is the minimum, so nothing can be smaller than it.
         if (unit <= Unit.Microsecond) {
-            span = span.microsecondsRanged(C(0))
+            span = span.microsecondsRanged(c(0L))
         }
         if (unit <= Unit.Millisecond) {
-            span = span.millisecondsRanged(C(0))
+            span = span.millisecondsRanged(c(0L))
         }
         if (unit <= Unit.Second) {
-            span = span.secondsRanged(C(0))
+            span = span.secondsRanged(c(0L))
         }
         if (unit <= Unit.Minute) {
-            span = span.minutesRanged(C(0))
+            span = span.minutesRanged(c(0L))
         }
         if (unit <= Unit.Hour) {
-            span = span.hoursRanged(C(0))
+            span = span.hoursRanged(c(0L))
         }
         if (unit <= Unit.Day) {
-            span = span.daysRanged(C(0))
+            span = span.daysRanged(c(0L))
         }
         if (unit <= Unit.Week) {
-            span = span.weeksRanged(C(0))
+            span = span.weeksRanged(c(0L))
         }
         if (unit <= Unit.Month) {
-            span = span.monthsRanged(C(0))
+            span = span.monthsRanged(c(0L))
         }
         if (unit <= Unit.Year) {
-            span = span.yearsRanged(C(0))
+            span = span.yearsRanged(c(0L))
         }
         return span
     }
@@ -2510,31 +2621,31 @@ public open class Span(
     public open fun withoutLower(unit: Unit): Span {
         var span = this
         if (unit > Unit.Nanosecond) {
-            span = span.nanosecondsRanged(C(0))
+            span = span.nanosecondsRanged(c(0L))
         }
         if (unit > Unit.Microsecond) {
-            span = span.microsecondsRanged(C(0))
+            span = span.microsecondsRanged(c(0L))
         }
         if (unit > Unit.Millisecond) {
-            span = span.millisecondsRanged(C(0))
+            span = span.millisecondsRanged(c(0L))
         }
         if (unit > Unit.Second) {
-            span = span.secondsRanged(C(0))
+            span = span.secondsRanged(c(0L))
         }
         if (unit > Unit.Minute) {
-            span = span.minutesRanged(C(0))
+            span = span.minutesRanged(c(0L))
         }
         if (unit > Unit.Hour) {
-            span = span.hoursRanged(C(0))
+            span = span.hoursRanged(c(0L))
         }
         if (unit > Unit.Day) {
-            span = span.daysRanged(C(0))
+            span = span.daysRanged(c(0L))
         }
         if (unit > Unit.Week) {
-            span = span.weeksRanged(C(0))
+            span = span.weeksRanged(c(0L))
         }
         if (unit > Unit.Month) {
-            span = span.monthsRanged(C(0))
+            span = span.monthsRanged(c(0L))
         }
         // Unit.Year is the max, so nothing can be bigger than it.
         return span
@@ -2546,7 +2657,7 @@ public open class Span(
      * If all non-time units are zero, then this returns `None`.
      */
     public open fun smallestNonTimeNonZeroUnitError(): Error? {
-        val nonTimeUnit = this.largestCalendarUnit()
+        val nonTimeUnit = (this.largestCalendarUnit() ?: return null)
         return err("operation can only be performed with units of hours or smaller, but found non-zero {unit} units (operations on `Timestamp`, `tz::Offset` and `civil::Time` don't support calendar units in a `Span`)", unit = nonTimeUnit.singular())
     }
 
@@ -2572,50 +2683,6 @@ public open class Span(
     public open fun units(): UnitSet = this.units
 
     /**
-     * Returns a string containing the value of all non-zero fields.
-     *
-     * This is useful for debugging. Normally, this would be the "alternate"
-     * debug impl (perhaps), but that's what insta uses and I preferred having
-     * the friendly format used there since it is much more terse.
-     */
-    public open fun debug(): String {
-        val buf = ""
-        buf.append("Span { sign: ${this.sign}, units: ${this.units}").unwrap()
-        if (this.years != 0) {
-            buf.append(", years: ${this.years}").unwrap()
-        }
-        if (this.months != 0) {
-            buf.append(", months: ${this.months}").unwrap()
-        }
-        if (this.weeks != 0) {
-            buf.append(", weeks: ${this.weeks}").unwrap()
-        }
-        if (this.days != 0) {
-            buf.append(", days: ${this.days}").unwrap()
-        }
-        if (this.hours != 0) {
-            buf.append(", hours: ${this.hours}").unwrap()
-        }
-        if (this.minutes != 0) {
-            buf.append(", minutes: ${this.minutes}").unwrap()
-        }
-        if (this.seconds != 0) {
-            buf.append(", seconds: ${this.seconds}").unwrap()
-        }
-        if (this.milliseconds != 0) {
-            buf.append(", milliseconds: ${this.milliseconds}").unwrap()
-        }
-        if (this.microseconds != 0) {
-            buf.append(", microseconds: ${this.microseconds}").unwrap()
-        }
-        if (this.nanoseconds != 0) {
-            buf.append(", nanoseconds: ${this.nanoseconds}").unwrap()
-        }
-        buf.append(" }").unwrap()
-        return buf
-    }
-
-    /**
      * Given some new units to set on this span and the span updates with the
      * new units, this determines the what the sign of `new` should be.
      */
@@ -2623,7 +2690,7 @@ public open class Span(
         val units1 = units.rinto()
         // Negative units anywhere always makes the entire span negative.
         if (units1 < 0) {
-            return Sign.N(-1)
+            return Ri8.N(-1)
         }
         var newIsZero = new.sign == 0 && units1 == 0
         // When `units == 0` and it was previously non-zero, then `new.sign`
@@ -2636,7 +2703,7 @@ public open class Span(
         return run {
             val matchVal = Pair(this.isZero(), newIsZero)
             when {
-                matchVal.second == true -> Sign.N(0)
+                matchVal.second == true -> Ri8.N(0)
                 matchVal.first == true && matchVal.second == false -> units1.signum().rinto()
                 // If the old and new span are both non-zero, and we know our new
                 // units are not negative, then the sign remains unchanged.
@@ -2645,17 +2712,14 @@ public open class Span(
         }
     }
 
-    public open fun fmt(f: StringBuilder) {
-        DEFAULT_SPAN_PRINTER.printSpan(this, StdFmtWrite(f)).mapErr({ Error })
-    }
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = DEFAULT_SPAN_PRINTER.printSpan(this, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
 
-    public open fun fmtDisplay(f: StringBuilder) {
+    public open fun fmtDisplay(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         if (f.alternate()) {
-            DEFAULT_SPAN_PRINTER.printSpan(this, StdFmtWrite(f)).mapErr({ Error })
+            DEFAULT_SPAN_PRINTER.printSpan(this, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
         } else {
-            io.github.kotlinmania.jiff.fmt.temporal.DEFAULT_SPAN_PRINTER.printSpan(this, StdFmtWrite(f)).mapErr({ Error })
+            io.github.kotlinmania.jiff.fmt.temporal.DEFAULT_SPAN_PRINTER.printSpan(this, StdFmtWrite(f)).mapErr({ io.github.kotlinmania.rustlang.core.fmt.Error() })
         }
-    }
 
     public override fun neg(): Span = this.negate()
 
@@ -2665,8 +2729,6 @@ public open class Span(
      * This panics on overflow. For checked arithmetic, use [Span.checkedMul].
      */
     public override fun mul(rhs: Long): Span = (this.checkedMul(rhs) ?: error("multiplying `Span` by a scalar overflowed"))
-
-    public open fun <S : Serializer> serialize(serializer: S): Result<Ok, Error> = serializer.collectStr(this)
 
     public open fun eq(rhs: SpanFieldwise): Boolean = this.fieldwise() == rhs
 
@@ -2697,97 +2759,97 @@ public open class Span(
             return when (largest) {
                 Unit.Week -> {
                     val micros = nanos1.divCeil(NANOS_PER_MICRO)
-                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val millis = micros.divCeil(MICROS_PER_MILLI)
-                    span = when (val tryResult = span.tryMicrosecondsRanged(micros.remCeil(MICROS_PER_MILLI))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMicrosecondsRanged(micros.remCeil(MICROS_PER_MILLI))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val secs = millis.divCeil(MILLIS_PER_SECOND)
-                    span = when (val tryResult = span.tryMillisecondsRanged(millis.remCeil(MILLIS_PER_SECOND))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMillisecondsRanged(millis.remCeil(MILLIS_PER_SECOND))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val mins = secs.divCeil(SECONDS_PER_MINUTE)
-                    span = when (val tryResult = span.trySecondsRanged(secs.remCeil(SECONDS_PER_MINUTE))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.trySecondsRanged(secs.remCeil(SECONDS_PER_MINUTE))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val hours = mins.divCeil(MINUTES_PER_HOUR)
-                    span = when (val tryResult = span.tryMinutesRanged(mins.remCeil(MINUTES_PER_HOUR))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMinutesRanged(mins.remCeil(MINUTES_PER_HOUR))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val days = hours.divCeil(HOURS_PER_CIVIL_DAY)
-                    span = when (val tryResult = span.tryHoursRanged(hours.remCeil(HOURS_PER_CIVIL_DAY))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryHoursRanged(hours.remCeil(HOURS_PER_CIVIL_DAY))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val weeks = days.divCeil(DAYS_PER_CIVIL_WEEK)
-                    span = when (val tryResult = span.tryDaysRanged(days.remCeil(DAYS_PER_CIVIL_WEEK))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-                    span = when (val tryResult = span.tryWeeksRanged(weeks)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryDaysRanged(days.remCeil(DAYS_PER_CIVIL_WEEK))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryWeeksRanged(weeks)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     Result.Ok<Span, Error>(span)
                 }
                 Unit.Year, Unit.Month, Unit.Day -> {
                     // Unit.Year | Unit.Month | Unit.Week | Unit.Day => (
                     val micros1 = nanos1.divCeil(NANOS_PER_MICRO)
-                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val millis1 = micros1.divCeil(MICROS_PER_MILLI)
-                    span = when (val tryResult = span.tryMicrosecondsRanged(micros1.remCeil(MICROS_PER_MILLI))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMicrosecondsRanged(micros1.remCeil(MICROS_PER_MILLI))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val secs1 = millis1.divCeil(MILLIS_PER_SECOND)
-                    span = when (val tryResult = span.tryMillisecondsRanged(millis1.remCeil(MILLIS_PER_SECOND))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMillisecondsRanged(millis1.remCeil(MILLIS_PER_SECOND))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val mins1 = secs1.divCeil(SECONDS_PER_MINUTE)
-                    span = when (val tryResult = span.trySecondsRanged(secs1.remCeil(SECONDS_PER_MINUTE))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.trySecondsRanged(secs1.remCeil(SECONDS_PER_MINUTE))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val hours1 = mins1.divCeil(MINUTES_PER_HOUR)
-                    span = when (val tryResult = span.tryMinutesRanged(mins1.remCeil(MINUTES_PER_HOUR))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMinutesRanged(mins1.remCeil(MINUTES_PER_HOUR))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val days1 = hours1.divCeil(HOURS_PER_CIVIL_DAY)
-                    span = when (val tryResult = span.tryHoursRanged(hours1.remCeil(HOURS_PER_CIVIL_DAY))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-                    span = when (val tryResult = span.tryDaysRanged(days1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryHoursRanged(hours1.remCeil(HOURS_PER_CIVIL_DAY))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryDaysRanged(days1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     Result.Ok<Span, Error>(span)
                 }
                 Unit.Hour -> {
                     val micros2 = nanos1.divCeil(NANOS_PER_MICRO)
-                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val millis2 = micros2.divCeil(MICROS_PER_MILLI)
-                    span = when (val tryResult = span.tryMicrosecondsRanged(micros2.remCeil(MICROS_PER_MILLI))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMicrosecondsRanged(micros2.remCeil(MICROS_PER_MILLI))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val secs2 = millis2.divCeil(MILLIS_PER_SECOND)
-                    span = when (val tryResult = span.tryMillisecondsRanged(millis2.remCeil(MILLIS_PER_SECOND))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMillisecondsRanged(millis2.remCeil(MILLIS_PER_SECOND))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val mins2 = secs2.divCeil(SECONDS_PER_MINUTE)
-                    span = when (val tryResult = span.trySecondsRanged(secs2.remCeil(SECONDS_PER_MINUTE))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.trySecondsRanged(secs2.remCeil(SECONDS_PER_MINUTE))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val hours2 = mins2.divCeil(MINUTES_PER_HOUR)
-                    span = when (val tryResult = span.tryMinutesRanged(mins2.remCeil(MINUTES_PER_HOUR))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-                    span = when (val tryResult = span.tryHoursRanged(hours2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMinutesRanged(mins2.remCeil(MINUTES_PER_HOUR))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryHoursRanged(hours2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     Result.Ok<Span, Error>(span)
                 }
                 Unit.Minute -> {
                     val micros3 = nanos1.divCeil(NANOS_PER_MICRO)
-                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val millis3 = micros3.divCeil(MICROS_PER_MILLI)
-                    span = when (val tryResult = span.tryMicrosecondsRanged(micros3.remCeil(MICROS_PER_MILLI))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMicrosecondsRanged(micros3.remCeil(MICROS_PER_MILLI))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val secs3 = millis3.divCeil(MILLIS_PER_SECOND)
-                    span = when (val tryResult = span.tryMillisecondsRanged(millis3.remCeil(MILLIS_PER_SECOND))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMillisecondsRanged(millis3.remCeil(MILLIS_PER_SECOND))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val mins3 = secs3.divCeil(SECONDS_PER_MINUTE)
-                    span = when (val tryResult = span.trySeconds(secs3.remCeil(SECONDS_PER_MINUTE))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-                    span = when (val tryResult = span.tryMinutesRanged(mins3)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.trySeconds(secs3.remCeil(SECONDS_PER_MINUTE))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMinutesRanged(mins3)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     Result.Ok<Span, Error>(span)
                 }
                 Unit.Second -> {
                     val micros4 = nanos1.divCeil(NANOS_PER_MICRO)
-                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val millis4 = micros4.divCeil(MICROS_PER_MILLI)
-                    span = when (val tryResult = span.tryMicrosecondsRanged(micros4.remCeil(MICROS_PER_MILLI))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMicrosecondsRanged(micros4.remCeil(MICROS_PER_MILLI))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val secs4 = millis4.divCeil(MILLIS_PER_SECOND)
-                    span = when (val tryResult = span.tryMillisecondsRanged(millis4.remCeil(MILLIS_PER_SECOND))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-                    span = when (val tryResult = span.trySecondsRanged(secs4)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMillisecondsRanged(millis4.remCeil(MILLIS_PER_SECOND))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.trySecondsRanged(secs4)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     Result.Ok<Span, Error>(span)
                 }
                 Unit.Millisecond -> {
                     val micros5 = nanos1.divCeil(NANOS_PER_MICRO)
-                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     val millis5 = micros5.divCeil(MICROS_PER_MILLI)
-                    span = when (val tryResult = span.tryMicrosecondsRanged(micros5.remCeil(MICROS_PER_MILLI))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-                    span = when (val tryResult = span.tryMillisecondsRanged(millis5)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMicrosecondsRanged(micros5.remCeil(MICROS_PER_MILLI))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMillisecondsRanged(millis5)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     Result.Ok<Span, Error>(span)
                 }
                 Unit.Microsecond -> {
                     val micros6 = nanos1.divCeil(NANOS_PER_MICRO)
-                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
-                    span = when (val tryResult = span.tryMicrosecondsRanged(micros6)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1.remCeil(NANOS_PER_MICRO))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryMicrosecondsRanged(micros6)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     Result.Ok<Span, Error>(span)
                 }
                 Unit.Nanosecond -> {
-                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    span = when (val tryResult = span.tryNanosecondsRanged(nanos1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     Result.Ok<Span, Error>(span)
                 }
             }
         }
 
-        public fun default(): Span = Span(sign = Ri8.N(0), units = UnitSet.empty(), years = C(0).rinto(), months = C(0).rinto(), weeks = C(0).rinto(), days = C(0).rinto(), hours = C(0).rinto(), minutes = C(0).rinto(), seconds = C(0).rinto(), milliseconds = C(0).rinto(), microseconds = C(0).rinto(), nanoseconds = C(0).rinto())
+        public fun default(): Span = Span(sign = Ri8.N(0), units = UnitSet.empty(), years = c(0L).rinto(), months = c(0L).rinto(), weeks = c(0L).rinto(), days = c(0L).rinto(), hours = c(0L).rinto(), minutes = c(0L).rinto(), seconds = c(0L).rinto(), milliseconds = c(0L).rinto(), microseconds = c(0L).rinto(), nanoseconds = c(0L).rinto())
 
         public fun fromStr(string: String): Result<Span, Error> = parseIsoOrFriendly(string.encodeToByteArray().map { it.toUByte() })
 
@@ -2807,15 +2869,17 @@ public open class Span(
          * This shows a basic conversion:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
+         * import io.github.kotlinmania.rustlang.core.time.Duration
          * import jiff.Span
          * import jiff.ToSpan
-         * import std.time.Duration
          *
          * val duration = Duration.new(86400, 123456789)
-         * val span = Span.tryFrom(duration).getOrElse { return Result.failure(it) }
+         * val span = when (val tryResult = Span.tryFrom(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * // A duration-to-span conversion always results in a span with
          * // non-zero units no bigger than seconds.
          * check(span.fieldwise() == 86400.seconds().milliseconds(123).microseconds(456).nanoseconds(789))
+         * return Result.Ok(Unit)
          * ```
          *
          * # Example: rounding
@@ -2824,27 +2888,29 @@ public open class Span(
          * it up to bigger units given a relative date:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
+         * import io.github.kotlinmania.rustlang.core.time.Duration
          * import jiff.Span
          * import jiff.SpanRound
          * import jiff.ToSpan
          * import jiff.Unit
          * import jiff.civil.date
-         * import std.time.Duration
          *
          * val duration = Duration.new(450 * 86401, 0)
-         * val span = Span.tryFrom(duration).getOrElse { return Result.failure(it) }
+         * val span = when (val tryResult = Span.tryFrom(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * // We get back a simple span of just seconds:
          * check(span.fieldwise() == Span.new().seconds(450 * 86401))
          * // But we can balance it up to bigger units:
          * val options = SpanRound.new().largest(Unit.Year).relative(date(2024, 1, 1))
-         * check(span.round(options).getOrElse { return Result.failure(it) } == 1.year().months(2).days(25).minutes(7).seconds(30).fieldwise())
+         * check(when (val tryResult = span.round(options)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.year().months(2).days(25).minutes(7).seconds(30).fieldwise())
+         * return Result.Ok(Unit)
          * ```
          */
         public fun tryFrom(d: UnsignedDuration): Result<Span, Error> {
             val seconds =
                 when (val tryResult = Long.tryFrom(d.asSecs()).mapErr({
                     err("seconds from {d:?} overflows a 64-bit signed integer")
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
             val nanoseconds = Long.from(d.subsecNanos())
             val milliseconds = nanoseconds / NANOS_PER_MILLI.value()
             val microseconds = (nanoseconds % NANOS_PER_MILLI.value()) / NANOS_PER_MICRO.value()
@@ -2852,7 +2918,7 @@ public open class Span(
             val span =
                 when (val tryResult = Span.new().trySeconds(seconds).withContext({
                     err("duration {d:?} overflows limits of a Jiff `Span`")
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
             // These are all OK because `Duration.subsecNanos` is guaranteed to
             // return less than 1_000_000_000 nanoseconds. And splitting that up
             // into millis, micros and nano components is guaranteed to fit into
@@ -2876,15 +2942,17 @@ public open class Span(
          * This shows a basic conversion:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.SignedDuration
          * import jiff.Span
          * import jiff.ToSpan
          *
          * val duration = SignedDuration.new(86400, 123456789)
-         * val span = Span.tryFrom(duration).getOrElse { return Result.failure(it) }
+         * val span = when (val tryResult = Span.tryFrom(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * // A duration-to-span conversion always results in a span with
          * // non-zero units no bigger than seconds.
          * check(span.fieldwise() == 86400.seconds().milliseconds(123).microseconds(456).nanoseconds(789))
+         * return Result.Ok(Unit)
          * ```
          *
          * # Example: rounding
@@ -2893,6 +2961,7 @@ public open class Span(
          * round it up to bigger units given a relative date:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.SignedDuration
          * import jiff.Span
          * import jiff.SpanRound
@@ -2901,42 +2970,30 @@ public open class Span(
          * import jiff.civil.date
          *
          * val duration = SignedDuration.new(450 * 86401, 0)
-         * val span = Span.tryFrom(duration).getOrElse { return Result.failure(it) }
+         * val span = when (val tryResult = Span.tryFrom(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * // We get back a simple span of just seconds:
          * check(span.fieldwise() == Span.new().seconds(450 * 86401))
          * // But we can balance it up to bigger units:
          * val options = SpanRound.new().largest(Unit.Year).relative(date(2024, 1, 1))
-         * check(span.round(options).getOrElse { return Result.failure(it) } == 1.year().months(2).days(25).minutes(7).seconds(30).fieldwise())
+         * check(when (val tryResult = span.round(options)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.year().months(2).days(25).minutes(7).seconds(30).fieldwise())
+         * return Result.Ok(Unit)
          * ```
          */
         public fun tryFrom(d: SignedDuration): Result<Span, Error> {
             val seconds = d.asSecs()
-            val nanoseconds = Long.from(d.subsecNanos())
+            val nanoseconds = d.subsecNanos().toLong()
             val milliseconds = nanoseconds / NANOS_PER_MILLI.value()
             val microseconds = (nanoseconds % NANOS_PER_MILLI.value()) / NANOS_PER_MICRO.value()
             val nanoseconds1 = nanoseconds % NANOS_PER_MICRO.value()
             val span =
                 when (val tryResult = Span.new().trySeconds(seconds).withContext({
                     err("signed duration {d:?} overflows limits of a Jiff `Span`")
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
             // These are all OK because `| SignedDuration.subsecNanos |` is
             // guaranteed to return less than 1_000_000_000 nanoseconds. And
             // splitting that up into millis, micros and nano components is
             // guaranteed to fit into the limits of a `Span`.
             return Result.Ok<Span, Error>(span.milliseconds(milliseconds).microseconds(microseconds).nanoseconds(nanoseconds1))
-        }
-
-        public fun <D : Deserializer> deserialize(deserializer: D): Result<Span, Error> {
-            open class SpanVisitor : de.Visitor {
-                public open fun expecting(f: StringBuilder) {
-                    f.append("a span duration string")
-                }
-
-                public open fun <E : de.Error> visitBytes(value: List<UByte>): Result<Span, E> = parseIsoOrFriendly(value).mapErr(de.Error::custom)
-
-                public open fun <E : de.Error> visitStr(value: String): Result<Span, E> = this.visitBytes(value.encodeToByteArray().map { it.toUByte() })
-            }
-            return deserializer.deserializeStr(SpanVisitor())
         }
 
         public fun from(span: SpanFieldwise): Span = span.value
@@ -2978,12 +3035,14 @@ public fun Long.mul(rhs: Span): Span = (rhs.checkedMul(this) ?: error("multiplyi
  * smaller, and the corresponding `Duration` value:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.core.time.Duration
  * import jiff.Span
- * import std.time.Duration
  *
  * val sp = Span.new().hours(175307616).minutes(10518456960L).seconds(631107417600L).milliseconds(631107417600000L).microseconds(631107417600000000L).nanoseconds(9223372036854775807L)
- * val duration = Duration.tryFrom(sp).getOrElse { return Result.failure(it) }
+ * val duration = when (val tryResult = Duration.tryFrom(sp)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(duration == Duration.new(3164760460036, 854775807))
+ * return Result.Ok(Unit)
  * ```
  *
  * # Example: converting a negative span
@@ -2994,21 +3053,23 @@ public fun Long.mul(rhs: Span): Span = (rhs.checkedMul(this) ?: error("multiplyi
  * span positive before converting it to a `Duration`:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.core.time.Duration
  * import jiff.Span
  * import jiff.ToSpan
- * import std.time.Duration
  *
  * val span = -86400.seconds().nanoseconds(1)
- * val (sign, duration) = Pair(span.signum(), Duration.tryFrom(span.abs()).getOrElse { return Result.failure(it) })
+ * val (sign, duration) = Pair(span.signum(), when (val tryResult = Duration.tryFrom(span.abs())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) })
  * check(Pair(sign, duration) == Pair(-1, Duration.new(86400, 1)))
+ * return Result.Ok(Unit)
  * ```
  */
 public fun tryFromUnsignedDuration(sp: Span): Result<UnsignedDuration, Error> {
     // This isn't needed, but improves error messages.
     if (sp.isNegative()) {
-        return Result.Err<UnsignedDuration, Error>(err("cannot convert negative span {sp:?} to unsigned std::time::Duration"))
+        return err(err("cannot convert negative span {sp:?} to unsigned std::time::Duration"))
     }
-    return SignedDuration.tryFrom(sp).andThen(UnsignedDuration::tryFrom)
+    return SignedDuration.tryFrom(sp).andThen({ UnsignedDuration.tryFrom(it) })
 }
 
 /**
@@ -3035,16 +3096,18 @@ public fun tryFromUnsignedDuration(sp: Span): Result<UnsignedDuration, Error> {
  * smaller, and the corresponding `SignedDuration` value:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SignedDuration
  * import jiff.Span
  *
  * val sp = Span.new().hours(175307616).minutes(10518456960L).seconds(631107417600L).milliseconds(631107417600000L).microseconds(631107417600000000L).nanoseconds(9223372036854775807L)
- * val duration = SignedDuration.tryFrom(sp).getOrElse { return Result.failure(it) }
+ * val duration = when (val tryResult = SignedDuration.tryFrom(sp)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(duration == SignedDuration.new(3164760460036, 854775807))
+ * return Result.Ok(Unit)
  * ```
  */
 public fun tryFromSignedDuration(sp: Span): Result<SignedDuration, Error> {
-    when (val tryResult = requiresRelativeDateErr(sp.largestUnit()).context("failed to convert span to duration without relative datetime (must use `Span::to_duration` instead)")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
+    when (val tryResult = requiresRelativeDateErr(sp.largestUnit()).context("failed to convert span to duration without relative datetime (must use `Span::to_duration` instead)")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<SignedDuration, Error>(tryResult.errValue()) }
     return Result.Ok<SignedDuration, Error>(sp.toDurationInvariant())
 }
 
@@ -3088,15 +3151,17 @@ public fun tryFromSignedDuration(sp: Span): Result<SignedDuration, Error> {
  * distinct values, but `Span.compare` considers them to be equivalent:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.std.cmp.Ordering
  * import jiff.ToSpan
- * import std.cmp.Ordering
  *
  * check(120.minutes().fieldwise() != 2.hours().fieldwise())
- * check(120.minutes().compare(2.hours()).getOrElse { return Result.failure(it) } == Ordering.Equal)
+ * check(when (val tryResult = 120.minutes().compare(2.hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Ordering.Equal)
  * // These comparisons are allowed between a `Span` and a `SpanFieldwise`.
  * // Namely, as long as one value is "fieldwise," then the comparison is OK.
  * check(120.minutes().fieldwise() != 2.hours())
  * check(120.minutes() != 2.hours().fieldwise())
+ * return Result.Ok(Unit)
  * ```
  */
 public open class SpanFieldwise(
@@ -3134,6 +3199,8 @@ public open class SpanFieldwise(
     }
 
     public companion object {
+        public fun default(): SpanFieldwise = SpanFieldwise(Span.default())
+
         public fun from(span: Span): SpanFieldwise = SpanFieldwise(span)
     }
 }
@@ -3175,10 +3242,12 @@ public open class SpanFieldwise(
  * duration string:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Span
  *
- * val span = "P5y2m15dT23h30m10s".parse<Span>().getOrElse { return Result.failure(it) }
+ * val span = when (val tryResult = "P5y2m15dT23h30m10s".parse<Span>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(span.fieldwise() == Span.new().years(5).months(2).days(15).hours(23).minutes(30).seconds(10))
+ * return Result.Ok(Unit)
  * ```
  */
 public interface ToSpan {
@@ -3323,25 +3392,25 @@ public interface ToSpan {
     public fun nanosecond(): Span = this.nanoseconds()
 }
 
-public fun Byte.years(): Span = Span.new().years(this)
+public fun Byte.kmToSpanYears(): Span = Span.new().years(this)
 
-public fun Byte.months(): Span = Span.new().months(this)
+public fun Byte.kmToSpanMonths(): Span = Span.new().months(this)
 
-public fun Byte.weeks(): Span = Span.new().weeks(this)
+public fun Byte.kmToSpanWeeks(): Span = Span.new().weeks(this)
 
-public fun Byte.days(): Span = Span.new().days(this)
+public fun Byte.kmToSpanDays(): Span = Span.new().days(this)
 
-public fun Byte.hours(): Span = Span.new().hours(this)
+public fun Byte.kmToSpanHours(): Span = Span.new().hours(this)
 
-public fun Byte.minutes(): Span = Span.new().minutes(this)
+public fun Byte.kmToSpanMinutes(): Span = Span.new().minutes(this)
 
-public fun Byte.seconds(): Span = Span.new().seconds(this)
+public fun Byte.kmToSpanSeconds(): Span = Span.new().seconds(this)
 
-public fun Byte.milliseconds(): Span = Span.new().milliseconds(this)
+public fun Byte.kmToSpanMilliseconds(): Span = Span.new().milliseconds(this)
 
-public fun Byte.microseconds(): Span = Span.new().microseconds(this)
+public fun Byte.kmToSpanMicroseconds(): Span = Span.new().microseconds(this)
 
-public fun Byte.nanoseconds(): Span = Span.new().nanoseconds(this)
+public fun Byte.kmToSpanNanoseconds(): Span = Span.new().nanoseconds(this)
 
 public fun Short.years(): Span = Span.new().years(this)
 
@@ -3411,24 +3480,29 @@ public fun Long.nanoseconds(): Span = Span.new().nanoseconds(this)
  * specifying the largest unit of the span returned:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Unit
  * import jiff.Zoned
  *
- * val zdt1: Zoned = "2024-07-06 17:40-04[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
- * val zdt2: Zoned = "2024-11-05 08:00-05[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
- * val span = zdt1.until(Pair(Unit.Year, zdt2)).getOrElse { return Result.failure(it) }
- * check("$span" == "3mo 29d 14h 20m")
+ * val zdt1: Zoned = when (val tryResult = "2024-07-06 17:40-04[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val zdt2: Zoned = when (val tryResult = "2024-11-05 08:00-05[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val span = when (val tryResult = zdt1.until(Pair(Unit.Year, zdt2))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * check(RustAllocString.from("$span") == "3mo 29d 14h 20m")
+ * return Result.Ok(Unit)
  * ```
  *
  * But a `Unit` is also used in APIs for rounding datetimes themselves:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.Unit
  * import jiff.Zoned
  *
- * val zdt: Zoned = "2024-07-06 17:44:22.158-04[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
- * val nearestMinute = zdt.round(Unit.Minute).getOrElse { return Result.failure(it) }
+ * val zdt: Zoned = when (val tryResult = "2024-07-06 17:44:22.158-04[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+ * val nearestMinute = when (val tryResult = zdt.round(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(nearestMinute.toString() == "2024-07-06T17:44:00-04:00[America/NewYork]")
+ * return Result.Ok(Unit)
  * ```
  *
  * # Example: ordering
@@ -3538,7 +3612,7 @@ public sealed class Unit(
      */
     public open fun nanoseconds(): NoUnits128 =
         when (this) {
-            Unit.Nanosecond -> Constant(1)
+            Unit.Nanosecond -> Constant(1L)
             Unit.Microsecond -> NANOS_PER_MICRO
             Unit.Millisecond -> NANOS_PER_MILLI
             Unit.Second -> NANOS_PER_SECOND
@@ -3662,14 +3736,16 @@ public sealed class Unit(
  * # Example
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  *
- * check(1.hour().checkedAdd(30.minutes()).getOrElse { return Result.failure(it) } == 1.hour().minutes(30).fieldwise())
+ * check(when (val tryResult = 1.hour().checkedAdd(30.minutes())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.hour().minutes(30).fieldwise())
+ * return Result.Ok(Unit)
  * ```
  */
 public open class SpanArithmetic(
     public var duration: Duration,
-    public var relative: SpanRelativeTo?,
+    internal var relative: SpanRelativeTo?,
 ) {
     public open fun clone(): SpanArithmetic = SpanArithmetic(duration, relative)
 
@@ -3684,6 +3760,7 @@ public open class SpanArithmetic(
      * days is required. Otherwise, you get an error.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanArithmetic
      * import jiff.ToSpan
      *
@@ -3691,16 +3768,17 @@ public open class SpanArithmetic(
      * val span2 = 12.hours()
      * // No relative date provided, which results in an error.
      * check(span1.checkedAdd(span2).unwrapErr().toString() == "using unit `day` in a span or configuration requires that either a relative reference time be given or `SpanRelativeTo.daysAre24Hours()` is used to indicate invariant 24-hour days, but neither were provided")
-     * val sum = span1.checkedAdd(SpanArithmetic.from(span2).daysAre24Hours()).getOrElse { return Result.failure(it) }
+     * val sum = when (val tryResult = span1.checkedAdd(SpanArithmetic.from(span2).daysAre24Hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(sum == 3.days().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun daysAre24Hours(): SpanArithmetic = this.relative(SpanRelativeTo.daysAre24Hours())
 
-    public open fun relative(relative: SpanRelativeTo): SpanArithmetic = this.copy(relative = relative)
+    public open fun relative(relative: SpanRelativeTo): SpanArithmetic = this.let { structBase12 -> SpanArithmetic(duration = structBase12.duration, relative = relative) }
 
     public open fun checkedAdd(span1: Span): Result<Span, Error> {
-        return when (val matchVal = when (val tryResult = this.duration.toSigned()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }) {
+        return when (val matchVal = when (val tryResult = this.duration.toSigned()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }) {
             is SDuration.Span -> {
                 val (span2) = matchVal
                 span1.checkedAddSpan(this.relative, span2)
@@ -3829,16 +3907,19 @@ public open class SpanArithmetic(
  * # Example
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
+ * import io.github.kotlinmania.rustlang.std.cmp.Ordering
  * import jiff.ToSpan
  *
  * val span1 = 3.hours()
  * val span2 = 180.minutes()
- * check(span1.compare(span2).getOrElse { return Result.failure(it) } == Ordering.Equal)
+ * check(when (val tryResult = span1.compare(span2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == Ordering.Equal)
+ * return Result.Ok(Unit)
  * ```
  */
 public open class SpanCompare(
     public var span: Span,
-    public var relative: SpanRelativeTo?,
+    internal var relative: SpanRelativeTo?,
 ) {
     public open fun clone(): SpanCompare = SpanCompare(span, relative)
 
@@ -3853,6 +3934,8 @@ public open class SpanCompare(
      * required. Otherwise, you get an error.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
+     * import io.github.kotlinmania.rustlang.std.cmp.Ordering
      * import jiff.SpanCompare
      * import jiff.ToSpan
      * import jiff.Unit
@@ -3861,13 +3944,14 @@ public open class SpanCompare(
      * val span2 = 60.hours()
      * // No relative date provided, which results in an error.
      * check(span1.compare(span2).unwrapErr().toString() == "using unit `day` in a span or configuration requires that either a relative reference time be given or `SpanRelativeTo.daysAre24Hours()` is used to indicate invariant 24-hour days, but neither were provided")
-     * val ordering = span1.compare(SpanCompare.from(span2).daysAre24Hours()).getOrElse { return Result.failure(it) }
+     * val ordering = when (val tryResult = span1.compare(SpanCompare.from(span2).daysAre24Hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(ordering == Ordering.Equal)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun daysAre24Hours(): SpanCompare = this.relative(SpanRelativeTo.daysAre24Hours())
 
-    public open fun relative(relative: SpanRelativeTo): SpanCompare = this.copy(relative = relative)
+    public open fun relative(relative: SpanRelativeTo): SpanCompare = this.let { structBase13 -> SpanCompare(span = structBase13.span, relative = relative) }
 
     public open fun compare(span: Span): Result<Ordering, Error> {
         val (span1, span2) = Pair(span, this.span)
@@ -3875,14 +3959,14 @@ public open class SpanCompare(
         val start =
             when (val matchVal = this.relative) {
                 null -> {
-                    when (val tryResult = requiresRelativeDateErr(unit)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ordering, Error>(tryResult.errValue()) }
+                    when (val tryResult = requiresRelativeDateErr(unit)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ordering, Error>(tryResult.errValue()) }
                     val nanos1 = span1.toInvariantNanoseconds()
                     val nanos2 = span2.toInvariantNanoseconds()
                     return Result.Ok<Ordering, Error>(nanos1.cmp(nanos2))
                 }
                 else -> {
                     val r = matchVal
-                    when (val matchVal1 = when (val tryResult = r.toRelative(unit)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ordering, Error>(tryResult.errValue()) }) {
+                    when (val matchVal1 = when (val tryResult = r.toRelative(unit)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ordering, Error>(tryResult.errValue()) }) {
                         null -> {
                             val nanos11 = span1.toInvariantNanoseconds()
                             val nanos21 = span2.toInvariantNanoseconds()
@@ -3895,8 +3979,8 @@ public open class SpanCompare(
                     }
                 }
             }
-        val end1 = when (val tryResult = start.checkedAdd(span1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ordering, Error>(tryResult.errValue()) }.toNanosecond()
-        val end2 = when (val tryResult = start.checkedAdd(span2)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Ordering, Error>(tryResult.errValue()) }.toNanosecond()
+        val end1 = when (val tryResult = start.checkedAdd(span1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ordering, Error>(tryResult.errValue()) }.toNanosecond()
+        val end2 = when (val tryResult = start.checkedAdd(span2)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Ordering, Error>(tryResult.errValue()) }.toNanosecond()
         return Result.Ok<Ordering, Error>(end1.cmp(end2))
     }
 
@@ -3976,11 +4060,13 @@ public open class SpanCompare(
  * This example shows how to find the number of seconds in a particular span:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.Unit
  *
  * val span = 3.hours().minutes(10)
- * check(span.total(Unit.Second).getOrElse { return Result.failure(it) } == 11400.0)
+ * check(when (val tryResult = span.total(Unit.Second)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 11400.0)
+ * return Result.Ok(Unit)
  * ```
  *
  * # Example: 24 hour days
@@ -3989,12 +4075,14 @@ public open class SpanCompare(
  * seconds.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SpanTotal
  * import jiff.ToSpan
  * import jiff.Unit
  *
  * val span = 123456789.seconds()
- * check(span.total(SpanTotal.from(Unit.Day).daysAre24Hours()).getOrElse { return Result.failure(it) } == 1428.8980208333332)
+ * check(when (val tryResult = span.total(SpanTotal.from(Unit.Day).daysAre24Hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1428.8980208333332)
+ * return Result.Ok(Unit)
  * ```
  *
  * # Example: DST is taken into account
@@ -4003,33 +4091,37 @@ public open class SpanCompare(
  * days was 23 hours long due a transition into daylight saving time:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.civil.date
  *
  * val span = 744.hours()
- * val relative = date(2024, 3, 1).inTz("America/NewYork").getOrElse { return Result.failure(it) }
+ * val relative = when (val tryResult = date(2024, 3, 1).inTz("America/NewYork")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * // Because of the short day, 744 hours is actually a little *more* than
  * // 1 month starting from 2024-03-01.
- * check(span.total(Pair(Unit.Month, relative)).getOrElse { return Result.failure(it) } == 1.0013888888888889)
+ * check(when (val tryResult = span.total(Pair(Unit.Month, relative))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.0013888888888889)
+ * return Result.Ok(Unit)
  * ```
  *
  * Now compare what happens when the relative datetime is civil and not
  * time zone aware:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.civil.date
  *
  * val span = 744.hours()
  * val relative = date(2024, 3, 1)
- * check(span.total(Pair(Unit.Month, relative)).getOrElse { return Result.failure(it) } == 1.0)
+ * check(when (val tryResult = span.total(Pair(Unit.Month, relative))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.0)
+ * return Result.Ok(Unit)
  * ```
  */
 public open class SpanTotal(
     public var unit: Unit,
-    public var relative: SpanRelativeTo?,
+    internal var relative: SpanRelativeTo?,
 ) {
     public open fun clone(): SpanTotal = SpanTotal(unit, relative)
 
@@ -4044,6 +4136,7 @@ public open class SpanTotal(
      * 24-hour days is required. Otherwise, you get an error.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanTotal
      * import jiff.ToSpan
      * import jiff.Unit
@@ -4053,28 +4146,29 @@ public open class SpanTotal(
      * // No relative date provided, which results in an error.
      * check(span.total(Unit.Hour).unwrapErr().toString() == "using unit `day` in a span or configuration requires that either a relative reference time be given or `SpanRelativeTo.daysAre24Hours()` is used to indicate invariant 24-hour days, but neither were provided")
      * // If we can assume all days are 24 hours, then we can assert it:
-     * val total = span.total(SpanTotal.from(Unit.Hour).daysAre24Hours()).getOrElse { return Result.failure(it) }
+     * val total = when (val tryResult = span.total(SpanTotal.from(Unit.Hour).daysAre24Hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(total == 60.0)
      * // Or provide a relative datetime, which is preferred if possible:
-     * val total1 = span.total(Pair(Unit.Hour, date(2025, 1, 26))).getOrElse { return Result.failure(it) }
+     * val total1 = when (val tryResult = span.total(Pair(Unit.Hour, date(2025, 1, 26)))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(total1 == 60.0)
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun daysAre24Hours(): SpanTotal = this.relative(SpanRelativeTo.daysAre24Hours())
 
-    public open fun relative(relative: SpanRelativeTo): SpanTotal = this.copy(relative = relative)
+    public open fun relative(relative: SpanRelativeTo): SpanTotal = this.let { structBase14 -> SpanTotal(unit = structBase14.unit, relative = relative) }
 
     public open fun total(span: Span): Result<Double, Error> {
         val maxUnit = this.unit.max(span.largestUnit())
         val relative =
             when (val matchVal = this.relative) {
                 null -> {
-                    when (val tryResult = requiresRelativeDateErr(maxUnit)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Double, Error>(tryResult.errValue()) }
+                    when (val tryResult = requiresRelativeDateErr(maxUnit)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Double, Error>(tryResult.errValue()) }
                     return Result.Ok<Double, Error>(this.totalInvariant(span))
                 }
                 else -> {
                     val r = matchVal
-                    when (val matchVal1 = when (val tryResult = r.toRelative(maxUnit)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Double, Error>(tryResult.errValue()) }) {
+                    when (val matchVal1 = when (val tryResult = r.toRelative(maxUnit)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Double, Error>(tryResult.errValue()) }) {
                         null -> {
                             return Result.Ok<Double, Error>(this.totalInvariant(span))
                         }
@@ -4085,7 +4179,7 @@ public open class SpanTotal(
                     }
                 }
             }
-        val relspan = when (val tryResult = relative.intoRelativeSpan(this.unit, span)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Double, Error>(tryResult.errValue()) }
+        val relspan = when (val tryResult = relative.intoRelativeSpan(this.unit, span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Double, Error>(tryResult.errValue()) }
         if (!this.unit.isVariable()) {
             return Result.Ok<Double, Error>(this.totalInvariant(relspan.span))
         }
@@ -4108,7 +4202,7 @@ public open class SpanTotal(
                     Pair(start3, end3)
                 }
             }
-        val (relative0, relative1) = when (val tryResult = clampRelativeSpan(relativeStart, relspan.span.withoutLower(this.unit), this.unit, sign.rinto())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Double, Error>(tryResult.errValue()) }
+        val (relative0, relative1) = when (val tryResult = clampRelativeSpan(relativeStart, relspan.span.withoutLower(this.unit), this.unit, sign.rinto())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Double, Error>(tryResult.errValue()) }
         val denom = (relative1 - relative0).get().toDouble()
         val numer = (relativeEnd.toNanosecond() - relative0).get().toDouble()
         val unitVal = relspan.span.getUnitsRanged(this.unit).get().toDouble()
@@ -4175,6 +4269,7 @@ public open class SpanTotal(
  * particular span of time.
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.SpanRound
  * import jiff.ToSpan
@@ -4183,16 +4278,17 @@ public open class SpanTotal(
  *
  * val span1 = 10.months().days(15)
  * val round = SpanRound.new().smallest(Unit.Month).increment(3).mode(RoundMode.Trunc).relative(date(2024, 1, 1))
- * val span2 = span1.round(round).getOrElse { return Result.failure(it) }
+ * val span2 = when (val tryResult = span1.round(round)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * check(span2.getMonths() / 3 == 3)
+ * return Result.Ok(Unit)
  * ```
  */
 public open class SpanRound(
-    public var largest: Unit?,
-    public var smallest: Unit,
-    public var mode: RoundMode,
-    public var increment: Long,
-    public var relative: SpanRelativeTo?,
+    internal var largest: Unit?,
+    internal var smallest: Unit,
+    internal var mode: RoundMode,
+    internal var increment: Long,
+    internal var relative: SpanRelativeTo?,
 ) {
     public open fun clone(): SpanRound = SpanRound(largest, smallest, mode, increment, relative)
 
@@ -4215,14 +4311,16 @@ public open class SpanRound(
      * A basic example that rounds to the nearest minute:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 15.minutes().seconds(46)
-     * check(span.round(Unit.Minute).getOrElse { return Result.failure(it) } == 16.minutes().fieldwise())
+     * check(when (val tryResult = span.round(Unit.Minute)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 16.minutes().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun smallest(unit: Unit): SpanRound = this.copy(smallest = unit)
+    public open fun smallest(unit: Unit): SpanRound = this.let { structBase15 -> SpanRound(largest = structBase15.largest, smallest = unit, mode = structBase15.mode, increment = structBase15.increment, relative = structBase15.relative) }
 
     /**
      * Set the largest units allowed in the span returned.
@@ -4257,12 +4355,14 @@ public open class SpanRound(
      * This shows how a span can be re-balanced without losing precision:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 86401123456789L.nanoseconds()
-     * check(span.round(SpanRound.new().largest(Unit.Hour)).getOrElse { return Result.failure(it) }.fieldwise() == 24.hours().seconds(1).milliseconds(123).microseconds(456).nanoseconds(789))
+     * check(when (val tryResult = span.round(SpanRound.new().largest(Unit.Hour))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.fieldwise() == 24.hours().seconds(1).milliseconds(123).microseconds(456).nanoseconds(789))
+     * return Result.Ok(Unit)
      * ```
      *
      * If you need to use a largest unit bigger than hours, then you must
@@ -4270,6 +4370,7 @@ public open class SpanRound(
      * will occur):
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
@@ -4277,19 +4378,22 @@ public open class SpanRound(
      *
      * val span = 3968000.seconds()
      * val round = SpanRound.new().largest(Unit.Day).relative(date(2024, 7, 1))
-     * check(span.round(round).getOrElse { return Result.failure(it) } == 45.days().hours(22).minutes(13).seconds(20).fieldwise())
+     * check(when (val tryResult = span.round(round)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 45.days().hours(22).minutes(13).seconds(20).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * As a special case for days, one can instead opt into invariant 24-hour
      * days (and 7-day weeks) without providing an explicit relative date:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 86401123456789L.nanoseconds()
-     * check(span.round(SpanRound.new().largest(Unit.Day).daysAre24Hours()).getOrElse { return Result.failure(it) }.fieldwise() == 1.day().seconds(1).milliseconds(123).microseconds(456).nanoseconds(789))
+     * check(when (val tryResult = span.round(SpanRound.new().largest(Unit.Day).daysAre24Hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }.fieldwise() == 1.day().seconds(1).milliseconds(123).microseconds(456).nanoseconds(789))
+     * return Result.Ok(Unit)
      * ```
      *
      * # Example: re-balancing while taking DST into account
@@ -4298,30 +4402,34 @@ public open class SpanRound(
      * DST into account:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.Zoned
      *
      * val span = 2756.hours()
-     * val zdt = "2020-01-01T00:00+01:00[Europe/Rome]".parse<Zoned>().getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = "2020-01-01T00:00+01:00[Europe/Rome]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val round = SpanRound.new().largest(Unit.Year).relative(zdt)
-     * check(span.round(round).getOrElse { return Result.failure(it) } == 3.months().days(23).hours(21).fieldwise())
+     * check(when (val tryResult = span.round(round)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 3.months().days(23).hours(21).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * Now compare with the same operation, but on a civil datetime (which is
      * not aware of time zone):
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.civil.DateTime
      *
      * val span = 2756.hours()
-     * val dt = "2020-01-01T00:00".parse<DateTime>().getOrElse { return Result.failure(it) }
+     * val dt = when (val tryResult = "2020-01-01T00:00".parse<DateTime>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val round = SpanRound.new().largest(Unit.Year).relative(dt)
-     * check(span.round(round).getOrElse { return Result.failure(it) } == 3.months().days(23).hours(20).fieldwise())
+     * check(when (val tryResult = span.round(round)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 3.months().days(23).hours(20).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * The result is 1 hour shorter. This is because, in the zone
@@ -4330,7 +4438,7 @@ public open class SpanRound(
      * longer because one of the days in the span is actually only 23 hours
      * long instead of 24 hours.
      */
-    public open fun largest(unit: Unit): SpanRound = this.copy(largest = unit)
+    public open fun largest(unit: Unit): SpanRound = this.let { structBase16 -> SpanRound(largest = unit, smallest = structBase16.smallest, mode = structBase16.mode, increment = structBase16.increment, relative = structBase16.relative) }
 
     /**
      * Set the rounding mode.
@@ -4344,16 +4452,18 @@ public open class SpanRound(
      * rounding mode to truncation:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.RoundMode
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 15.minutes().seconds(46)
-     * check(span.round(SpanRound.new().smallest(Unit.Minute).mode(RoundMode.Trunc)).getOrElse { return Result.failure(it) } == 15.minutes().fieldwise())
+     * check(when (val tryResult = span.round(SpanRound.new().smallest(Unit.Minute).mode(RoundMode.Trunc))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 15.minutes().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun mode(mode: RoundMode): SpanRound = this.copy(mode = mode)
+    public open fun mode(mode: RoundMode): SpanRound = this.let { structBase17 -> SpanRound(largest = structBase17.largest, smallest = structBase17.smallest, mode = mode, increment = structBase17.increment, relative = structBase17.relative) }
 
     /**
      * Set the rounding increment for the smallest unit.
@@ -4382,14 +4492,16 @@ public open class SpanRound(
      * This shows how to round a span to the nearest 5 minute increment:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.ToSpan
      * import jiff.Unit
      *
      * val span = 4.hours().minutes(2).seconds(30)
-     * check(span.round(Pair(Unit.Minute, 5)).getOrElse { return Result.failure(it) } == 4.hours().minutes(5).fieldwise())
+     * check(when (val tryResult = span.round(Pair(Unit.Minute, 5))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 4.hours().minutes(5).fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun increment(increment: Long): SpanRound = this.copy(increment = increment)
+    public open fun increment(increment: Long): SpanRound = this.let { structBase18 -> SpanRound(largest = structBase18.largest, smallest = structBase18.smallest, mode = structBase18.mode, increment = increment, relative = structBase18.relative) }
 
     /**
      * Set the relative datetime to use when rounding a span.
@@ -4433,31 +4545,35 @@ public open class SpanRound(
      * rounding if a zoned datetime is provided as a reference point:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.Zoned
      *
-     * val zdt = "2024-11-03T00-04[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = "2024-11-03T00-04[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val round = SpanRound.new().largest(Unit.Hour).relative(zdt)
-     * check(1.day().round(round).getOrElse { return Result.failure(it) } == 25.hours().fieldwise())
+     * check(when (val tryResult = 1.day().round(round)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 25.hours().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      *
      * And similarly for `2024 - 03 - 10`, where the 2 o'clock hour was skipped
      * entirely:
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
      * import jiff.Zoned
      *
-     * val zdt = "2024-03-10T00-05[America/NewYork]".parse<Zoned>().getOrElse { return Result.failure(it) }
+     * val zdt = when (val tryResult = "2024-03-10T00-05[America/NewYork]".parse<Zoned>()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * val round = SpanRound.new().largest(Unit.Hour).relative(zdt)
-     * check(1.day().round(round).getOrElse { return Result.failure(it) } == 23.hours().fieldwise())
+     * check(when (val tryResult = 1.day().round(round)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 23.hours().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
-    public open fun relative(relative: SpanRelativeTo): SpanRound = this.copy(relative = relative)
+    public open fun relative(relative: SpanRelativeTo): SpanRound = this.let { structBase19 -> SpanRound(largest = structBase19.largest, smallest = structBase19.smallest, mode = structBase19.mode, increment = structBase19.increment, relative = relative) }
 
     /**
      * This is a convenience function for setting the relative option on
@@ -4470,6 +4586,7 @@ public open class SpanRound(
      * required. Otherwise, you get an error.
      *
      * ```kotlin
+     * import io.github.kotlinmania.rustlang.core.result.Result
      * import jiff.SpanRound
      * import jiff.ToSpan
      * import jiff.Unit
@@ -4477,8 +4594,9 @@ public open class SpanRound(
      * val span = 2.days().hours(12)
      * // No relative date provided, which results in an error.
      * check(span.round(Unit.Day).unwrapErr().toString() == "error with `smallest` rounding option: using unit `day` in a span or configuration requires that either a relative reference time be given or `SpanRelativeTo.daysAre24Hours()` is used to indicate invariant 24-hour days, but neither were provided")
-     * val rounded = span.round(SpanRound.new().smallest(Unit.Day).daysAre24Hours()).getOrElse { return Result.failure(it) }
+     * val rounded = when (val tryResult = span.round(SpanRound.new().smallest(Unit.Day).daysAre24Hours())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
      * check(rounded == 3.days().fieldwise())
+     * return Result.Ok(Unit)
      * ```
      */
     public open fun daysAre24Hours(): SpanRound = this.relative(SpanRelativeTo.daysAre24Hours())
@@ -4520,9 +4638,9 @@ public open class SpanRound(
         val smallest = this.smallest
         val largest = (this.largest ?: smallest.max(existingLargest))
         val max = existingLargest.max(largest)
-        val increment = when (val tryResult = forSpan(smallest, this.increment)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val increment = when (val tryResult = forSpan(smallest, this.increment)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         if (largest < smallest) {
-            return Result.Err<Span, Error>(err("largest unit ('{largest}') cannot be smaller than smallest unit ('{smallest}')", largest = largest.singular(), smallest = smallest.singular()))
+            return err(err("largest unit ('{largest}') cannot be smaller than smallest unit ('{smallest}')", largest = largest.singular(), smallest = smallest.singular()))
         }
         val relative =
             when (val matchVal = this.relative) {
@@ -4531,21 +4649,21 @@ public open class SpanRound(
                     // That is, a reference point is only necessary when there is
                     // no reasonable invariant interpretation of the span. And this
                     // is only true when everything is less than `day`.
-                    when (val tryResult = requiresRelativeDateErr(smallest).context("error with `smallest` rounding option")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    when (val tryResult = requiresRelativeDateErr(smallest).context("error with `smallest` rounding option")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     when (val matchVal1 = this.largest) {
                         null -> {}
                         else -> {
                             val largest1 = matchVal1
-                            when (val tryResult = requiresRelativeDateErr(largest1).context("error with `largest` rounding option")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                            when (val tryResult = requiresRelativeDateErr(largest1).context("error with `largest` rounding option")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                         }
                     }
-                    when (val tryResult = requiresRelativeDateErr(existingLargest).context("error with largest unit in span to be rounded")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                    when (val tryResult = requiresRelativeDateErr(existingLargest).context("error with largest unit in span to be rounded")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     check(max <= Unit.Week)
-                    return Result.Ok<Span, Error>(when (val tryResult = roundSpanInvariant(span, smallest, largest, increment, mode)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) })
+                    return Result.Ok<Span, Error>(when (val tryResult = roundSpanInvariant(span, smallest, largest, increment, mode)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) })
                 }
                 else -> {
                     val r = matchVal
-                    when (val matchVal2 = when (val tryResult = r.toRelative(max)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }) {
+                    when (val matchVal2 = when (val tryResult = r.toRelative(max)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }) {
                         null -> {
                             // If our reference point is civil time, then its units
                             // are invariant as long as we are using day-or-lower
@@ -4553,7 +4671,7 @@ public open class SpanRound(
                             // independent of the reference point. In which case,
                             // rounding is a simple matter of converting the span
                             // to a number of nanoseconds and then rounding that.
-                            return Result.Ok<Span, Error>(when (val tryResult = roundSpanInvariant(span, smallest, largest, increment, mode)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) })
+                            return Result.Ok<Span, Error>(when (val tryResult = roundSpanInvariant(span, smallest, largest, increment, mode)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) })
                         }
                         else -> {
                             val r1 = matchVal2
@@ -4625,17 +4743,19 @@ public open class SpanRound(
  * smaller units:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.SpanRound
  * import jiff.ToSpan
  * import jiff.Unit
  * import jiff.Zoned
  *
- * val zdt: Zoned = "2012-01-01[Antarctica/Troll]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
+ * val zdt: Zoned = when (val tryResult = "2012-01-01[Antarctica/Troll]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
  * val round = SpanRound.new().largest(Unit.Day).relative(zdt)
- * check(1.year().round(round).getOrElse { return Result.failure(it) } == 366.days().fieldwise())
+ * check(when (val tryResult = 1.year().round(round)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 366.days().fieldwise())
  * // If you tried this without a relative datetime, it would fail:
  * val round1 = SpanRound.new().largest(Unit.Day)
  * check(1.year().round(round1).isErr())
+ * return Result.Ok(Unit)
  * ```
  */
 public open class SpanRelativeTo(
@@ -4672,7 +4792,7 @@ public open class SpanRelativeTo(
         return when (val matchVal = this.kind) {
             is SpanRelativeToKind.Civil -> {
                 val (dt) = matchVal
-                Result.Ok<Relative?, Error>(Relative.Civil(when (val tryResult = RelativeCivil.new(dt)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Relative?, Error>(tryResult.errValue()) }))
+                Result.Ok<Relative?, Error>(Relative.Civil(when (val tryResult = RelativeCivil.new(dt)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Relative?, Error>(tryResult.errValue()) }))
             }
             is SpanRelativeToKind.Zoned -> {
                 val (zdt) = matchVal
@@ -4683,7 +4803,7 @@ public open class SpanRelativeTo(
                     Unit.Year, Unit.Month -> true
                     else -> false
                 }) {
-                    return Result.Err<Relative?, Error>(err("using unit '{unit}' in span or configuration requires that a relative reference time be given (`SpanRelativeTo::days_are_24_hours()` was given but this only permits using days and weeks without a relative reference time)", unit = unit.singular()))
+                    return err(err("using unit '{unit}' in span or configuration requires that a relative reference time be given (`SpanRelativeTo::days_are_24_hours()` was given but this only permits using days and weeks without a relative reference time)", unit = unit.singular()))
                 }
                 Result.Ok<Relative?, Error>(null)
             }
@@ -4747,6 +4867,7 @@ public open class SpanRelativeTo(
          * [Span.total] API:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.SpanRelativeTo
          * import jiff.ToSpan
          * import jiff.Unit
@@ -4757,16 +4878,17 @@ public open class SpanRelativeTo(
          * check(span.total(Unit.Hour).unwrapErr().toString() == "using unit `day` in a span or configuration requires that either a relative reference time be given or `SpanRelativeTo.daysAre24Hours()` is used to indicate invariant 24-hour days, but neither were provided")
          * // Opt into invariant 24 hour days without a relative date:
          * val marker = SpanRelativeTo.daysAre24Hours()
-         * val hours = span.total(Pair(Unit.Hour, marker)).getOrElse { return Result.failure(it) }
+         * val hours = when (val tryResult = span.total(Pair(Unit.Hour, marker))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(hours == 24.0)
          * // Days can be shorter than 24 hours:
-         * val zdt: Zoned = "2024-03-10[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-         * val hours1 = span.total(Pair(Unit.Hour, zdt)).getOrElse { return Result.failure(it) }
+         * val zdt: Zoned = when (val tryResult = "2024-03-10[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * val hours1 = when (val tryResult = span.total(Pair(Unit.Hour, zdt))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(hours1 == 23.0)
          * // Days can be longer than 24 hours:
-         * val zdt1: Zoned = "2024-11-03[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-         * val hours2 = span.total(Pair(Unit.Hour, zdt1)).getOrElse { return Result.failure(it) }
+         * val zdt1: Zoned = when (val tryResult = "2024-11-03[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * val hours2 = when (val tryResult = span.total(Pair(Unit.Hour, zdt1))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(hours2 == 25.0)
+         * return Result.Ok(Unit)
          * ```
          *
          * Similar behavior applies to the other APIs listed above.
@@ -4777,6 +4899,7 @@ public open class SpanRelativeTo(
          * [Span.total] API:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.SpanRelativeTo
          * import jiff.ToSpan
          * import jiff.Unit
@@ -4787,16 +4910,17 @@ public open class SpanRelativeTo(
          * check(span.total(Unit.Hour).unwrapErr().toString() == "using unit `week` in a span or configuration requires that either a relative reference time be given or `SpanRelativeTo.daysAre24Hours()` is used to indicate invariant 24-hour days, but neither were provided")
          * // Opt into invariant 24 hour days without a relative date:
          * val marker = SpanRelativeTo.daysAre24Hours()
-         * val hours = span.total(Pair(Unit.Hour, marker)).getOrElse { return Result.failure(it) }
+         * val hours = when (val tryResult = span.total(Pair(Unit.Hour, marker))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(hours == 168.0)
          * // Weeks can be shorter than 24*7 hours:
-         * val zdt: Zoned = "2024-03-10[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-         * val hours1 = span.total(Pair(Unit.Hour, zdt)).getOrElse { return Result.failure(it) }
+         * val zdt: Zoned = when (val tryResult = "2024-03-10[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * val hours1 = when (val tryResult = span.total(Pair(Unit.Hour, zdt))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(hours1 == 167.0)
          * // Weeks can be longer than 24*7 hours:
-         * val zdt1: Zoned = "2024-11-03[America/NewYork]".parse(Zoned.parse).getOrElse { return Result.failure(it) }
-         * val hours2 = span.total(Pair(Unit.Hour, zdt1)).getOrElse { return Result.failure(it) }
+         * val zdt1: Zoned = when (val tryResult = "2024-11-03[America/NewYork]".parse(Zoned.parse)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
+         * val hours2 = when (val tryResult = span.total(Pair(Unit.Hour, zdt1))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(hours2 == 169.0)
+         * return Result.Ok(Unit)
          * ```
          *
          * # Example: working with [`civil.Date`](civil.Date)
@@ -4808,6 +4932,7 @@ public open class SpanRelativeTo(
          * now you either need to provide a relative date:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.ToSpan
          * import jiff.civil.date
          *
@@ -4816,8 +4941,9 @@ public open class SpanRelativeTo(
          * val d3 = date(2025, 2, 14)
          * val span1 = d2 - d1
          * val span2 = d3 - d2
-         * val total = span1.checkedAdd(Pair(span2, d1)).getOrElse { return Result.failure(it) }
+         * val total = when (val tryResult = span1.checkedAdd(Pair(span2, d1))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(total == 27.days().fieldwise())
+         * return Result.Ok(Unit)
          * ```
          *
          * Or you can provide a marker indicating that days are always 24 hours.
@@ -4825,6 +4951,7 @@ public open class SpanRelativeTo(
          * arithmetic and not working with time zones:
          *
          * ```kotlin
+         * import io.github.kotlinmania.rustlang.core.result.Result
          * import jiff.SpanRelativeTo
          * import jiff.ToSpan
          * import jiff.civil.date
@@ -4834,8 +4961,9 @@ public open class SpanRelativeTo(
          * val d3 = date(2025, 2, 14)
          * val span1 = d2 - d1
          * val span2 = d3 - d2
-         * val total = span1.checkedAdd(Pair(span2, SpanRelativeTo.daysAre24Hours())).getOrElse { return Result.failure(it) }
+         * val total = when (val tryResult = span1.checkedAdd(Pair(span2, SpanRelativeTo.daysAre24Hours()))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) }
          * check(total == 27.days().fieldwise())
+         * return Result.Ok(Unit)
          * ```
          *
          * [Issue #48]: https://github.com/BurntSushi/jiff/issues/48
@@ -4925,7 +5053,7 @@ public open class UnitSet(
      */
     public open fun largestUnit(): Unit? {
         val zeros = (Int.tryFrom(this.value.leadingZeros()).ok() ?: return null)
-        return 15.checkedSub(zeros.toInt())?.let(Unit::fromUsize)
+        return 15.checkedSub(zeros)?.let({ Unit.fromUsize(it) })
     }
 
     // N.B. This `Debug` impl isn't typically used.
@@ -4934,7 +5062,7 @@ public open class UnitSet(
     // friendly duration format, which doesn't include internal representation
     // details like this set. It is included in `Span.debug`, but this isn't
     // part of the public crate API.
-    public open fun fmt(f: StringBuilder) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
         f.append("{")
         var units = this
         var i = 0
@@ -4952,14 +5080,14 @@ public open class UnitSet(
         if (i == 0) {
             f.append("∅")
         }
-        f.append("}")
+        return run { f.append("}"); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
     }
 
     public companion object {
         /**
          * Return a bit set representing all units as zero.
          */
-        public fun empty(): UnitSet = UnitSet(0)
+        public fun empty(): UnitSet = UnitSet(0u.toUShort())
     }
 }
 
@@ -5021,12 +5149,12 @@ public sealed class Relative {
     public open fun checkedAdd(span: Span): Result<Relative, Error> {
         return when (this) {
             is Relative.Civil -> {
-                val (dt) = this as Relative.Civil
-                Result.Ok<Relative, Error>(Relative.Civil(when (val tryResult = dt.checkedAdd(span)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Relative, Error>(tryResult.errValue()) }))
+                val (dt) = this
+                Result.Ok<Relative, Error>(Relative.Civil(when (val tryResult = dt.checkedAdd(span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Relative, Error>(tryResult.errValue()) }))
             }
             is Relative.Zoned -> {
-                val (zdt) = this as Relative.Zoned
-                Result.Ok<Relative, Error>(Relative.Zoned(when (val tryResult = zdt.checkedAdd(span)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Relative, Error>(tryResult.errValue()) }))
+                val (zdt) = this
+                Result.Ok<Relative, Error>(Relative.Zoned(when (val tryResult = zdt.checkedAdd(span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Relative, Error>(tryResult.errValue()) }))
             }
         }
     }
@@ -5034,12 +5162,12 @@ public sealed class Relative {
     public open fun checkedAddDuration(duration: SignedDuration): Result<Relative, Error> {
         return when (this) {
             is Relative.Civil -> {
-                val (dt) = this as Relative.Civil
-                Result.Ok<Relative, Error>(Relative.Civil(when (val tryResult = dt.checkedAddDuration(duration)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Relative, Error>(tryResult.errValue()) }))
+                val (dt) = this
+                Result.Ok<Relative, Error>(Relative.Civil(when (val tryResult = dt.checkedAddDuration(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Relative, Error>(tryResult.errValue()) }))
             }
             is Relative.Zoned -> {
-                val (zdt) = this as Relative.Zoned
-                Result.Ok<Relative, Error>(Relative.Zoned(when (val tryResult = zdt.checkedAddDuration(duration)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Relative, Error>(tryResult.errValue()) }))
+                val (zdt) = this
+                Result.Ok<Relative, Error>(Relative.Zoned(when (val tryResult = zdt.checkedAddDuration(duration)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Relative, Error>(tryResult.errValue()) }))
             }
         }
     }
@@ -5096,12 +5224,12 @@ public sealed class Relative {
     public open fun toNanosecond(): NoUnits128 =
         when (this) {
             is Relative.Civil -> {
-                val (dt) = this as Relative.Civil
+                val (dt) = this
                 dt.timestamp.asNanosecondRanged().rinto()
             }
             is Relative.Zoned -> {
-                val (zdt) = this as Relative.Zoned
-                zdt.zoned.timestamp().asNanosecondRanged().rinto()
+                val (zdt) = this
+                zdt.zoned.deref().timestamp().asNanosecondRanged().rinto()
             }
         }
 
@@ -5127,17 +5255,17 @@ public sealed class Relative {
         val kind =
             when (this) {
                 is Relative.Civil -> {
-                    val (start) = this as Relative.Civil
-                    val end = when (val tryResult = start.checkedAdd(span)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<RelativeSpan, Error>(tryResult.errValue()) }
+                    val (start) = this
+                    val end = when (val tryResult = start.checkedAdd(span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RelativeSpan, Error>(tryResult.errValue()) }
                     RelativeSpanKind.Civil(start = start, end = end)
                 }
                 is Relative.Zoned -> {
-                    val (start1) = this as Relative.Zoned
-                    val end1 = when (val tryResult = start1.checkedAdd(span)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<RelativeSpan, Error>(tryResult.errValue()) }
+                    val (start1) = this
+                    val end1 = when (val tryResult = start1.checkedAdd(span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RelativeSpan, Error>(tryResult.errValue()) }
                     RelativeSpanKind.Zoned(start = start1, end = end1)
                 }
             }
-        val relspan = when (val tryResult = kind.intoRelativeSpan(largest)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<RelativeSpan, Error>(tryResult.errValue()) }
+        val relspan = when (val tryResult = kind.intoRelativeSpan(largest)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RelativeSpan, Error>(tryResult.errValue()) }
         if (span.getSignRanged() != 0 && relspan.span.getSignRanged() != 0 && span.getSignRanged() != relspan.span.getSignRanged()) {
             // I haven't quite figured out when this case is hit. I think it's
             // actually impossible right? Balancing a duration should not flip
@@ -5153,7 +5281,7 @@ public sealed class Relative {
      * Rounds the given span using the given rounding configuration.
      */
     public open fun round(span: Span, smallest: Unit, largest: Unit, increment: NoUnits128, mode: RoundMode): Result<Span, Error> {
-        val relspan = when (val tryResult = this.intoRelativeSpan(largest, span)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+        val relspan = when (val tryResult = this.intoRelativeSpan(largest, span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
         if (relspan.span.getSignRanged() == 0) {
             return Result.Ok<Span, Error>(relspan.span)
         }
@@ -5163,25 +5291,25 @@ public sealed class Relative {
                     val start = matchVal.start
                     val end = matchVal.end
                     if (smallest > Unit.Day) {
-                        when (val tryResult = Nudge.relativeCalendar(relspan.span, Relative.Civil(start), Relative.Civil(end), smallest, increment, mode)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                        when (val tryResult = Nudge.relativeCalendar(relspan.span, Relative.Civil(start), Relative.Civil(end), smallest, increment, mode)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     } else {
                         val relativeEnd = end.timestamp.asNanosecondRanged()
-                        when (val tryResult = Nudge.relativeInvariant(relspan.span, relativeEnd.rinto(), smallest, largest, increment, mode)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                        when (val tryResult = Nudge.relativeInvariant(relspan.span, relativeEnd.rinto(), smallest, largest, increment, mode)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     }
                 }
                 is RelativeSpanKind.Zoned -> {
                     val start1 = matchVal.start
                     val end1 = matchVal.end
                     if (smallest >= Unit.Day) {
-                        when (val tryResult = Nudge.relativeCalendar(relspan.span, Relative.Zoned(start1.clone()), Relative.Zoned(end1.clone()), smallest, increment, mode)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                        when (val tryResult = Nudge.relativeCalendar(relspan.span, Relative.Zoned(start1.clone()), Relative.Zoned(end1.clone()), smallest, increment, mode)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     } else if (largest >= Unit.Day) {
                         // This is a special case for zoned datetimes when rounding
                         // could bleed into variable units.
-                        when (val tryResult = Nudge.relativeZonedTime(relspan.span, start1, smallest, increment, mode)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                        when (val tryResult = Nudge.relativeZonedTime(relspan.span, start1, smallest, increment, mode)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     } else {
                         // Otherwise, rounding is the same as civil datetime.
                         val relativeEnd1 = end1.zoned.timestamp().asNanosecondRanged()
-                        when (val tryResult = Nudge.relativeInvariant(relspan.span, relativeEnd1.rinto(), smallest, largest, increment, mode)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                        when (val tryResult = Nudge.relativeInvariant(relspan.span, relativeEnd1.rinto(), smallest, largest, increment, mode)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
                     }
                 }
             }
@@ -5225,18 +5353,18 @@ public sealed class RelativeSpanKind {
         val span =
             when (this) {
                 is RelativeSpanKind.Civil -> {
-                    val start = (this as RelativeSpanKind.Civil).start
-                    val end = (this as RelativeSpanKind.Civil).end
+                    val start = this.start
+                    val end = this.end
                     when (val tryResult = start.datetime.until(Pair(largest, end.datetime)).withContext({
                         err("failed to get span between {start} and {end} with largest unit as {unit}", start = start.datetime, end = end.datetime, unit = largest.plural())
-                    })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<RelativeSpan, Error>(tryResult.errValue()) }
+                    })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RelativeSpan, Error>(tryResult.errValue()) }
                 }
                 is RelativeSpanKind.Zoned -> {
-                    val start1 = (this as RelativeSpanKind.Zoned).start
-                    val end1 = (this as RelativeSpanKind.Zoned).end
+                    val start1 = this.start
+                    val end1 = this.end
                     when (val tryResult = start1.zoned.until(Pair(largest, end1.zoned)).withContext({
                         err("failed to get span between {start} and {end} with largest unit as {unit}", start1 = start1.zoned, end1 = end1.zoned, unit = largest.plural())
-                    })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<RelativeSpan, Error>(tryResult.errValue()) }
+                    })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RelativeSpan, Error>(tryResult.errValue()) }
                 }
             }
         return Result.Ok<RelativeSpan, Error>(RelativeSpan(span = span, kind = this))
@@ -5279,11 +5407,11 @@ public open class RelativeCivil(
         val datetime =
             when (val tryResult = this.datetime.checkedAdd(span).withContext({
                 err("failed to add {span} to {dt}", dt = this.datetime)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<RelativeCivil, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RelativeCivil, Error>(tryResult.errValue()) }
         val timestamp =
             when (val tryResult = datetime.toZoned(TimeZone.UTC).withContext({
                 err("failed to convert {datetime} to timestamp")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<RelativeCivil, Error>(tryResult.errValue()) }.timestamp()
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RelativeCivil, Error>(tryResult.errValue()) }.timestamp()
         return Result.Ok<RelativeCivil, Error>(RelativeCivil(datetime = datetime, timestamp = timestamp))
     }
 
@@ -5304,11 +5432,11 @@ public open class RelativeCivil(
         val datetime =
             when (val tryResult = this.datetime.checkedAdd(duration).withContext({
                 err("failed to add {duration:?} to {dt}", dt = this.datetime)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<RelativeCivil, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RelativeCivil, Error>(tryResult.errValue()) }
         val timestamp =
             when (val tryResult = datetime.toZoned(TimeZone.UTC).withContext({
                 err("failed to convert {datetime} to timestamp")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<RelativeCivil, Error>(tryResult.errValue()) }.timestamp()
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RelativeCivil, Error>(tryResult.errValue()) }.timestamp()
         return Result.Ok<RelativeCivil, Error>(RelativeCivil(datetime = datetime, timestamp = timestamp))
     }
 
@@ -5347,7 +5475,7 @@ public open class RelativeCivil(
             val timestamp =
                 when (val tryResult = datetime.toZoned(TimeZone.UTC).withContext({
                     err("failed to convert {datetime} to timestamp")
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<RelativeCivil, Error>(tryResult.errValue()) }.timestamp()
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RelativeCivil, Error>(tryResult.errValue()) }.timestamp()
             return Result.Ok<RelativeCivil, Error>(RelativeCivil(datetime = datetime, timestamp = timestamp))
         }
     }
@@ -5374,9 +5502,9 @@ public open class RelativeZoned internal constructor(
      */
     public open fun checkedAdd(span: Span): Result<RelativeZoned, Error> {
         val zoned =
-            when (val tryResult = this.zoned.checkedAdd(span).withContext({
+            when (val tryResult = this.zoned.deref().checkedAdd(span).withContext({
                 err("failed to add {span} to {zoned}", zoned = this.zoned)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<RelativeZoned, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RelativeZoned, Error>(tryResult.errValue()) }
         return Result.Ok<RelativeZoned, Error>(RelativeZoned(zoned = DumbCow.Owned(zoned)))
     }
 
@@ -5390,9 +5518,9 @@ public open class RelativeZoned internal constructor(
      */
     public open fun checkedAddDuration(duration: SignedDuration): Result<RelativeZoned, Error> {
         val zoned =
-            when (val tryResult = this.zoned.checkedAdd(duration).withContext({
+            when (val tryResult = this.zoned.deref().checkedAdd(duration).withContext({
                 err("failed to add {duration:?} to {zoned}", zoned = this.zoned)
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<RelativeZoned, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<RelativeZoned, Error>(tryResult.errValue()) }
         return Result.Ok<RelativeZoned, Error>(RelativeZoned(zoned = DumbCow.Owned(zoned)))
     }
 
@@ -5407,7 +5535,7 @@ public open class RelativeZoned internal constructor(
      * cannot be represented as a 64-bit integer of nanoseconds.
      */
     public open fun until(largest: Unit, other: RelativeZoned): Result<Span, Error> =
-        this.zoned.until(Pair(largest, other.zoned)).withContext({
+        this.zoned.deref().until(Pair(largest, other.zoned)).withContext({
             err("failed to get span between {zdt1} and {zdt2} with largest unit as {unit}", unit = largest.plural(), zdt1 = this.zoned, zdt2 = other.zoned)
         })
 
@@ -5500,20 +5628,20 @@ public open class Nudge(
             val newUnits =
                 when (val tryResult = spanStart.getUnitsRanged(unit).tryCheckedAdd("bubble-units", sign).withContext({
                     err("failed to add sign {sign} to {unit} value {value}", unit = unit.plural(), value = spanStart.getUnitsRanged(unit))
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
             val spanEnd =
                 when (val tryResult = spanStart.tryUnitsRanged(unit, newUnits).withContext({
                     err("failed to set {unit} to value {new_units} on span {span_start}", unit = unit.plural())
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }
             val threshold =
                 when (val matchVal1 = relative.kind) {
                     is RelativeSpanKind.Civil -> {
                         val start = matchVal1.start
-                        when (val tryResult = start.checkedAdd(spanEnd)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }.timestamp
+                        when (val tryResult = start.checkedAdd(spanEnd)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }.timestamp
                     }
                     is RelativeSpanKind.Zoned -> {
                         val start1 = matchVal1.start
-                        when (val tryResult = start1.checkedAdd(spanEnd)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Span, Error>(tryResult.errValue()) }.zoned.timestamp()
+                        when (val tryResult = start1.checkedAdd(spanEnd)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Span, Error>(tryResult.errValue()) }.zoned.timestamp()
                     }
                 }
             val beyond = this.roundedRelativeEnd - threshold.asNanosecondRanged()
@@ -5548,7 +5676,7 @@ public open class Nudge(
             val span =
                 when (val tryResult = Span.fromInvariantNanoseconds(largest, roundedNanos).withContext({
                     err("failed to convert rounded nanoseconds {rounded_nanos} to span for largest unit as {unit}", unit = largest.plural())
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Nudge, Error>(tryResult.errValue()) }.yearsRanged(balanced.getYearsRanged()).monthsRanged(balanced.getMonthsRanged()).weeksRanged(balanced.getWeeksRanged())
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Nudge, Error>(tryResult.errValue()) }.yearsRanged(balanced.getYearsRanged()).monthsRanged(balanced.getMonthsRanged()).weeksRanged(balanced.getWeeksRanged())
             val diffNanos = roundedNanos - balancedNanos
             val diffDays = roundedNanos.divCeil(NANOS_PER_CIVIL_DAY) - balancedNanos.divCeil(NANOS_PER_CIVIL_DAY)
             val grewBigUnit = diffDays.signum() == sign
@@ -5568,8 +5696,8 @@ public open class Nudge(
             val span =
                 when (val tryResult = balanced.withoutLower(smallest).tryUnitsRanged(smallest, truncated).withContext({
                     err("failed to set {unit} to {truncated} on span {balanced}", unit = smallest.singular())
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Nudge, Error>(tryResult.errValue()) }
-            val (relative0, relative1) = when (val tryResult = clampRelativeSpan(relativeStart, span, smallest, when (val tryResult = when (val tryResult = NoUnits.tryRfrom("increment", increment)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Nudge, Error>(tryResult.errValue()) }.tryCheckedMul("signed increment", sign)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Nudge, Error>(tryResult.errValue()) })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Nudge, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Nudge, Error>(tryResult.errValue()) }
+            val (relative0, relative1) = when (val tryResult = clampRelativeSpan(relativeStart, span, smallest, when (val tryResult = when (val tryResult = Ri64.tryRfrom("increment", increment)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Nudge, Error>(tryResult.errValue()) }.tryCheckedMul("signed increment", sign)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Nudge, Error>(tryResult.errValue()) })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Nudge, Error>(tryResult.errValue()) }
             // Note: This is brutal. This is the only non-optional floating point
             // used so far in Jiff. We do expose floating point for things like
             // `Span.total`, but that's optional and not a core part of Jiff's
@@ -5582,7 +5710,7 @@ public open class Nudge(
             val span1 =
                 when (val tryResult = span.tryUnitsRanged(smallest, rounded).withContext({
                     err("failed to set {unit} to {truncated} on span {span}", unit = smallest.singular())
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Nudge, Error>(tryResult.errValue()) }
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Nudge, Error>(tryResult.errValue()) }
             val roundedRelativeEnd =
                 if (grewBigUnit) {
                     relative1
@@ -5600,13 +5728,13 @@ public open class Nudge(
             val sign = balanced.getSignRanged()
             val timeNanos = balanced.onlyLower(Unit.Day).toInvariantNanoseconds()
             var roundedTimeNanos = mode.roundByUnitInNanoseconds(timeNanos, smallest, increment)
-            val (relative0, relative1) = when (val tryResult = clampRelativeSpan(Relative.Zoned(relativeStart.clone()), balanced.withoutLower(Unit.Day), Unit.Day, sign.rinto())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Nudge, Error>(tryResult.errValue()) }
+            val (relative0, relative1) = when (val tryResult = clampRelativeSpan(Relative.Zoned(relativeStart.clone()), balanced.withoutLower(Unit.Day), Unit.Day, sign.rinto())) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Nudge, Error>(tryResult.errValue()) }
             val dayNanos = relative1 - relative0
             val beyondDayNanos = roundedTimeNanos - dayNanos
-            var dayDelta = NoUnits.N(0)
+            var dayDelta = Ri64.N(0)
             val roundedRelativeEnd =
                 if (beyondDayNanos == 0 || beyondDayNanos.signum() == sign) {
-                    dayDelta += C(1)
+                    dayDelta += c(1L)
                     roundedTimeNanos = mode.roundByUnitInNanoseconds(beyondDayNanos, smallest, increment)
                     relative1 + roundedTimeNanos
                 } else {
@@ -5615,7 +5743,7 @@ public open class Nudge(
             val span =
                 when (val tryResult = Span.fromInvariantNanoseconds(Unit.Hour, roundedTimeNanos).withContext({
                     err("failed to convert rounded nanoseconds {rounded_time_nanos} to span for largest unit as {unit}", unit = Unit.Hour.plural())
-                })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Nudge, Error>(tryResult.errValue()) }.yearsRanged(balanced.getYearsRanged()).monthsRanged(balanced.getMonthsRanged()).weeksRanged(balanced.getWeeksRanged()).daysRanged(balanced.getDaysRanged() + dayDelta)
+                })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Nudge, Error>(tryResult.errValue()) }.yearsRanged(balanced.getYearsRanged()).monthsRanged(balanced.getMonthsRanged()).weeksRanged(balanced.getWeeksRanged()).daysRanged(balanced.getDaysRanged() + dayDelta)
             val grewBigUnit = dayDelta != 0
             return Result.Ok<Nudge, Error>(Nudge(span = span, roundedRelativeEnd = roundedRelativeEnd, grewBigUnit = grewBigUnit))
         }
@@ -5635,7 +5763,7 @@ public open class Nudge(
  * round that and then convert back. There aren't any tricky corner cases to
  * consider here.
  */
-public fun roundSpanInvariant(span: Span, smallest: Unit, largest: Unit, increment: NoUnits128, mode: RoundMode): Result<Span, Error> {
+internal fun roundSpanInvariant(span: Span, smallest: Unit, largest: Unit, increment: NoUnits128, mode: RoundMode): Result<Span, Error> {
     check(smallest <= Unit.Week)
     check(largest <= Unit.Week)
     val nanos = span.toInvariantNanoseconds()
@@ -5662,17 +5790,17 @@ public fun roundSpanInvariant(span: Span, smallest: Unit, largest: Unit, increme
  * This returns an error if adding the units overflows, or if doing the span
  * arithmetic on `relative` overflows.
  */
-public fun clampRelativeSpan(relative: Relative, span: Span, unit: Unit, amount: NoUnits): Result<Pair<NoUnits128, NoUnits128>, Error> {
+internal fun clampRelativeSpan(relative: Relative, span: Span, unit: Unit, amount: NoUnits): Result<Pair<NoUnits128, NoUnits128>, Error> {
     val amount1 =
         when (val tryResult = span.getUnitsRanged(unit).tryCheckedAdd("clamp-units", amount).withContext({
             err("failed to add {amount} to {unit} value {value} on span {span}", unit = unit.plural(), value = span.getUnitsRanged(unit))
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<NoUnits128, NoUnits128>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<NoUnits128, NoUnits128>, Error>(tryResult.errValue()) }
     val spanAmount =
         when (val tryResult = span.tryUnitsRanged(unit, amount1).withContext({
             err("failed to set {unit} unit to {amount} on span {span}", unit = unit.plural())
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<NoUnits128, NoUnits128>, Error>(tryResult.errValue()) }
-    val relative0 = when (val tryResult = relative.checkedAdd(span)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<NoUnits128, NoUnits128>, Error>(tryResult.errValue()) }.toNanosecond()
-    val relative1 = when (val tryResult = relative.checkedAdd(spanAmount)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<NoUnits128, NoUnits128>, Error>(tryResult.errValue()) }.toNanosecond()
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<NoUnits128, NoUnits128>, Error>(tryResult.errValue()) }
+    val relative0 = when (val tryResult = relative.checkedAdd(span)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<NoUnits128, NoUnits128>, Error>(tryResult.errValue()) }.toNanosecond()
+    val relative1 = when (val tryResult = relative.checkedAdd(spanAmount)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Pair<NoUnits128, NoUnits128>, Error>(tryResult.errValue()) }.toNanosecond()
     return Result.Ok<Pair<NoUnits128, NoUnits128>, Error>(Pair(relative0, relative1))
 }
 
@@ -5692,14 +5820,14 @@ public fun clampRelativeSpan(relative: Relative, span: Span, unit: Unit, amount:
  *
  * (We do the same thing for `SignedDuration`.)
  */
-public fun parseIsoOrFriendly(bytes: List<UByte>): Result<Span, Error> {
+internal fun parseIsoOrFriendly(bytes: List<UByte>): Result<Span, Error> {
     if (bytes.isEmpty()) {
-        return Result.Err<Span, Error>(err("an empty string is not a valid `Span`, expected either a ISO 8601 or Jiff's 'friendly' format"))
+        return err(err("an empty string is not a valid `Span`, expected either a ISO 8601 or Jiff's 'friendly' format"))
     }
     var first = bytes[0]
     if (first == 43u.toUByte() || first == 45u.toUByte()) {
         if (bytes.size == 1) {
-            return Result.Err<Span, Error>(err("found nothing after sign `{sign}`, which is not a valid `Span`, expected either a ISO 8601 or Jiff's 'friendly' format", sign = io.github.kotlinmania.jiff.util.escape.Byte(first)))
+            return err(err("found nothing after sign `{sign}`, which is not a valid `Span`, expected either a ISO 8601 or Jiff's 'friendly' format", sign = io.github.kotlinmania.jiff.shared.util.escape.Byte(first)))
         }
         first = bytes[1]
     }
@@ -5710,9 +5838,9 @@ public fun parseIsoOrFriendly(bytes: List<UByte>): Result<Span, Error> {
     }
 }
 
-public fun requiresRelativeDateErr(unit: Unit): Result<kotlin.Unit, Error> {
+internal fun requiresRelativeDateErr(unit: Unit): Result<kotlin.Unit, Error> {
     if (unit.isVariable()) {
-        return Result.Err<kotlin.Unit, Error>(if (when (unit) {
+        return err(if (when (unit) {
             Unit.Week, Unit.Day -> true
             else -> false
         }) {

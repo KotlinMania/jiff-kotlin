@@ -2,23 +2,24 @@
 package io.github.kotlinmania.jiff.fmt.offset
 
 import io.github.kotlinmania.jiff.error.Error
+import io.github.kotlinmania.jiff.error.context
 import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.error.withContext
 import io.github.kotlinmania.jiff.fmt.Parsed
 import io.github.kotlinmania.jiff.fmt.temporal.pieces.PiecesNumericOffset
 import io.github.kotlinmania.jiff.fmt.temporal.pieces.PiecesOffset
 import io.github.kotlinmania.jiff.fmt.util.FractionalFormatter
 import io.github.kotlinmania.jiff.fmt.util.parseTemporalFraction
+import io.github.kotlinmania.jiff.shared.util.escape.Bytes
 import io.github.kotlinmania.jiff.tz.offset.Offset
-import io.github.kotlinmania.jiff.util.escape.Bytes
 import io.github.kotlinmania.jiff.util.parse.i64
 import io.github.kotlinmania.jiff.util.parse.split
 import io.github.kotlinmania.jiff.util.rangeint.Ri8
-import io.github.kotlinmania.jiff.util.t.C
 import io.github.kotlinmania.jiff.util.t.Sign
 import io.github.kotlinmania.jiff.util.t.SpanZoneOffset
 import io.github.kotlinmania.jiff.util.t.SubsecNanosecond
+import io.github.kotlinmania.jiff.util.t.c
 import io.github.kotlinmania.jiff.util.t.sign
-import io.github.kotlinmania.rustlang.core.char.methods.isAsciiDigit
 import io.github.kotlinmania.rustlang.core.convert.num.from
 import io.github.kotlinmania.rustlang.core.result.Result
 
@@ -89,7 +90,7 @@ public open class ParsedOffset(
             ParsedOffsetKind.Zulu -> Result.Ok<PiecesOffset, Error>(PiecesOffset.Zulu)
             is ParsedOffsetKind.Numeric -> {
                 val (numeric) = matchVal
-                var off = PiecesNumericOffset.from(when (val tryResult = numeric.toOffset()) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<PiecesOffset, Error>(tryResult.errValue()) })
+                var off = PiecesNumericOffset.from(when (val tryResult = numeric.toOffset()) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<PiecesOffset, Error>(tryResult.errValue()) })
                 if (numeric.sign < 0) {
                     off = off.withNegativeZero()
                 }
@@ -166,12 +167,12 @@ public open class Numeric(
      * for a Jiff offset, this returns an error.
      */
     public open fun toOffset(): Result<Offset, Error> {
-        var seconds = SpanZoneOffset.rfrom(C(3600) * this.hours)
+        var seconds = SpanZoneOffset.rfrom(c(3600L) * this.hours)
         when (val matchVal = this.minutes) {
             null -> {}
             else -> {
                 val partMinutes = matchVal
-                seconds += C(60) * partMinutes
+                seconds += c(60L) * partMinutes
             }
         }
         when (val matchVal1 = this.seconds) {
@@ -186,9 +187,9 @@ public open class Numeric(
             else -> {
                 val partNanoseconds = matchVal2
                 if (partNanoseconds >= 500000000) {
-                    seconds = when (val tryResult = seconds.tryCheckedAdd("offset-seconds", C(1)).withContext({
+                    seconds = when (val tryResult = seconds.tryCheckedAdd("offset-seconds", c(1L)).withContext({
                         err("due to precision loss, UTC offset '{}' is rounded to a value that is out of bounds", this)
-                    })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Offset, Error>(tryResult.errValue()) }
+                    })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Offset, Error>(tryResult.errValue()) }
                 }
             }
         }
@@ -197,7 +198,7 @@ public open class Numeric(
 
     // This impl is just used for error messages when converting a `Numeric` to an
     // `Offset` fails.
-    public open fun fmt(f: StringBuilder) {
+    public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
         if (this.sign == -1) {
             f.append("-")
         } else {
@@ -223,16 +224,15 @@ public open class Numeric(
             else -> {
                 val nanos = matchVal2
                 val FMT: FractionalFormatter = FractionalFormatter.new()
-                f.append(".${FMT.format(Long.from(nanos))}")
+                f.append(".${FMT.format(Long.from(nanos)).asStr()}")
             }
         }
+        return Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit)
     }
 
     // We give a succinct Debug impl (identical to Display) to make snapshot
     // testing a bit nicer.
-    public open fun fmtDebug(f: StringBuilder) {
-        f.append((this).toString())
-    }
+    public open fun fmtDebug(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> = run { f.append((this).toString()); Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit) }
 
     public companion object
 }
@@ -252,9 +252,9 @@ public open class Numeric(
  * Temporal grammar is already recognizing a superset anyway.
  */
 public open class Parser(
-    public var zulu: Boolean,
-    public var subminute: Boolean,
-    public var subsecond: Boolean,
+    internal var zulu: Boolean,
+    internal var subminute: Boolean,
+    internal var subsecond: Boolean,
 ) {
     /**
      * When enabled, the `z` and `Z` designators are recognized as a "zulu"
@@ -265,7 +265,7 @@ public open class Parser(
      *
      * This is enabled by default.
      */
-    public open fun zulu(yes: Boolean): Parser = this.copy(zulu = yes)
+    public open fun zulu(yes: Boolean): Parser = this.let { structBase0 -> Parser(zulu = yes, subminute = structBase0.subminute, subsecond = structBase0.subsecond) }
 
     /**
      * When enabled, offsets with precision greater than integral minutes
@@ -275,7 +275,7 @@ public open class Parser(
      * When disabled, offsets must be integral minutes. And the `subsecond`
      * option is ignored.
      */
-    public open fun subminute(yes: Boolean): Parser = this.copy(subminute = yes)
+    public open fun subminute(yes: Boolean): Parser = this.let { structBase1 -> Parser(zulu = structBase1.zulu, subminute = yes, subsecond = structBase1.subsecond) }
 
     /**
      * When enabled, offsets with precision greater than integral seconds
@@ -289,7 +289,7 @@ public open class Parser(
      *
      * This is ignored if `subminute` is disabled.
      */
-    public open fun subsecond(yes: Boolean): Parser = this.copy(subsecond = yes)
+    public open fun subsecond(yes: Boolean): Parser = this.let { structBase2 -> Parser(zulu = structBase2.zulu, subminute = structBase2.subminute, subsecond = yes) }
 
     /**
      * Parse an offset from the beginning of `input`.
@@ -323,17 +323,17 @@ public open class Parser(
     public open fun parse(input: List<UByte>): Result<Parsed<ParsedOffset>, Error> {
         var input1 = input
         if (input1.isEmpty()) {
-            return Result.Err<Parsed<ParsedOffset>, Error>(err("expected UTC offset, but found end of input"))
+            return err(err("expected UTC offset, but found end of input"))
         }
         if (input1[0] == 90u.toUByte() || input1[0] == 122u.toUByte()) {
             if (!this.zulu) {
-                return Result.Err<Parsed<ParsedOffset>, Error>(err("found {z:?} in {original:?} where a numeric UTC offset was expected (this context does not permit the Zulu offset)", z = io.github.kotlinmania.jiff.util.escape.Byte(input1[0]), original = Bytes(input1)))
+                return err(err("found {z:?} in {original:?} where a numeric UTC offset was expected (this context does not permit the Zulu offset)", z = io.github.kotlinmania.jiff.shared.util.escape.Byte(input1[0]), original = Bytes(input1)))
             }
             input1 = ((input1).subList(1, (input1).size))
             val value = ParsedOffset(kind = ParsedOffsetKind.Zulu)
             return Result.Ok<Parsed<ParsedOffset>, Error>(Parsed(value = value, input = input1))
         }
-        val structVal = when (val tryResult = this.parseNumeric(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedOffset>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parseNumeric(input1)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedOffset>, Error>(tryResult.errValue()) }
         val numeric = structVal.value
         val input2 = structVal.input
         val value1 = ParsedOffset(kind = ParsedOffsetKind.Numeric(numeric))
@@ -355,7 +355,7 @@ public open class Parser(
         }) {
             return Result.Ok<Parsed<ParsedOffset?>, Error>(Parsed(value = null, input = input))
         }
-        val structVal = when (val tryResult = this.parse(input)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedOffset?>, Error>(tryResult.errValue()) }
+        val structVal = when (val tryResult = this.parse(input)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedOffset?>, Error>(tryResult.errValue()) }
         val value = structVal.value
         val input1 = structVal.input
         return Result.Ok<Parsed<ParsedOffset?>, Error>(Parsed(value = value, input = input1))
@@ -368,16 +368,17 @@ public open class Parser(
      * Any other case (including an empty string) will result in an error.
      */
     public open fun parseNumeric(input: List<UByte>): Result<Parsed<Numeric>, Error> {
+        Bytes(input)
         // Parse sign component.
         val structVal = when (val tryResult = this.parseSign(input).withContext({
             err("failed to parse sign in UTC numeric offset {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
         val sign = structVal.value
         val input1 = structVal.input
         // Parse hours component.
         val structVal1 = when (val tryResult = this.parseHours(input1).withContext({
             err("failed to parse hours in UTC numeric offset {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
         val hours = structVal1.value
         val input2 = structVal1.input
         val extended = input2.startsWith(":".encodeToByteArray())
@@ -386,7 +387,7 @@ public open class Parser(
         // Parse optional separator after hours.
         val structVal2 = when (val tryResult = this.parseSeparator(input2, extended).withContext({
             err("failed to parse separator after hours in UTC numeric offset {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
         val hasMinutes = structVal2.value
         val input3 = structVal2.input
         if (!hasMinutes) {
@@ -395,7 +396,7 @@ public open class Parser(
         // Parse minutes component.
         val structVal3 = when (val tryResult = this.parseMinutes(input3).withContext({
             err("failed to parse minutes in UTC numeric offset {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
         val minutes = structVal3.value
         val input4 = structVal3.input
         numeric.minutes = minutes
@@ -407,15 +408,15 @@ public open class Parser(
             // more precision than is supported. So we return an error here.
             // If this winds up being problematic, we can make this error
             // configuration or remove it altogether (unfortunate).
-            if ((input4.get(0)?.let({ b -> b == 58u.toUByte() }) ?: false)) {
-                return Result.Err<Parsed<Numeric>, Error>(err("subminute precision for UTC numeric offset {original:?} is not enabled in this context (must provide only integral minutes)"))
+            if ((input4.getOrNull(0)?.let({ b -> b == 58u.toUByte() }) ?: false)) {
+                return err(err("subminute precision for UTC numeric offset {original:?} is not enabled in this context (must provide only integral minutes)"))
             }
             return Result.Ok<Parsed<Numeric>, Error>(Parsed(value = numeric, input = input4))
         }
         // Parse optional separator after minutes.
         val structVal4 = when (val tryResult = this.parseSeparator(input4, extended).withContext({
             err("failed to parse separator after minutes in UTC numeric offset {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
         val hasSeconds = structVal4.value
         val input5 = structVal4.input
         if (!hasSeconds) {
@@ -424,21 +425,21 @@ public open class Parser(
         // Parse seconds component.
         val structVal5 = when (val tryResult = this.parseSeconds(input5).withContext({
             err("failed to parse seconds in UTC numeric offset {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
         val seconds = structVal5.value
         val input6 = structVal5.input
         numeric.seconds = seconds
         // If subsecond resolution is not supported, then we're done here.
         if (!this.subsecond) {
-            if ((input6.get(0)?.let({ b -> b == 46u.toUByte() || b == 44u.toUByte() }) ?: false)) {
-                return Result.Err<Parsed<Numeric>, Error>(err("subsecond precision for UTC numeric offset {original:?} is not enabled in this context (must provide only integral minutes or seconds)"))
+            if ((input6.getOrNull(0)?.let({ b -> b == 46u.toUByte() || b == 44u.toUByte() }) ?: false)) {
+                return err(err("subsecond precision for UTC numeric offset {original:?} is not enabled in this context (must provide only integral minutes or seconds)"))
             }
             return Result.Ok<Parsed<Numeric>, Error>(Parsed(value = numeric, input = input6))
         }
         // Parse an optional fractional component.
         val structVal6 = when (val tryResult = parseTemporalFraction(input6).withContext({
             err("failed to parse fractional nanoseconds in UTC numeric offset {original:?}")
-        })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
+        })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Numeric>, Error>(tryResult.errValue()) }
         val nanoseconds = structVal6.value
         val input7 = structVal6.input
         numeric.nanoseconds = nanoseconds
@@ -446,59 +447,50 @@ public open class Parser(
     }
 
     public open fun parseSign(input: List<UByte>): Result<Parsed<Sign>, Error> {
-        val sign = when (val tryResult = (input.getOrNull(0)?.let { Result.Ok<Any, Error>(it) } ?: Result.Err<Any, Error>(err("expected UTC numeric offset, but found end of input")))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<Sign>, Error>(tryResult.errValue()) }
+        val sign = when (val tryResult = (input.getOrNull(0)?.let { Result.Ok<UByte, Error>(it) } ?: Result.Err<UByte, Error>(err("expected UTC numeric offset, but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<Sign>, Error>(tryResult.errValue()) }
         val sign1 =
             if (sign == 43u.toUByte()) {
                 Sign.N(1)
             } else if (sign == 45u.toUByte()) {
                 Sign.N(-1)
             } else {
-                return Result.Err<Parsed<Sign>, Error>(err("expected '+' or '-' sign at start of UTC numeric offset, but found {found:?} instead", found = io.github.kotlinmania.jiff.util.escape.Byte(sign)))
+                return err(err("expected '+' or '-' sign at start of UTC numeric offset, but found {found:?} instead", found = io.github.kotlinmania.jiff.shared.util.escape.Byte(sign)))
             }
         return Result.Ok<Parsed<Sign>, Error>(Parsed(value = sign1, input = ((input).subList(1, (input).size))))
     }
 
     public open fun parseHours(input: List<UByte>): Result<Parsed<ParsedOffsetHours>, Error> {
-        val (hours, input1) =
-            when (val tryResult = split(input, 2).okOrElse({
-                err("expected two digit hour after sign, but found end of input")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedOffsetHours>, Error>(tryResult.errValue()) }
+        val (hours, input1) = when (val tryResult = (split(input, 2)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected two digit hour after sign, but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedOffsetHours>, Error>(tryResult.errValue()) }
         val hours1 =
             when (val tryResult = i64(hours).withContext({
                 err("failed to parse {hours:?} as hours (a two digit integer)", hours = Bytes(hours))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedOffsetHours>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedOffsetHours>, Error>(tryResult.errValue()) }
         // Note that we support a slightly bigger range of offsets than
         // Temporal. Temporal seems to support only up to 23 hours, but
         // we go up to 25 hours. This is done to support POSIX time zone
         // strings, which also require 25 hours (plus the maximal minute/second
         // components).
-        val hours2 = when (val tryResult = Ri8.tryNew("hours", hours1).context("offset hours are not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedOffsetHours>, Error>(tryResult.errValue()) }
+        val hours2 = when (val tryResult = Ri8.tryNew("hours", hours1).context("offset hours are not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedOffsetHours>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<ParsedOffsetHours>, Error>(Parsed(value = hours2, input = input1))
     }
 
     public open fun parseMinutes(input: List<UByte>): Result<Parsed<ParsedOffsetMinutes>, Error> {
-        val (minutes, input1) =
-            when (val tryResult = split(input, 2).okOrElse({
-                err("expected two digit minute after hours, but found end of input")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedOffsetMinutes>, Error>(tryResult.errValue()) }
+        val (minutes, input1) = when (val tryResult = (split(input, 2)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected two digit minute after hours, but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedOffsetMinutes>, Error>(tryResult.errValue()) }
         val minutes1 =
             when (val tryResult = i64(minutes).withContext({
                 err("failed to parse {minutes:?} as minutes (a two digit integer)", minutes = Bytes(minutes))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedOffsetMinutes>, Error>(tryResult.errValue()) }
-        val minutes2 = when (val tryResult = Ri8.tryNew("minutes", minutes1).context("minutes are not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedOffsetMinutes>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedOffsetMinutes>, Error>(tryResult.errValue()) }
+        val minutes2 = when (val tryResult = Ri8.tryNew("minutes", minutes1).context("minutes are not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedOffsetMinutes>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<ParsedOffsetMinutes>, Error>(Parsed(value = minutes2, input = input1))
     }
 
     public open fun parseSeconds(input: List<UByte>): Result<Parsed<ParsedOffsetSeconds>, Error> {
-        val (seconds, input1) =
-            when (val tryResult = split(input, 2).okOrElse({
-                err("expected two digit second after hours, but found end of input")
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedOffsetSeconds>, Error>(tryResult.errValue()) }
+        val (seconds, input1) = when (val tryResult = (split(input, 2)?.let { Result.Ok<Pair<List<UByte>, List<UByte>>, Error>(it) } ?: Result.Err<Pair<List<UByte>, List<UByte>>, Error>(err("expected two digit second after hours, but found end of input")))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedOffsetSeconds>, Error>(tryResult.errValue()) }
         val seconds1 =
             when (val tryResult = i64(seconds).withContext({
                 err("failed to parse {seconds:?} as seconds (a two digit integer)", seconds = Bytes(seconds))
-            })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedOffsetSeconds>, Error>(tryResult.errValue()) }
-        val seconds2 = when (val tryResult = Ri8.tryNew("seconds", seconds1).context("time zone offset seconds are not valid")) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Parsed<ParsedOffsetSeconds>, Error>(tryResult.errValue()) }
+            })) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedOffsetSeconds>, Error>(tryResult.errValue()) }
+        val seconds2 = when (val tryResult = Ri8.tryNew("seconds", seconds1).context("time zone offset seconds are not valid")) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Parsed<ParsedOffsetSeconds>, Error>(tryResult.errValue()) }
         return Result.Ok<Parsed<ParsedOffsetSeconds>, Error>(Parsed(value = seconds2, input = input1))
     }
 

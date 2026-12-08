@@ -2,18 +2,15 @@
 package io.github.kotlinmania.jiff.util.parse
 
 import io.github.kotlinmania.jiff.error.Error
-import io.github.kotlinmania.jiff.error.err
+import io.github.kotlinmania.jiff.shared.util.error.err
 import io.github.kotlinmania.jiff.shared.util.escape.Byte
 import io.github.kotlinmania.jiff.shared.util.escape.Bytes
-import io.github.kotlinmania.rustlang.core.convert.num.from
 import io.github.kotlinmania.rustlang.core.num.checkedAdd
 import io.github.kotlinmania.rustlang.core.num.checkedMul
 import io.github.kotlinmania.rustlang.core.num.checkedSub
-import io.github.kotlinmania.rustlang.core.ptr.constptr.asRef
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.slice.asPtr
 import io.github.kotlinmania.rustlang.core.slice.splitAt
-import io.github.kotlinmania.rustlang.core.str.splitAt
 
 /**
  * Parses an `Long` number from the beginning to the end of the given slice of
@@ -28,29 +25,28 @@ import io.github.kotlinmania.rustlang.core.str.splitAt
  */
 public fun i64(bytes: List<UByte>): Result<Long, Error> {
     if (bytes.isEmpty()) {
-        return Result.Err<Long, Error>(err("invalid number, no digits found"))
+        return err(err("invalid number, no digits found"))
     }
     var n: Long = 0L
     for (byte in bytes) {
-        val digit2 =
+        val digit1 =
             run {
                 val matchVal = byte.checkedSub(48u.toUByte())
                 when {
                     matchVal == null -> {
-                        return Result.Err<Long, Error>(err("invalid digit, expected 0-9 but got {}", Byte(byte)))
+                        return err(err("invalid digit, expected 0-9 but got {}", Byte(byte)))
                     }
-                    matchVal != null && matchVal > 9 -> {
-                        val digit = matchVal
-                        return Result.Err<Long, Error>(err("invalid digit, expected 0-9 but got {}", Byte(byte)))
+                    matchVal != null && matchVal > 9u.toUByte() -> {
+                        return err(err("invalid digit, expected 0-9 but got {}", Byte(byte)))
                     }
                     else -> {
-                        val digit1 = matchVal
-                        check((0..9).contains(digit1))
-                        Long.from(digit1)
+                        val digit = matchVal
+                        check((0..9).contains(digit))
+                        digit.toLong()
                     }
                 }
             }
-        n = when (val tryResult = (n.checkedMul(10L)?.let({ n1 -> n1.checkedAdd(digit2) })?.let { Result.Ok(it) } ?: Result.Err(err("number '{}' too big to parse into 64-bit integer", Bytes(bytes))))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Long, Error>(tryResult.errValue()) }
+        n = when (val tryResult = (n.checkedMul(10L)?.let({ n1 -> n1.checkedAdd(digit1) })?.let { Result.Ok<Long, Error>(it) } ?: Result.Err<Long, Error>(err("number '{}' too big to parse into 64-bit integer", Bytes(bytes))))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Long, Error>(tryResult.errValue()) }
     }
     return Result.Ok<Long, Error>(n)
 }
@@ -73,61 +69,35 @@ public fun i64(bytes: List<UByte>): Result<Long, Error> {
  */
 public fun fraction(bytes: List<UByte>, maxPrecision: Int): Result<Long, Error> {
     if (bytes.isEmpty()) {
-        return Result.Err<Long, Error>(err("invalid fraction, no digits found"))
+        return err(err("invalid fraction, no digits found"))
     } else if (bytes.size > maxPrecision) {
-        return Result.Err<Long, Error>(err("invalid fraction, too many digits (at most {max_precision} are allowed"))
+        return err(err("invalid fraction, too many digits (at most {max_precision} are allowed"))
     }
     var n: Long = 0L
     for (byte in bytes) {
-        val digit2 =
+        val digit1 =
             run {
                 val matchVal = byte.checkedSub(48u.toUByte())
                 when {
                     matchVal == null -> {
-                        return Result.Err<Long, Error>(err("invalid fractional digit, expected 0-9 but got {}", Byte(byte)))
+                        return err(err("invalid fractional digit, expected 0-9 but got {}", Byte(byte)))
                     }
-                    matchVal != null && matchVal > 9 -> {
-                        val digit = matchVal
-                        return Result.Err<Long, Error>(err("invalid fractional digit, expected 0-9 but got {}", Byte(byte)))
+                    matchVal != null && matchVal > 9u.toUByte() -> {
+                        return err(err("invalid fractional digit, expected 0-9 but got {}", Byte(byte)))
                     }
                     else -> {
-                        val digit1 = matchVal
-                        check((0..9).contains(digit1))
-                        Long.from(digit1)
+                        val digit = matchVal
+                        check((0..9).contains(digit))
+                        digit.toLong()
                     }
                 }
             }
-        n = when (val tryResult = (n.checkedMul(10L)?.let({ n1 -> n1.checkedAdd(digit2) })?.let { Result.Ok(it) } ?: Result.Err(err("fractional '{}' too big to parse into 64-bit integer", Bytes(bytes))))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Long, Error>(tryResult.errValue()) }
+        n = when (val tryResult = (n.checkedMul(10L)?.let({ n1 -> n1.checkedAdd(digit1) })?.let { Result.Ok<Long, Error>(it) } ?: Result.Err<Long, Error>(err("fractional '{}' too big to parse into 64-bit integer", Bytes(bytes))))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Long, Error>(tryResult.errValue()) }
     }
     for (unused in bytes.size until maxPrecision) {
-        n = when (val tryResult = (n.checkedMul(10L)?.let { Result.Ok(it) } ?: Result.Err(err("fractional '{}' too big to parse into 64-bit integer (too much precision supported)", Bytes(bytes))))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Long, Error>(tryResult.errValue()) }
+        n = when (val tryResult = (n.checkedMul(10L)?.let { Result.Ok<Long, Error>(it) } ?: Result.Err<Long, Error>(err("fractional '{}' too big to parse into 64-bit integer (too much precision supported)", Bytes(bytes))))) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err<Long, Error>(tryResult.errValue()) }
     }
     return Result.Ok<Long, Error>(n)
-}
-
-/**
- * Parses an `OsStr` into a `String` when `[UByte]` isn't easily available.
- *
- * This is effectively `OsStr.toStr`, but with a slightly better error
- * message.
- */
-public fun osStrUtf8(osStr: OsStr): Result<String, Error> {
-    val osStr1 = osStr.asRef()
-    return osStr1.toStr().okOrElse({ err("environment value {os_str:?} is not valid UTF-8") })
-}
-
-/**
- * Parses an `OsStr` into a `String` when `[UByte]` isn't easily available.
- *
- * The main difference between this and `OsStr.toStr` is that this will
- * be a zero-cost conversion on Unix platforms to `[UByte]`. On Windows, this
- * will do UTF-8 validation and return an error if it's invalid UTF-8.
- */
-public fun osStrBytes(osStr: OsStr): Result<List<UByte>, Error> {
-    val osStr1 = osStr.asRef()
-    return run {
-        Result.Ok<List<UByte>, Error>(osStr1.encodeToByteArray().map { it.toUByte() })
-    }
 }
 
 /**

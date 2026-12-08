@@ -2,10 +2,15 @@
 package io.github.kotlinmania.jiff.util.round.mode
 
 import io.github.kotlinmania.jiff.span.Unit
+import io.github.kotlinmania.jiff.util.libm.Float
+import io.github.kotlinmania.jiff.util.libm.abs
+import io.github.kotlinmania.jiff.util.libm.round
+import io.github.kotlinmania.jiff.util.libm.signum
 import io.github.kotlinmania.jiff.util.rangeint.RInto
-import io.github.kotlinmania.jiff.util.t.C
-import io.github.kotlinmania.jiff.util.t.NoUnits
+import io.github.kotlinmania.jiff.util.rangeint.Ri128
+import io.github.kotlinmania.jiff.util.rangeint.Ri64
 import io.github.kotlinmania.jiff.util.t.NoUnits128
+import io.github.kotlinmania.jiff.util.t.c
 import io.github.kotlinmania.jiff.util.t.c128
 import io.github.kotlinmania.rustlang.core.intrinsics.kmCeilf64
 import io.github.kotlinmania.rustlang.core.intrinsics.kmFabsf64
@@ -15,7 +20,6 @@ import io.github.kotlinmania.rustlang.core.intrinsics.kmTruncf64
 import io.github.kotlinmania.rustlang.core.num.divCeil
 import io.github.kotlinmania.rustlang.core.num.f64.signum
 import io.github.kotlinmania.rustlang.core.num.saturatingMul
-import io.github.kotlinmania.rustlang.core.result.Result
 
 /**
  * The mode for dealing with the remainder when rounding datetimes or spans.
@@ -36,16 +40,18 @@ import io.github.kotlinmania.rustlang.core.result.Result
  * default:
  *
  * ```kotlin
+ * import io.github.kotlinmania.rustlang.core.result.Result
  * import jiff.RoundMode
  * import jiff.SpanRound
  * import jiff.ToSpan
  * import jiff.Unit
  *
  * // The default rounds like how you were taught in school:
- * check(1.hour().minutes(59).round(Unit.Hour).getOrElse { return Result.failure(it) } == 2.hours().fieldwise())
+ * check(when (val tryResult = 1.hour().minutes(59).round(Unit.Hour)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 2.hours().fieldwise())
  * // But we can change the mode, e.g., truncation:
  * val options = SpanRound.new().smallest(Unit.Hour).mode(RoundMode.Trunc)
- * check(1.hour().minutes(59).round(options).getOrElse { return Result.failure(it) } == 1.hour().fieldwise())
+ * check(when (val tryResult = 1.hour().minutes(59).round(options)) { is Result.Ok -> tryResult.okValue(); is Result.Err -> return Result.Err(tryResult.errValue()) } == 1.hour().fieldwise())
+ * return Result.Ok(Unit)
  * ```
  */
 public sealed class RoundMode {
@@ -210,7 +216,7 @@ public sealed class RoundMode {
                     }
                 }
                 RoundMode.HalfEven -> {
-                    if (expandIsNearer || (tie && quotient % C(2) == 1)) {
+                    if (expandIsNearer || (tie && quotient % c(2L) == 1)) {
                         quotient += sign
                     }
                 }
@@ -271,7 +277,7 @@ public sealed class RoundMode {
                     }
                 }
             }
-        val rounded1 = NoUnits.new(rounded.toLong()).unwrap()
-        return NoUnits128.rfrom(rounded1.saturatingMul(increment))
+        val rounded1 = Ri64.new(rounded.toLong())!!
+        return Ri128.rfrom(rounded1.saturatingMul(increment))
     }
 }
