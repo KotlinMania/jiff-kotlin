@@ -1,0 +1,6 @@
+package = io.github.kotlinmania.jiff.tz.system.android.cinterop
+headers = tz_system_android_wrapper.h
+headerFilter = tz_system_android_wrapper.h
+compilerOpts = -Isrc/native/interop/cinterop
+staticLibraries = tz_system_android_wrapper.a
+noStringConversion = jiffTzSystemAndroidDlopen jiffTzSystemAndroidDlsym

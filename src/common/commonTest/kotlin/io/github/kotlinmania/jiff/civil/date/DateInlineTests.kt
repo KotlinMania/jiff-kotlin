@@ -1,0 +1,215 @@
+// port-lint: tests civil/date.rs
+package io.github.kotlinmania.jiff.civil.date
+
+import io.github.kotlinmania.jiff.civil.time.Time
+import io.github.kotlinmania.jiff.error.Error
+import io.github.kotlinmania.jiff.span.SpanRound
+import io.github.kotlinmania.jiff.span.Unit
+import io.github.kotlinmania.jiff.spanEq
+import io.github.kotlinmania.jiff.util.round.mode.RoundMode
+import io.github.kotlinmania.jiff.util.t.Day
+import io.github.kotlinmania.jiff.util.t.Month
+import io.github.kotlinmania.jiff.util.t.Sign
+import io.github.kotlinmania.jiff.util.t.SpanMonths
+import io.github.kotlinmania.jiff.util.t.Year
+import io.github.kotlinmania.rustlang.core.num.checkedAdd
+import io.github.kotlinmania.rustlang.core.num.checkedSub
+import io.github.kotlinmania.rustlang.core.result.Result
+
+// Omitted quickcheck/rand property test items pending quickcheck-kotlin / rand-kotlin port (Hermes Kanban card 19971811).
+
+// Omitted quickcheck/rand property test items pending quickcheck-kotlin / rand-kotlin port (Hermes Kanban card 19971811).
+
+public class DateInlineTests {
+    @kotlin.test.Test
+    public fun allDateToIsoWeekDateRoundtrip() {
+        val yearRange = 2000..2500
+        for (year in yearRange) {
+            val year1 = Year.new(year).unwrap()
+            for (month in listOf(1, 2, 4)) {
+                val month1 = Month.new(month).unwrap()
+                for (day in 20..daysInMonth(year1, month1).get()) {
+                    val date = Date(year1.get(), month1.get(), day)
+                    val wd = date.isoWeekDate()
+                    val got = wd.date()
+                    check(date == got)
+                }
+            }
+        }
+    }
+
+    @kotlin.test.Test
+    public fun addConstrained() {
+        val d1 = Date(2023, 3, 31)
+        val d2 = d1.checkedAdd(1.months().days(1))!!
+        check(d2 == Date(2023, 5, 1))
+    }
+
+    @kotlin.test.Test
+    public fun sinceYears() {
+        val d1 = Date(2023, 4, 15)
+        val d2 = Date(2019, 2, 22)
+        val span = d1.since(Pair(Unit.Year, d2)).unwrap()
+        spanEq(span, 4.years().months(1).days(21))
+        val span1 = d2.since(Pair(Unit.Year, d1)).unwrap()
+        spanEq(span1, -4.years().months(1).days(24))
+        val d11 = Date(2023, 2, 22)
+        val d21 = Date(2019, 4, 15)
+        val span2 = d11.since(Pair(Unit.Year, d21)).unwrap()
+        spanEq(span2, 3.years().months(10).days(7))
+        val span3 = d21.since(Pair(Unit.Year, d11)).unwrap()
+        spanEq(span3, -3.years().months(10).days(7))
+        val d12 = Date(9999, 12, 31)
+        val d22 = Date(-9999, 1, 1)
+        val span4 = d12.since(Pair(Unit.Year, d22)).unwrap()
+        spanEq(span4, 19998.years().months(11).days(30))
+        val span5 = d22.since(Pair(Unit.Year, d12)).unwrap()
+        spanEq(span5, -19998.years().months(11).days(30))
+    }
+
+    @kotlin.test.Test
+    public fun sinceMonths() {
+        val d1 = Date(2024, 7, 24)
+        val d2 = Date(2024, 2, 22)
+        val span = d1.since(Pair(Unit.Month, d2)).unwrap()
+        spanEq(span, 5.months().days(2))
+        val span1 = d2.since(Pair(Unit.Month, d1)).unwrap()
+        spanEq(span1, -5.months().days(2))
+        check(d2 == d1.checkedSub(5.months().days(2))!!)
+        check(d1 == d2.checkedSub(-5.months().days(2))!!)
+        val d11 = Date(2024, 7, 15)
+        val d21 = Date(2024, 2, 22)
+        val span2 = d11.since(Pair(Unit.Month, d21)).unwrap()
+        spanEq(span2, 4.months().days(22))
+        val span3 = d21.since(Pair(Unit.Month, d11)).unwrap()
+        spanEq(span3, -4.months().days(23))
+        check(d21 == d11.checkedSub(4.months().days(22))!!)
+        check(d11 == d21.checkedSub(-4.months().days(23))!!)
+        val d12 = Date(2023, 4, 15)
+        val d22 = Date(2023, 2, 22)
+        val span4 = d12.since(Pair(Unit.Month, d22)).unwrap()
+        spanEq(span4, 1.month().days(21))
+        val span5 = d22.since(Pair(Unit.Month, d12)).unwrap()
+        spanEq(span5, -1.month().days(24))
+        check(d22 == d12.checkedSub(1.month().days(21))!!)
+        check(d12 == d22.checkedSub(-1.month().days(24))!!)
+        val d13 = Date(2023, 4, 15)
+        val d23 = Date(2019, 2, 22)
+        val span6 = d13.since(Pair(Unit.Month, d23)).unwrap()
+        spanEq(span6, 49.months().days(21))
+        val span7 = d23.since(Pair(Unit.Month, d13)).unwrap()
+        spanEq(span7, -49.months().days(24))
+    }
+
+    @kotlin.test.Test
+    public fun sinceWeeks() {
+        val d1 = Date(2024, 7, 15)
+        val d2 = Date(2024, 6, 22)
+        val span = d1.since(Pair(Unit.Week, d2)).unwrap()
+        spanEq(span, 3.weeks().days(2))
+        val span1 = d2.since(Pair(Unit.Week, d1)).unwrap()
+        spanEq(span1, -3.weeks().days(2))
+    }
+
+    @kotlin.test.Test
+    public fun sinceDays() {
+        val d1 = Date(2024, 7, 15)
+        val d2 = Date(2024, 2, 22)
+        val span = d1.since(Pair(Unit.Day, d2)).unwrap()
+        spanEq(span, 144.days())
+        val span1 = d2.since(Pair(Unit.Day, d1)).unwrap()
+        spanEq(span1, -144.days())
+    }
+
+    @kotlin.test.Test
+    public fun untilMonthLengths() {
+        val jan1 = Date(2020, 1, 1)
+        val feb1 = Date(2020, 2, 1)
+        val mar1 = Date(2020, 3, 1)
+        spanEq(jan1.until(feb1).unwrap(), 31.days())
+        spanEq(jan1.until(Pair(Unit.Month, feb1)).unwrap(), 1.month())
+        spanEq(feb1.until(mar1).unwrap(), 29.days())
+        spanEq(feb1.until(Pair(Unit.Month, mar1)).unwrap(), 1.month())
+        spanEq(jan1.until(mar1).unwrap(), 60.days())
+        spanEq(jan1.until(Pair(Unit.Month, mar1)).unwrap(), 2.months())
+    }
+
+    // Ref: https://github.com/tc39/proposal-temporal/issues/2845#issuecomment-2121057896
+    @kotlin.test.Test
+    public fun sinceUntilNotCommutative() {
+        // Temporal.PlainDate.from("2020-04-30").since("2020-02-29", (largestUnit: "months"))
+        // // => P2M
+        // Temporal.PlainDate.from("2020-02-29").until("2020-04-30", (largestUnit: "months"))
+        // // => P2M1D
+        val d1 = Date(2020, 4, 30)
+        val d2 = Date(2020, 2, 29)
+        val since = d1.since(Pair(Unit.Month, d2)).unwrap()
+        spanEq(since, 2.months())
+        val until = d2.until(Pair(Unit.Month, d1)).unwrap()
+        spanEq(until, 2.months().days(1))
+    }
+
+    // Ref: https://github.com/tc39/proposal-temporal/issues/2893
+    @kotlin.test.Test
+    public fun untilWeeksRound() {
+        val earlier = Date(2019, 1, 8)
+        val later = Date(2021, 9, 7)
+        val span = earlier.until(Pair(Unit.Week, later)).unwrap()
+        spanEq(span, 139.weeks())
+        val options = SpanRound.new().smallest(Unit.Week).mode(RoundMode.HalfExpand).relative(earlier.toDatetime(Time.midnight()))
+        val rounded = span.round(options).unwrap()
+        spanEq(rounded, 139.weeks())
+    }
+
+    // This test checks current behavior, but I think it's wrong. I think the
+    // results below should be 11 months and 1 month.
+    //
+    // Ref: https://github.com/tc39/proposal-temporal/issues/2919
+    @kotlin.test.Test
+    public fun untilMonthsNoBalance() {
+        val sp = Date(2023, 5, 31).until(Pair(Unit.Month, Date(2024, 4, 30))).unwrap()
+        spanEq(sp, 10.months().days(30))
+        val sp1 = Date(2023, 5, 31).until(Pair(Unit.Month, Date(2023, 6, 30))).unwrap()
+        spanEq(sp1, 30.days())
+    }
+
+    @kotlin.test.Test
+    public fun testMonthAdd() {
+        val add =
+            closure@{ year: Short, month: Byte, delta: Byte ->
+                val year1 = Year.new(year).unwrap()
+                val month1 = Month.new(month).unwrap()
+                val delta1 = Sign.new(delta).unwrap()
+                val (year2, month2) = when (val tryResult = monthAddOne(year1, month1, delta1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return@closure Result.Err<Pair<Short, Byte>, Error>(tryResult.errValue()) }
+                Result.Ok<Pair<Short, Byte>, Error>(Pair(year2.get(), month2.get()))
+            }
+        check(add(2024, 1, 1).unwrap() == Pair(2024, 2))
+        check(add(2024, 1, -1).unwrap() == Pair(2023, 12))
+        check(add(2024, 12, 1).unwrap() == Pair(2025, 1))
+        check(add(9999, 12, -1).unwrap() == Pair(9999, 11))
+        check(add(-9999, 1, 1).unwrap() == Pair(-9999, 2))
+        check(add(9999, 12, 1).isErr())
+        check(add(-9999, 1, -1).isErr())
+    }
+
+    @kotlin.test.Test
+    public fun testMonthAddOverflowing() {
+        val monthAdd =
+            { month, span ->
+                val month1 = Month.new(month).unwrap()
+                val span1 = SpanMonths.new(span).unwrap()
+                val (month2, years) = monthAddOverflowing(month1, span1)
+                Pair(month2.get(), years.get())
+            }
+        check(Pair(1, 0) == monthAdd(1, 0))
+        check(Pair(12, 0) == monthAdd(1, 11))
+        check(Pair(1, 1) == monthAdd(1, 12))
+        check(Pair(2, 1) == monthAdd(1, 13))
+        check(Pair(9, 1) == monthAdd(1, 20))
+        check(Pair(12, 19998) == monthAdd(12, SpanMonths.MAX_REPR))
+        check(Pair(12, -1) == monthAdd(1, -1))
+        check(Pair(11, -1) == monthAdd(1, -2))
+        check(Pair(1, -1) == monthAdd(1, -12))
+        check(Pair(12, -2) == monthAdd(1, -13))
+    }
+}
