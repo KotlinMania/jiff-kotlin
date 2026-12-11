@@ -147,7 +147,9 @@ public final class FfiBuildSupport {
             .configureEach(task -> {
                 task.dependsOn(extractTask);
                 String depsPath = project.getLayout().getBuildDirectory().dir("natives-deps").get().getAsFile().getAbsolutePath();
-                if (jvmFfiEnabled && project.getTasks().getNames().contains("compile" + ffiName + "Jni")) {
+                if (jvmFfiEnabled
+                    && isCurrentHostRequired(project)
+                    && project.getTasks().getNames().contains("compile" + ffiName + "Jni")) {
                     task.dependsOn("compile" + ffiName + "Jni");
                     String localPath = project.getLayout().getBuildDirectory().dir("natives").get().getAsFile().getAbsolutePath();
                     task.systemProperty("java.library.path", localPath + File.pathSeparator + depsPath);
@@ -155,6 +157,84 @@ public final class FfiBuildSupport {
                     task.systemProperty("java.library.path", depsPath);
                 }
             });
+    }
+
+    public static String resolveCurrentHostSlug() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        boolean isWindowsHost = os.contains("windows");
+        boolean isMacHost = os.contains("mac");
+        String hostPlatform = isWindowsHost ? "windows" : (isMacHost ? "macos" : "linux");
+        String archRaw = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
+        String hostArchitecture;
+        if ("aarch64".equals(archRaw) || "arm64".equals(archRaw)) {
+            hostArchitecture = "aarch64";
+        } else if ("amd64".equals(archRaw) || "x86_64".equals(archRaw)) {
+            hostArchitecture = "x86_64";
+        } else {
+            throw new GradleException("Unsupported FFI host architecture: " + archRaw);
+        }
+        return hostPlatform + "-" + hostArchitecture;
+    }
+
+    public static String resolveCurrentHostNativeTarget() {
+        return switch (resolveCurrentHostSlug()) {
+            case "macos-aarch64" -> "macosArm64";
+            case "linux-x86_64" -> "linuxX64";
+            case "linux-aarch64" -> "linuxArm64";
+            case "windows-x86_64" -> "mingwX64";
+            default -> throw new GradleException("Unsupported FFI host slug: " + resolveCurrentHostSlug());
+        };
+    }
+
+    public static List<String> resolveRequiredHostSlugs(Project project) {
+        Object explicitHostsObj = project.findProperty("project.ffi.jvm.hosts");
+        if (explicitHostsObj != null && !explicitHostsObj.toString().trim().isEmpty()) {
+            List<String> explicit = new ArrayList<>();
+            for (String token : explicitHostsObj.toString().split(",")) {
+                String slug = token.trim();
+                if (!slug.isEmpty()) {
+                    validateHostSlug(slug);
+                    if (!explicit.contains(slug)) {
+                        explicit.add(slug);
+                    }
+                }
+            }
+            if (!explicit.isEmpty()) {
+                return explicit;
+            }
+        }
+
+        List<String> derived = new ArrayList<>();
+        if (isProjectTargetEnabled(project, "macosArm64")) {
+            derived.add("macos-aarch64");
+        }
+        if (isProjectTargetEnabled(project, "linuxX64")) {
+            derived.add("linux-x86_64");
+        }
+        if (isProjectTargetEnabled(project, "linuxArm64")) {
+            derived.add("linux-aarch64");
+        }
+        if (isProjectTargetEnabled(project, "mingwX64")) {
+            derived.add("windows-x86_64");
+        }
+        if (!derived.isEmpty()) {
+            return derived;
+        }
+        return List.of(resolveCurrentHostSlug());
+    }
+
+    public static boolean isCurrentHostRequired(Project project) {
+        return resolveRequiredHostSlugs(project).contains(resolveCurrentHostSlug());
+    }
+
+    private static void validateHostSlug(String hostSlug) {
+        switch (hostSlug) {
+            case "macos-aarch64", "linux-x86_64", "linux-aarch64", "windows-x86_64" -> {}
+            default -> throw new GradleException(
+                "Unsupported project.ffi.jvm.hosts entry '" + hostSlug
+                    + "' (expected macos-aarch64, linux-x86_64, linux-aarch64, or windows-x86_64)"
+            );
+        }
     }
 
     public static TaskProvider<ExecTask> registerNativeWrapperTask(
@@ -404,26 +484,46 @@ public final class FfiBuildSupport {
             });
         });
 
-        TaskProvider<Sync> packageFfiJni = project.getTasks().register("package" + ffiName + "Jni", Sync.class, task -> {
-            task.dependsOn(compileFfiJni);
-            String hostPlatform = isWindowsHost ? "windows" : (isMacHost ? "macos" : "linux");
-            String archRaw = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
-            String hostArchitecture;
-            if ("aarch64".equals(archRaw) || "arm64".equals(archRaw)) {
-                hostArchitecture = "aarch64";
-            } else if ("amd64".equals(archRaw) || "x86_64".equals(archRaw)) {
-                hostArchitecture = "x86_64";
-            } else {
-                throw new GradleException("Unsupported JNI host architecture: " + archRaw);
+        String hostSlug = resolveCurrentHostSlug();
+        boolean currentHostRequired = isCurrentHostRequired(project);
+
+        project.getTasks().register("stageHostJniPayload", Sync.class, task -> {
+            task.setGroup("build");
+            task.setDescription("Stages host debug and release JNI shared libraries into build/generated/ffi-payloads/jni");
+            if (currentHostRequired) {
+                task.dependsOn(compileFfiJni);
+                task.from(project.getLayout().getBuildDirectory().dir("natives/release"), spec -> {
+                    spec.include("*.so", "*.dll", "*.dylib");
+                    spec.into(hostSlug);
+                });
+                task.from(project.getLayout().getBuildDirectory().dir("natives/debug"), spec -> {
+                    spec.include("*.so", "*.dll", "*.dylib");
+                    spec.into(hostSlug + "/debug");
+                });
             }
-            task.from(project.getLayout().getBuildDirectory().dir("natives"), spec -> {
-                spec.include("*.so", "*.dll", "*.dylib");
-                spec.into(projectNsPath + "/native/" + hostPlatform + "-" + hostArchitecture);
-            });
-            task.from(project.getLayout().getBuildDirectory().dir("jni-distribution"), spec -> {
-                spec.exclude(hostPlatform + "-" + hostArchitecture + "/**");
-                spec.into(projectNsPath + "/native");
-            });
+            task.into(project.getLayout().getBuildDirectory().dir("generated/ffi-payloads/jni"));
+        });
+
+        TaskProvider<Sync> packageFfiJni = project.getTasks().register("package" + ffiName + "Jni", Sync.class, task -> {
+            if (currentHostRequired) {
+                task.dependsOn(compileFfiJni);
+                task.from(project.getLayout().getBuildDirectory().dir("natives/release"), spec -> {
+                    spec.include("*.so", "*.dll", "*.dylib");
+                    spec.into(projectNsPath + "/native/" + hostSlug);
+                });
+                task.from(project.getLayout().getBuildDirectory().dir("natives/debug"), spec -> {
+                    spec.include("*.so", "*.dll", "*.dylib");
+                    spec.into(projectNsPath + "/native/" + hostSlug + "/debug");
+                });
+                task.from(project.getLayout().getBuildDirectory().dir("jni-distribution"), spec -> {
+                    spec.exclude(hostSlug + "/**");
+                    spec.into(projectNsPath + "/native");
+                });
+            } else {
+                task.from(project.getLayout().getBuildDirectory().dir("jni-distribution"), spec -> {
+                    spec.into(projectNsPath + "/native");
+                });
+            }
             task.into(project.getLayout().getBuildDirectory().dir("generated/jniResources"));
         });
 
@@ -432,10 +532,16 @@ public final class FfiBuildSupport {
             task.doLast(t -> {
                 File root = project.getLayout().getBuildDirectory()
                     .dir("generated/jniResources/" + projectNsPath + "/native").get().getAsFile();
-                List<String> required = resolveRequiredJniPayloads(project, ffiNameLower, isWindowsHost, isMacHost);
-                for (String rel : required) {
-                    if (!new File(root, rel).isFile()) {
-                        throw new GradleException("Missing release JNI payload: " + rel);
+                for (String slug : resolveRequiredHostSlugs(project)) {
+                    String relRelease = jniPayloadForHostSlug(slug, ffiNameLower);
+                    File releaseLib = new File(root, relRelease);
+                    if (!releaseLib.isFile() || releaseLib.length() == 0L) {
+                        throw new GradleException("Missing release JNI payload: " + relRelease);
+                    }
+                    String relDebug = jniDebugPayloadForHostSlug(slug, ffiNameLower);
+                    File debugLib = new File(root, relDebug);
+                    if (!debugLib.isFile() || debugLib.length() == 0L) {
+                        throw new GradleException("Missing debug JNI payload: " + relDebug);
                     }
                 }
             });
@@ -452,12 +558,11 @@ public final class FfiBuildSupport {
         return !"false".equalsIgnoreCase(raw.toString().trim());
     }
 
-    private static String jniPayloadForHostSlug(String hostSlug, String ffiNameLower) {
+    private static String jniLibNameForHostSlug(String hostSlug, String ffiNameLower) {
         return switch (hostSlug) {
-            case "macos-aarch64" -> "macos-aarch64/lib" + ffiNameLower + "_jni.dylib";
-            case "linux-x86_64" -> "linux-x86_64/lib" + ffiNameLower + "_jni.so";
-            case "linux-aarch64" -> "linux-aarch64/lib" + ffiNameLower + "_jni.so";
-            case "windows-x86_64" -> "windows-x86_64/" + ffiNameLower + "_jni.dll";
+            case "macos-aarch64" -> "lib" + ffiNameLower + "_jni.dylib";
+            case "linux-x86_64", "linux-aarch64" -> "lib" + ffiNameLower + "_jni.so";
+            case "windows-x86_64" -> ffiNameLower + "_jni.dll";
             default -> throw new GradleException(
                 "Unsupported project.ffi.jvm.hosts entry '" + hostSlug
                     + "' (expected macos-aarch64, linux-x86_64, linux-aarch64, or windows-x86_64)"
@@ -465,50 +570,12 @@ public final class FfiBuildSupport {
         };
     }
 
-    private static List<String> resolveRequiredJniPayloads(
-        Project project,
-        String ffiNameLower,
-        boolean isWindowsHost,
-        boolean isMacHost
-    ) {
-        Object explicitHostsObj = project.findProperty("project.ffi.jvm.hosts");
-        if (explicitHostsObj != null && !explicitHostsObj.toString().trim().isEmpty()) {
-            List<String> explicit = new ArrayList<>();
-            for (String token : explicitHostsObj.toString().split(",")) {
-                String slug = token.trim();
-                if (!slug.isEmpty()) {
-                    String payload = jniPayloadForHostSlug(slug, ffiNameLower);
-                    if (!explicit.contains(payload)) {
-                        explicit.add(payload);
-                    }
-                }
-            }
-            if (!explicit.isEmpty()) {
-                return explicit;
-            }
-        }
+    private static String jniPayloadForHostSlug(String hostSlug, String ffiNameLower) {
+        return hostSlug + "/" + jniLibNameForHostSlug(hostSlug, ffiNameLower);
+    }
 
-        List<String> derived = new ArrayList<>();
-        if (isProjectTargetEnabled(project, "macosArm64")) {
-            derived.add(jniPayloadForHostSlug("macos-aarch64", ffiNameLower));
-        }
-        if (isProjectTargetEnabled(project, "linuxX64")) {
-            derived.add(jniPayloadForHostSlug("linux-x86_64", ffiNameLower));
-        }
-        if (isProjectTargetEnabled(project, "linuxArm64")) {
-            derived.add(jniPayloadForHostSlug("linux-aarch64", ffiNameLower));
-        }
-        if (isProjectTargetEnabled(project, "mingwX64")) {
-            derived.add(jniPayloadForHostSlug("windows-x86_64", ffiNameLower));
-        }
-        if (!derived.isEmpty()) {
-            return derived;
-        }
-
-        String hostPlatform = isWindowsHost ? "windows" : (isMacHost ? "macos" : "linux");
-        String archRaw = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
-        String hostArchitecture = ("aarch64".equals(archRaw) || "arm64".equals(archRaw)) ? "aarch64" : "x86_64";
-        return List.of(jniPayloadForHostSlug(hostPlatform + "-" + hostArchitecture, ffiNameLower));
+    private static String jniDebugPayloadForHostSlug(String hostSlug, String ffiNameLower) {
+        return hostSlug + "/debug/" + jniLibNameForHostSlug(hostSlug, ffiNameLower);
     }
 
     private static List<String> resolveWindowsJniLinkFlags(Project project) {
@@ -646,6 +713,8 @@ public final class FfiBuildSupport {
                     cmd.add(outFile.getAbsolutePath());
                     if (isWindowsHost) {
                         cmd.addAll(resolveWindowsJniLinkFlags(project));
+                    } else if (!isMacHost) {
+                        cmd.add("-lm");
                     }
                     task.getExecOperations().exec(s -> s.commandLine(cmd)).assertNormalExitValue();
                 } finally {
@@ -734,6 +803,7 @@ public final class FfiBuildSupport {
             }
             task.getInputs().property("androidMinSdk", configuredMinSdk);
             task.getInputs().property("androidArm64BranchProtection", "standard");
+            task.getInputs().property("androidLinkLibs", "-lm");
             task.getInputs().files(project.fileTree(jvmMainCDir, spec -> spec.include("*.c", "*.S", "*.s", "*.h")));
             task.getInputs().files(project.fileTree("src/native/interop/cinterop", spec -> spec.include("*.h", "*.S", "*.s")));
             task.getNativeDirectory().set(project.getLayout().getBuildDirectory().dir("android-jni-" + variantLower));
@@ -826,7 +896,7 @@ public final class FfiBuildSupport {
                         for (File asmObj : asmObjs) {
                             cmd.add(asmObj.getAbsolutePath());
                         }
-                        cmd.addAll(List.of("-o", output.getAbsolutePath()));
+                        cmd.addAll(List.of("-o", output.getAbsolutePath(), "-lm"));
                         task.getExecOperations().exec(s -> s.commandLine(cmd)).assertNormalExitValue();
                     } finally {
                         for (File asmObj : asmObjs) {
@@ -838,7 +908,7 @@ public final class FfiBuildSupport {
         });
     }
 
-    public static void registerNapiTasks(
+    public static TaskProvider<Sync> registerNapiTasks(
         Project project,
         String ffiName,
         String ffiNameLower,
@@ -849,6 +919,8 @@ public final class FfiBuildSupport {
     ) {
         Project rootProject = project.getRootProject();
         File addonDirectory = rootProject.file(ffiNapiDir);
+        String hostSlug = resolveCurrentHostSlug();
+        boolean currentHostRequired = isCurrentHostRequired(project);
         TaskProvider<Exec> installNodeFfiHeaders = project.getTasks().register(
             "installNode" + ffiName + "Headers",
             Exec.class,
@@ -937,13 +1009,76 @@ public final class FfiBuildSupport {
             }
         );
 
+        project.getTasks().register("stageHostNapiPayload", Sync.class, task -> {
+            task.setGroup("build");
+            task.setDescription("Stages host debug and release N-API .node binaries into build/generated/ffi-payloads/napi");
+            if (currentHostRequired) {
+                task.dependsOn(buildNodeFfi);
+                task.from(new File(addonDirectory, "build/Release"), spec -> {
+                    spec.include("*.node");
+                    spec.into(hostSlug);
+                });
+                task.from(new File(addonDirectory, "build/Debug"), spec -> {
+                    spec.include("*.node");
+                    spec.into(hostSlug + "/debug");
+                });
+            }
+            task.into(project.getLayout().getBuildDirectory().dir("generated/ffi-payloads/napi"));
+        });
+
+        String napiResourceRoot = "node-" + ffiNameLower;
+        TaskProvider<Sync> packageFfiNapi = project.getTasks().register("package" + ffiName + "Napi", Sync.class, task -> {
+            task.setGroup("build");
+            task.setDescription("Packages multi-platform debug and release N-API prebuilds into JS/Wasm resources");
+            task.from(addonDirectory, spec -> {
+                spec.include("package.json", "index.js");
+                spec.into(napiResourceRoot);
+            });
+            if (currentHostRequired) {
+                task.dependsOn(buildNodeFfi);
+                task.from(new File(addonDirectory, "build/Release"), spec -> {
+                    spec.include("*.node");
+                    spec.into(napiResourceRoot + "/prebuilds/" + hostSlug);
+                });
+                task.from(new File(addonDirectory, "build/Debug"), spec -> {
+                    spec.include("*.node");
+                    spec.into(napiResourceRoot + "/prebuilds/" + hostSlug + "/debug");
+                });
+                task.from(project.getLayout().getBuildDirectory().dir("napi-distribution"), spec -> {
+                    spec.exclude(hostSlug + "/**");
+                    spec.into(napiResourceRoot + "/prebuilds");
+                });
+            } else {
+                task.from(project.getLayout().getBuildDirectory().dir("napi-distribution"), spec -> {
+                    spec.into(napiResourceRoot + "/prebuilds");
+                });
+            }
+            task.into(project.getLayout().getBuildDirectory().dir("generated/napiResources"));
+        });
+
+        project.getTasks().register("verifyNapiDistribution", task -> {
+            task.setGroup("verification");
+            task.setDescription("Verifies debug and release N-API .node prebuilds exist for every required host platform");
+            task.dependsOn(packageFfiNapi);
+            task.doLast(t -> {
+                File prebuildsRoot = project.getLayout().getBuildDirectory()
+                    .dir("generated/napiResources/" + napiResourceRoot + "/prebuilds").get().getAsFile();
+                for (String slug : resolveRequiredHostSlugs(project)) {
+                    verifyNonEmptyNodeBinaryDir(new File(prebuildsRoot, slug), "release N-API payload for " + slug);
+                    verifyNonEmptyNodeBinaryDir(new File(prebuildsRoot, slug + "/debug"), "debug N-API payload for " + slug);
+                }
+            });
+        });
+
         if (hasJsTarget(project)) {
             TaskProvider<Copy> copyNodeFfi = project.getTasks().register(
                 "copyNode" + ffiName,
                 Copy.class,
                 task -> {
+                    if (currentHostRequired) {
+                        task.dependsOn(buildNodeFfi);
+                    }
                     task.dependsOn(
-                        buildNodeFfi,
                         rootProject.getTasks().named("kotlinNpmInstall"),
                         rootProject.getTasks().named("kotlinUpgradeYarnLock")
                     );
@@ -960,8 +1095,10 @@ public final class FfiBuildSupport {
                 "copyWasmNode" + ffiName,
                 Copy.class,
                 task -> {
+                    if (currentHostRequired) {
+                        task.dependsOn(buildNodeFfi);
+                    }
                     task.dependsOn(
-                        buildNodeFfi,
                         rootProject.getTasks().named("kotlinWasmNpmInstall"),
                         rootProject.getTasks().named("kotlinWasmUpgradeYarnLock")
                     );
@@ -971,6 +1108,18 @@ public final class FfiBuildSupport {
                 }
             );
             configureNodeTestCopy(project, copyWasmNodeFfi, List.of("wasmJsNode", "wasmWasiNode"));
+        }
+
+        return packageFfiNapi;
+    }
+
+    private static void verifyNonEmptyNodeBinaryDir(File dir, String label) {
+        if (!dir.isDirectory()) {
+            throw new GradleException("Missing " + label + " directory: " + dir);
+        }
+        File[] binaries = dir.listFiles((d, name) -> name.endsWith(".node") && new File(d, name).length() > 0L);
+        if (binaries == null || binaries.length == 0) {
+            throw new GradleException("Missing non-empty .node binary in " + label + " (" + dir + ")");
         }
     }
 
